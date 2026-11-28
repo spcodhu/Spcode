@@ -15,6 +15,7 @@ import {
   type ImageGenConfig,
   IPC,
   type PickedFile,
+  type ProjectGitInfo,
   type QuotaInfo,
   type RemotePairingInfo,
   type RemoteStatus,
@@ -127,6 +128,9 @@ export interface SpcodeApi {
   imageGenTest(
     config: ImageGenConfig,
   ): Promise<{ ok: true; image: { mimeType: string; data: string } } | { ok: false; error: string }>;
+  /** 输入框下方项目 Git 状态 / 本地分支切换；普通目录的 info 为 null */
+  projectGitInfo(cwd: string): Promise<ProjectGitInfo | null>;
+  projectGitSwitch(cwd: string, branch: string): Promise<ProjectGitInfo>;
   /** 会话 git 改动（评审 R3-F2）：基线状态 / diff 内容 / 还原（stash push 可恢复） */
   sessionGitState(id: string): Promise<{ hasBaseline: boolean; changed: boolean; stat: string }>;
   sessionGitDiff(id: string): Promise<{ stat: string; patch: string; untracked: string[] } | null>;
@@ -311,6 +315,12 @@ const api: SpcodeApi = {
   },
   imageGenTest(config) {
     return ipcRenderer.invoke(IPC.imageGenTest, config);
+  },
+  projectGitInfo(cwd) {
+    return ipcRenderer.invoke(IPC.projectGitInfo, cwd);
+  },
+  projectGitSwitch(cwd, branch) {
+    return ipcRenderer.invoke(IPC.projectGitSwitch, cwd, branch);
   },
   sessionGitState(id) {
     return ipcRenderer.invoke(IPC.sessionGitState, id);

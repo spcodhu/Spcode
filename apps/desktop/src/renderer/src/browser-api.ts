@@ -81,6 +81,8 @@ export function createBrowserSpcodeApi(client: ControlClient): SpcodeApi {
       void invoke("replyQuestion", requestId, answers).catch((error) => console.error(error));
     },
     revokePermissions: (sessionId?: string) => invoke("revokePermissions", sessionId),
+    projectGitInfo: (cwd: string) => invoke("projectGitInfo", cwd),
+    projectGitSwitch: (cwd: string, branch: string) => invoke("projectGitSwitch", cwd, branch),
     sessionGitState: (id: string) => invoke("sessionGitState", id),
     sessionGitDiff: (id: string) => invoke("sessionGitDiff", id),
     sessionGitRevert: (id: string) => invoke("sessionGitRevert", id),

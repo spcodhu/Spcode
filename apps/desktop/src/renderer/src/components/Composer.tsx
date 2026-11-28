@@ -21,6 +21,7 @@ import { ImageLightbox } from "./ImageLightbox";
 import { Markdown } from "./Markdown";
 import { fileToAttachment, MdEditor, type MdEditorHandle } from "./MdEditor";
 import { MdToolbar, type MdView } from "./MdToolbar";
+import { ProjectGitBar } from "./ProjectGitBar";
 import { Modal } from "./ui/Modal";
 
 // ---------------------------------------------------------------------------
@@ -516,6 +517,9 @@ export function Composer({ sessionId }: { sessionId: string }) {
             </div>
           </div>
         </div>
+        {session?.meta.mode === "project" && session.meta.cwd && (
+          <ProjectGitBar key={session.meta.cwd} cwd={session.meta.cwd} running={running} />
+        )}
       </div>
       {previewIdx !== null && (
         <ImageLightbox

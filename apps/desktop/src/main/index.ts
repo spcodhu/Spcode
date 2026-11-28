@@ -54,7 +54,16 @@ import { RemoteServer } from "./remote/index.js";
 import { RunRetryScheduler } from "./run-retry.js";
 import { runScheduledRetry, runScheduledTask } from "./schedule-runner.js";
 import { Scheduler } from "./scheduler.js";
-import { type GitBaseline, gitBaseline, gitDiff, gitStashPush, gitStatusPorcelain, hasChanges } from "./session-git.js";
+import {
+  type GitBaseline,
+  gitBaseline,
+  gitDiff,
+  gitProjectInfo,
+  gitProjectSwitch,
+  gitStashPush,
+  gitStatusPorcelain,
+  hasChanges,
+} from "./session-git.js";
 import {
   backfillSessionFile,
   buildForkRegistryEntry,
@@ -614,6 +623,10 @@ async function invokeDesktopMethod(method: string, args: unknown[]): Promise<unk
     case "revokePermissions":
       bridge.revokePermissions(typeof args[0] === "string" ? args[0] : undefined);
       return { ok: true };
+    case "projectGitInfo":
+      return gitProjectInfo(String(args[0] ?? ""));
+    case "projectGitSwitch":
+      return gitProjectSwitch(String(args[0] ?? ""), String(args[1] ?? ""));
     case "sessionGitState": {
       const entry = registry.get(String(args[0] ?? ""));
       const base = gitBaselines.get(entry?.id ?? "");
@@ -724,6 +737,12 @@ function registerIpc(): void {
     runRetries.cancelForSession(id);
     return removeSessionEverywhere({ registry, bridge, events: bridge }, id);
   });
+
+  // 输入框下方项目上下文：草稿会话尚未写入注册表，因此这里接收其实际 cwd；目标分支由 Git 服务重新校验。
+  ipcMain.handle(IPC.projectGitInfo, (_e, cwd: string) => gitProjectInfo(String(cwd ?? "")));
+  ipcMain.handle(IPC.projectGitSwitch, (_e, cwd: string, branch: string) =>
+    gitProjectSwitch(String(cwd ?? ""), String(branch ?? "")),
+  );
 
   // 评审 R3-F2：会话 git 改动查看/还原（仅项目会话；基线不存在 = 非 git 仓库或 chat 会话）
   ipcMain.handle(IPC.sessionGitState, async (_e, id: string) => {
