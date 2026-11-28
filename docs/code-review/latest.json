@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "status": "blocked",
-  "reviewedCommit": "ef6f26723e03bb1f1a04bcc4cb42455a84d3f899",
+  "status": "pass",
+  "reviewedCommit": "2ff45253a677a8d1098faf3b78b00d623d93726c",
   "baseline": "v1.0.1",
   "date": "2026-11-28",
   "reviewer": "agent",
   "report": "docs/code-review/R10-2026-11-29.md",
   "findings": {
     "p0": 0,
-    "p1": 2,
-    "p2": 1
+    "p1": 0,
+    "p2": 0
   },
   "openP0Accepted": null,
   "openP1Accepted": null,
-  "note": "v1.1.0 初审：完整验证链全绿，但项目/Git 分支功能存在 2 项 P1 并发与状态一致性问题；按硬门禁中断发布，等待用户决定整改、部分整改或确认不整改直接发。"
+  "note": "v1.1.0 稳定版：初审 2 项 P1 与 1 项 P2 经用户确认后全部整改；修复前 4 项回归测试变红，修复后 27/27 转绿。完整 lint/typecheck/桌面与移动单测/移动构建校验/桌面构建/30 条 E2E 全通过；增量终审无新增 P0/P1/P2。"
 }
