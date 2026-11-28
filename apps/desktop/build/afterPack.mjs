@@ -14,9 +14,12 @@
  */
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { excludeFromSpotlight } from "./artifact-cleanup.mjs";
 
 export default async function afterPack(context) {
   if (context.electronPlatformName !== "darwin") return;
+  // 在生成 DMG/ZIP 期间就排除输出目录，afterAllArtifactBuild 随后清理应用副本。
+  excludeFromSpotlight(context.outDir);
   const appPath = join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
   execFileSync("codesign", ["--force", "--deep", "--sign", "-", appPath], { stdio: "inherit" });
 }
