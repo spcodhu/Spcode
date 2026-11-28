@@ -197,6 +197,14 @@ export interface SessionMeta {
   updatedAt: number;
 }
 
+/** 输入框下方项目上下文：非 Git 目录返回 null；branches 仅包含本地分支。 */
+export interface ProjectGitInfo {
+  /** 当前本地分支名；detached=true 时为 HEAD 的短提交号 */
+  currentBranch: string;
+  branches: string[];
+  detached: boolean;
+}
+
 /**
  * 会话注册表条目（~/.spcode/sessions.json 的行项）：主进程持久化、渲染层/远程端镜像使用。
  * 评审 R3-C12：原在 main/session-registry.ts 定义、store.ts 手工镜像一份，现唯一事实源在这里。
@@ -1017,6 +1025,9 @@ export const IPC = {
   imageGenTest: "spcode:image-gen-test",
   /** renderer -> main (invoke)：会话标题+正文全文搜索 */
   searchSessions: "spcode:search-sessions",
+  /** renderer -> main (invoke)：输入框下方项目 Git 状态与本地分支切换 */
+  projectGitInfo: "spcode:project-git-info",
+  projectGitSwitch: "spcode:project-git-switch",
   /** renderer -> main (invoke)：会话 git 改动查看/还原（评审 R3-F2） */
   sessionGitState: "spcode:session-git-state",
   sessionGitDiff: "spcode:session-git-diff",
