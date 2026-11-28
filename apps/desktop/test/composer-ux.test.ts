@@ -299,6 +299,44 @@ describe("Composer 发送失败恢复", () => {
   });
 });
 
+describe("Composer 项目分支切换", () => {
+  it("切换期间同步禁用发送，完成后恢复且不丢草稿", async () => {
+    const current = makeSession("s1");
+    current.meta.mode = "project";
+    current.meta.cwd = "/tmp/spcode-project";
+    useStore.setState({ sessions: { ...useStore.getState().sessions, s1: current } });
+    const switchRequest = deferred<{ currentBranch: string; branches: string[]; detached: boolean }>();
+    Object.assign(window.spcode, {
+      projectGitInfo: vi.fn(async () => ({
+        currentBranch: "main",
+        branches: ["feature/project-bar", "main"],
+        detached: false,
+      })),
+      projectGitSwitch: vi.fn(() => switchRequest.promise),
+    });
+    sendPrompt.mockResolvedValue(true);
+    seedDraft("等待分支切换");
+    await render();
+    await click("composer-branch-trigger");
+    await act(async () => element("composer-branch-option").click());
+
+    expect(element("composer-send").disabled).toBe(true);
+    await click("composer-send");
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(useStore.getState().composerDrafts.s1?.text).toBe("等待分支切换");
+
+    await act(async () => {
+      switchRequest.resolve({
+        currentBranch: "feature/project-bar",
+        branches: ["feature/project-bar", "main"],
+        detached: false,
+      });
+      await switchRequest.promise;
+    });
+    expect(element("composer-send").disabled).toBe(false);
+  });
+});
+
 describe("Composer 编辑区快捷键与 Markdown 工具状态", () => {
   it("Shift+Tab 只在文本编辑区切权限，忽略 IME，按钮保留标准导航", async () => {
     await render();

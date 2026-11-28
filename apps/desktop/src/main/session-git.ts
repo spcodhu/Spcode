@@ -126,3 +126,54 @@ export async function gitProjectSwitch(cwd: string, branch: string): Promise<Pro
   if (!after) throw new Error("Git branch changed, but the refreshed state is unavailable");
   return after;
 }
+
+export interface ProjectGitSession {
+  id: string;
+  cwd: string;
+}
+
+/** 主进程权威互斥：prompt 启动/运行期间不得切分支，分支切换期间也不得启动 prompt。 */
+export class ProjectGitGuard {
+  private readonly starting = new Set<string>();
+  private readonly running = new Set<string>();
+  private readonly switching = new Set<string>();
+
+  beginPrompt(sessionId: string, cwd: string): void {
+    if (this.switching.has(cwd)) throw new Error("Git 分支切换进行中，请等待切换完成后再发送");
+    this.starting.add(sessionId);
+  }
+
+  endPrompt(sessionId: string): void {
+    this.starting.delete(sessionId);
+  }
+
+  noteAgentStart(sessionId: string): void {
+    this.starting.delete(sessionId);
+    this.running.add(sessionId);
+  }
+
+  noteAgentSettled(sessionId: string): void {
+    this.starting.delete(sessionId);
+    this.running.delete(sessionId);
+  }
+
+  reset(): void {
+    this.starting.clear();
+    this.running.clear();
+    this.switching.clear();
+  }
+
+  async switchProject<T>(cwd: string, sessions: ProjectGitSession[], action: () => Promise<T>): Promise<T> {
+    if (this.switching.has(cwd)) throw new Error("Git 分支切换已在进行中");
+    const busy = sessions.some(
+      (session) => session.cwd === cwd && (this.starting.has(session.id) || this.running.has(session.id)),
+    );
+    if (busy) throw new Error("会话运行结束后才能切换分支");
+    this.switching.add(cwd);
+    try {
+      return await action();
+    } finally {
+      this.switching.delete(cwd);
+    }
+  }
+}

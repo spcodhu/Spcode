@@ -61,6 +61,7 @@ import {
   gitStashPush,
   gitStatusPorcelain,
   hasChanges,
+  ProjectGitGuard,
 } from "./session-git.js";
 import {
   backfillSessionFile,
@@ -168,6 +169,7 @@ const registry = new SessionRegistry();
 const ledger = new UsageLedger();
 /** 会话 git 基线（评审 R3-F2）：项目会话首次 prompt 前记录，驱动「查看改动/还原」 */
 const gitBaselines = new Map<string, GitBaseline>();
+const projectGitGuard = new ProjectGitGuard();
 const quota = new QuotaService(undefined, (providerId) => ledger.providerUsage(providerId));
 const bridge = new AgentBridge({
   getPermissionRules: () => settings.get().permissionRules,
@@ -288,6 +290,7 @@ function createWindow(): void {
 
 function watchSessionLifecycle(): void {
   bridge.onEvent((event: HostEvent) => {
+    if (event.type === "host.error" && event.fatal) projectGitGuard.reset();
     // 通知（R3-F4）：审批/提问到达与结清、长任务完成
     if (event.type === "permission.request") {
       notifier.notifyApprovalNeeded(
@@ -326,7 +329,12 @@ function watchSessionLifecycle(): void {
       return;
     }
     if (event.type === "session.event") {
-      if ((event.event as { type?: string }).type === "agent_start") runRetries.cancelForSession(event.sessionId);
+      const type = (event.event as { type?: string }).type;
+      if (type === "agent_start") {
+        projectGitGuard.noteAgentStart(event.sessionId);
+        runRetries.cancelForSession(event.sessionId);
+      }
+      if (type === "agent_settled") projectGitGuard.noteAgentSettled(event.sessionId);
       notifier.noteSessionEvent(event.sessionId, event.event as { type?: string });
     }
     // 用量落账并广播权威会话快照；渲染层不再从零自行累计历史
@@ -502,23 +510,31 @@ function registerIpc(): void {
       cmd.payload.title = entry.title;
     }
 
-    return bridge.call(cmd, { timeoutMs: CALL_TIMEOUTS[cmd.type] }).then((result) => {
-      // Fork 成功：注册表写入新条目（标题后缀/继承关系见 buildForkRegistryEntry），广播列表刷新
-      if (cmd.type === "session.fork") {
-        const source = registry.get(cmd.payload.sourceSessionId);
-        if (source) {
-          registry.upsert(buildForkRegistryEntry(source, cmd.payload));
-          bridge.emitLocal({ type: "sessions.changed" });
+    const promptSessionId = cmd.type === "session.prompt" ? cmd.payload.sessionId : null;
+    if (promptSessionId) projectGitGuard.beginPrompt(promptSessionId, registry.get(promptSessionId)?.cwd ?? "");
+
+    return bridge
+      .call(cmd, { timeoutMs: CALL_TIMEOUTS[cmd.type] })
+      .then((result) => {
+        // Fork 成功：注册表写入新条目（标题后缀/继承关系见 buildForkRegistryEntry），广播列表刷新
+        if (cmd.type === "session.fork") {
+          const source = registry.get(cmd.payload.sourceSessionId);
+          if (source) {
+            registry.upsert(buildForkRegistryEntry(source, cmd.payload));
+            bridge.emitLocal({ type: "sessions.changed" });
+          }
         }
-      }
-      // 桌面端可用模型与远程端使用同一启用口径；未过滤的全量目录只走 models.catalog。
-      if (cmd.type === "models.list" && Array.isArray(result)) {
-        const current = settings.get();
-        return filterEnabledModels(result as ModelInfo[], current.disabledProviders, current.disabledModels);
-      }
-      backfillSessionFile(cmd, result, registry);
-      return result;
-    });
+        // 桌面端可用模型与远程端使用同一启用口径；未过滤的全量目录只走 models.catalog。
+        if (cmd.type === "models.list" && Array.isArray(result)) {
+          const current = settings.get();
+          return filterEnabledModels(result as ModelInfo[], current.disabledProviders, current.disabledModels);
+        }
+        backfillSessionFile(cmd, result, registry);
+        return result;
+      })
+      .finally(() => {
+        if (promptSessionId) projectGitGuard.endPrompt(promptSessionId);
+      });
   });
 
   ipcMain.on(
@@ -575,9 +591,12 @@ function registerIpc(): void {
 
   // 输入框下方项目上下文：草稿会话尚未写入注册表，因此这里接收其实际 cwd；目标分支由 Git 服务重新校验。
   ipcMain.handle(IPC.projectGitInfo, (_e, cwd: string) => gitProjectInfo(String(cwd ?? "")));
-  ipcMain.handle(IPC.projectGitSwitch, (_e, cwd: string, branch: string) =>
-    gitProjectSwitch(String(cwd ?? ""), String(branch ?? "")),
-  );
+  ipcMain.handle(IPC.projectGitSwitch, (_e, cwd: string, branch: string) => {
+    const projectCwd = String(cwd ?? "");
+    return projectGitGuard.switchProject(projectCwd, registry.list(), () =>
+      gitProjectSwitch(projectCwd, String(branch ?? "")),
+    );
+  });
 
   // 评审 R3-F2：会话 git 改动查看/还原（仅项目会话；基线不存在 = 非 git 仓库或 chat 会话）
   ipcMain.handle(IPC.sessionGitState, async (_e, id: string) => {

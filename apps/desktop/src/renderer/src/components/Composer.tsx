@@ -7,7 +7,7 @@ import type {
   PermissionMode,
 } from "@spcode/shared";
 import { filterEnabledModels } from "@spcode/shared";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { buildFileBlocks, type DraftFile } from "../file-blocks";
 import { formatCompact, formatFileSize } from "../format";
@@ -61,6 +61,12 @@ export function Composer({ sessionId }: { sessionId: string }) {
   const [mdView, setMdView] = useState<MdView>("edit");
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
   const running = session?.running ?? false;
+  const [projectSwitching, setProjectSwitching] = useState(false);
+  const projectSwitchingRef = useRef(false);
+  const handleProjectSwitching = useCallback((switching: boolean) => {
+    projectSwitchingRef.current = switching;
+    setProjectSwitching(switching);
+  }, []);
   const models = useStore((s) => s.models);
   const settings = useStore((s) => s.settings);
   const sendPrompt = useStore((s) => s.sendPrompt);
@@ -132,7 +138,8 @@ export function Composer({ sessionId }: { sessionId: string }) {
 
   const send = () => {
     // 运行中不拦截：发送即 steer 插话（后端 session.prompt 在运行中走 steer，评审 R3-C11）
-    if (!canSend) return;
+    // 但分支切换与 prompt 启动必须互斥；ref 在 React 重渲染前也能同步挡住发送。
+    if (!canSend || projectSwitchingRef.current) return;
     const value = text.trim() + buildFileBlocks(files);
     const imgs = attachments;
     const fileMeta = files.map(({ name, size }) => ({ name, size }));
@@ -506,9 +513,9 @@ export function Composer({ sessionId }: { sessionId: string }) {
               <button
                 type="button"
                 onClick={send}
-                disabled={!canSend}
-                title={t(running ? "composer.steer" : "common.send")}
-                aria-label={t(running ? "composer.steer" : "common.send")}
+                disabled={!canSend || projectSwitching}
+                title={t(running ? "composer.steer" : projectSwitching ? "git.switchingHint" : "common.send")}
+                aria-label={t(running ? "composer.steer" : projectSwitching ? "git.switchingHint" : "common.send")}
                 data-testid="composer-send"
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-on-accent transition-colors hover:bg-accent-dim disabled:opacity-30"
               >
@@ -518,7 +525,12 @@ export function Composer({ sessionId }: { sessionId: string }) {
           </div>
         </div>
         {session?.meta.mode === "project" && session.meta.cwd && (
-          <ProjectGitBar key={session.meta.cwd} cwd={session.meta.cwd} running={running} />
+          <ProjectGitBar
+            key={session.meta.cwd}
+            cwd={session.meta.cwd}
+            running={running}
+            onSwitchingChange={handleProjectSwitching}
+          />
         )}
       </div>
       {previewIdx !== null && (

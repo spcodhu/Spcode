@@ -15,15 +15,17 @@ export function excludeFromSpotlight(outDir) {
 }
 
 export default function afterAllArtifactBuild(buildResult) {
-  const { outDir, artifactPaths } = buildResult;
+  const { outDir, artifactPaths, platformToTargets } = buildResult;
+  // BuildResult 的平台 Map 是权威来源；Windows 也会生成 ZIP，不能按扩展名猜测。
+  const isMacBuild = [...(platformToTargets?.keys() ?? [])].some((platform) => platform.name === "mac");
   const macOutDirs = readdirSync(outDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && MAC_OUTPUT_DIR.test(entry.name))
     .map((entry) => join(outDir, entry.name));
 
-  if (macOutDirs.length > 0) excludeFromSpotlight(outDir);
+  if (isMacBuild && macOutDirs.length > 0) excludeFromSpotlight(outDir);
 
-  // electron-builder --dir 有意只生成可直接运行的 unpacked 应用，不能清理。
-  if (artifactPaths.length > 0) {
+  // electron-builder --dir 有意只生成可直接运行的 unpacked 应用，不能清理；其他平台构建也不动历史 mac 目录。
+  if (isMacBuild && artifactPaths.length > 0) {
     for (const macOutDir of macOutDirs) {
       for (const entry of readdirSync(macOutDir, { withFileTypes: true })) {
         if (entry.isDirectory() && entry.name.endsWith(".app")) {

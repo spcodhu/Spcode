@@ -5,7 +5,15 @@ import { useStore } from "../store";
 import { Icon } from "./Icon";
 
 /** 输入框下方的项目上下文。普通目录只显示项目名；分支列表每次展开时重新读取。 */
-export function ProjectGitBar({ cwd, running }: { cwd: string; running: boolean }) {
+export function ProjectGitBar({
+  cwd,
+  running,
+  onSwitchingChange,
+}: {
+  cwd: string;
+  running: boolean;
+  onSwitchingChange: (switching: boolean) => void;
+}) {
   const { t } = useTranslation("chat");
   const [info, setInfo] = useState<ProjectGitInfo | null>(null);
   const [open, setOpen] = useState(false);
@@ -14,15 +22,17 @@ export function ProjectGitBar({ cwd, running }: { cwd: string; running: boolean 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const requestRef = useRef(0);
   const wasRunningRef = useRef(running);
+  const switchingRef = useRef(false);
 
   const refresh = useCallback(async () => {
+    if (switchingRef.current) return;
     const request = ++requestRef.current;
     try {
       const next = await window.spcode.projectGitInfo(cwd);
-      if (request === requestRef.current) setInfo(next);
+      if (!switchingRef.current && request === requestRef.current) setInfo(next);
     } catch {
       // Git 暂时不可用与“不是仓库”都只隐藏分支入口，项目名仍保持可用。
-      if (request === requestRef.current) setInfo(null);
+      if (!switchingRef.current && request === requestRef.current) setInfo(null);
     }
   }, [cwd]);
 
@@ -33,6 +43,14 @@ export function ProjectGitBar({ cwd, running }: { cwd: string; running: boolean 
       requestRef.current++;
     };
   }, [refresh]);
+
+  useEffect(
+    () => () => {
+      switchingRef.current = false;
+      onSwitchingChange(false);
+    },
+    [onSwitchingChange],
+  );
 
   useEffect(() => {
     const onFocus = () => void refresh();
@@ -67,20 +85,30 @@ export function ProjectGitBar({ cwd, running }: { cwd: string; running: boolean 
   }, [open]);
 
   const switchBranch = async (branch: string) => {
-    if (switching || running) return;
+    if (switchingRef.current || running) return;
     if (!info?.detached && info?.currentBranch === branch) {
       setOpen(false);
       return;
     }
+    // 同步使在途刷新失效并上抬门禁；React 尚未重渲染时也不能发送 prompt。
+    const request = ++requestRef.current;
+    switchingRef.current = true;
+    onSwitchingChange(true);
     setSwitching(true);
     try {
       const next = await window.spcode.projectGitSwitch(cwd, branch);
-      setInfo(next);
-      setOpen(false);
+      if (request === requestRef.current) {
+        setInfo(next);
+        setOpen(false);
+      }
     } catch (error) {
-      setOpen(false);
-      useStore.setState({ lastError: t("git.switchFailed", { error: readableGitError(error) }) });
+      if (request === requestRef.current) {
+        setOpen(false);
+        useStore.setState({ lastError: t("git.switchFailed", { error: readableGitError(error) }) });
+      }
     } finally {
+      switchingRef.current = false;
+      onSwitchingChange(false);
       setSwitching(false);
     }
   };

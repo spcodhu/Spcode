@@ -15,6 +15,7 @@ import {
   gitStashPush,
   gitStatusPorcelain,
   hasChanges,
+  ProjectGitGuard,
 } from "../src/main/session-git.js";
 
 let dir = "";
@@ -106,5 +107,32 @@ describe("session-git", () => {
     await expect(gitProjectSwitch(repo, "origin/not-local")).rejects.toThrow("Unknown local Git branch");
     expect((await gitProjectInfo(repo))!.currentBranch).toBe("feature/project-bar");
     await gitProjectSwitch(repo, initial!.currentBranch);
+  });
+
+  it("prompt 启动与项目分支切换在主进程门禁内互斥", async () => {
+    const guard = new ProjectGitGuard();
+    let finishSwitch!: (value: string) => void;
+    const pendingSwitch = new Promise<string>((resolve) => {
+      finishSwitch = resolve;
+    });
+    const switching = guard.switchProject(repo, [], () => pendingSwitch);
+    expect(() => guard.beginPrompt("s1", repo)).toThrow(/切换/);
+    finishSwitch("switched");
+    await expect(switching).resolves.toBe("switched");
+
+    guard.beginPrompt("s1", repo);
+    let switchCalls = 0;
+    const action = async () => {
+      switchCalls++;
+      return "switched";
+    };
+    await expect(guard.switchProject(repo, [{ id: "s1", cwd: repo }], action)).rejects.toThrow(/运行/);
+    expect(switchCalls).toBe(0);
+
+    guard.noteAgentStart("s1");
+    guard.endPrompt("s1");
+    await expect(guard.switchProject(repo, [{ id: "s1", cwd: repo }], action)).rejects.toThrow(/运行/);
+    guard.noteAgentSettled("s1");
+    await expect(guard.switchProject(repo, [{ id: "s1", cwd: repo }], action)).resolves.toBe("switched");
   });
 });

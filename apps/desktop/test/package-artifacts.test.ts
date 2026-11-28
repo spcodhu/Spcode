@@ -19,6 +19,10 @@ function fakeApp(outDir: string, platformDir: string, productName = "Spcode") {
   return appPath;
 }
 
+function platformToTargets(name: string) {
+  return new Map([[{ name }, new Map()]]);
+}
+
 afterEach(() => {
   for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -44,7 +48,7 @@ describe("桌面构建产物清理", () => {
     writeFileSync(dmg, "dmg");
     writeFileSync(zip, "zip");
 
-    await afterAllArtifactBuild({ outDir, artifactPaths: [dmg, zip] });
+    await afterAllArtifactBuild({ outDir, artifactPaths: [dmg, zip], platformToTargets: platformToTargets("mac") });
 
     expect(existsSync(x64App)).toBe(false);
     expect(existsSync(arm64App)).toBe(false);
@@ -58,10 +62,26 @@ describe("桌面构建产物清理", () => {
     const outDir = fixture();
     const appPath = fakeApp(outDir, "mac-arm64");
 
-    await afterAllArtifactBuild({ outDir, artifactPaths: [] });
+    await afterAllArtifactBuild({ outDir, artifactPaths: [], platformToTargets: platformToTargets("mac") });
 
     expect(existsSync(appPath)).toBe(true);
     expect(existsSync(join(outDir, ".metadata_never_index"))).toBe(true);
+  });
+
+  it("非 mac 构建保留输出目录中已有的 mac 调试应用", async () => {
+    const outDir = fixture();
+    const appPath = fakeApp(outDir, "mac-arm64");
+    const windowsInstaller = join(outDir, "Spcode-Setup.exe");
+    writeFileSync(windowsInstaller, "exe");
+
+    await afterAllArtifactBuild({
+      outDir,
+      artifactPaths: [windowsInstaller],
+      platformToTargets: platformToTargets("windows"),
+    });
+
+    expect(existsSync(appPath)).toBe(true);
+    expect(existsSync(windowsInstaller)).toBe(true);
   });
 
   it("electron-builder 同时接入索引排除与打包后清理钩子", () => {

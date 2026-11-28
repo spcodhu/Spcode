@@ -15,10 +15,19 @@ const MAIN: ProjectGitInfo = {
   detached: false,
 };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 let root: Root;
 let container: HTMLDivElement;
 let projectGitInfo: ReturnType<typeof vi.fn>;
 let projectGitSwitch: ReturnType<typeof vi.fn>;
+let onSwitchingChange: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -26,6 +35,7 @@ beforeEach(() => {
   useStore.setState({ lastError: null, notice: null });
   projectGitInfo = vi.fn(async () => MAIN);
   projectGitSwitch = vi.fn(async (_cwd: string, branch: string) => ({ ...MAIN, currentBranch: branch }));
+  onSwitchingChange = vi.fn();
   Object.defineProperty(window, "spcode", {
     configurable: true,
     value: { projectGitInfo, projectGitSwitch },
@@ -45,7 +55,9 @@ afterEach(async () => {
 
 async function render(running = false) {
   await act(async () =>
-    root.render(createElement(I18nextProvider, { i18n }, createElement(ProjectGitBar, { cwd: CWD, running }))),
+    root.render(
+      createElement(I18nextProvider, { i18n }, createElement(ProjectGitBar, { cwd: CWD, running, onSwitchingChange })),
+    ),
   );
 }
 
@@ -96,6 +108,30 @@ describe("输入框项目与 Git 分支栏", () => {
     expect(element("composer-branch-trigger").textContent).toContain("main");
     expect(useStore.getState().lastError).toContain("分支切换失败");
     expect(useStore.getState().lastError).toContain("Your local changes would be overwritten");
+  });
+
+  it("切换完成后忽略较早发起、较晚返回的刷新", async () => {
+    const staleRefresh = deferred<ProjectGitInfo>();
+    const switchRequest = deferred<ProjectGitInfo>();
+    await render();
+    projectGitInfo.mockImplementationOnce(() => staleRefresh.promise);
+    await openBranches();
+    projectGitSwitch.mockReturnValueOnce(switchRequest.promise);
+    await click(container.querySelector<HTMLElement>('[data-branch="feature/project-bar"]')!);
+
+    await act(async () => {
+      switchRequest.resolve({ ...MAIN, currentBranch: "feature/project-bar" });
+      await switchRequest.promise;
+    });
+    expect(element("composer-branch-trigger").textContent).toContain("feature/project-bar");
+
+    await act(async () => {
+      staleRefresh.resolve(MAIN);
+      await staleRefresh.promise;
+    });
+    expect(element("composer-branch-trigger").textContent).toContain("feature/project-bar");
+    expect(onSwitchingChange).toHaveBeenCalledWith(true);
+    expect(onSwitchingChange).toHaveBeenLastCalledWith(false);
   });
 
   it("会话运行中禁用入口，结束后自动刷新分支状态", async () => {
