@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "status": "pass",
-  "reviewedCommit": "65b3284be91f3925c57e05ee20b5858ad9879666",
-  "baseline": "v0.1.0-beta.44",
-  "date": "2026-11-22",
+  "status": "blocked",
+  "reviewedCommit": "ef6f26723e03bb1f1a04bcc4cb42455a84d3f899",
+  "baseline": "v1.0.1",
+  "date": "2026-11-28",
   "reviewer": "agent",
-  "report": "docs/code-review/R9-2026-11-22.md",
+  "report": "docs/code-review/R10-2026-11-29.md",
   "findings": {
     "p0": 0,
-    "p1": 0,
-    "p2": 7
+    "p1": 2,
+    "p2": 1
   },
   "openP0Accepted": null,
   "openP1Accepted": null,
-  "note": "v1.0.1 复发：v1.0.0 tag 的 macOS CI 因测试 helper 未捕获 ECONNRESET 失败（产品代码无关，144 文件/1112 用例全绿）；按失败 tag 不移动规则修复 helper（56b3cf9，仅测试，门禁+抽查口径）后另起 v1.0.1。初审 P1 两项与 P2-1 已修复终审通过，剩余 7 项 P2 排期。"
+  "note": "v1.1.0 初审：完整验证链全绿，但项目/Git 分支功能存在 2 项 P1 并发与状态一致性问题；按硬门禁中断发布，等待用户决定整改、部分整改或确认不整改直接发。"
 }
