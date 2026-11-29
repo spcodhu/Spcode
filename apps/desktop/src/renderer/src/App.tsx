@@ -40,7 +40,7 @@ export default function App() {
   const [view, setView] = useState<"session" | "superagent">(() => {
     const requested = new URLSearchParams(window.location.search).get("view");
     if (requested === "superagent" || requested === "session") return requested;
-    return window.spcode.isDesktop === false ? "superagent" : "session";
+    return window.spcode?.isDesktop ? "session" : "superagent";
   });
   const showView = (next: "session" | "superagent") => {
     setView(next);
