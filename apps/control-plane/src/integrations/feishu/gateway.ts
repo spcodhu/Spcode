@@ -47,6 +47,11 @@ export class FeishuGateway {
       return { created: false };
     }
     const config = this.config();
+    if (message.mentions.length > 0 || config.allowedChats.includes(message.chatId)) {
+      console.info(
+        `[feishu] 群消息入站 chatId=${message.chatId} operatorOpenId=${message.operatorOpenId} mentionIds=${message.mentions.map((item) => item.openId || "-").join(",")} mentionKeys=${message.mentions.map((item) => item.key).join(",")} fromBot=${message.fromBot}`,
+      );
+    }
     const mentionedBot = message.mentions.some((mention) => mention.openId === config.botOpenId);
     if (
       !isAuthorizedSource({

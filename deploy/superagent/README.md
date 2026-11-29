@@ -226,6 +226,23 @@ docker compose logs superagent | grep '未授权群消息'
 
 保存后再次 `@机器人`。通过 Gate 后才会创建 WorkItem。私聊在 headless 模式下只返回能力说明，不开启通用对话。
 
+如果群聊仍无响应，查看全部飞书入站日志：
+
+```bash
+docker compose logs superagent | grep '\[feishu\]'
+```
+
+带 @ 的群消息还会显示：
+
+```text
+[feishu] 群消息入站 chatId=oc_... operatorOpenId=ou_... mentionIds=ou_... mentionKeys=@_user_... fromBot=false
+```
+
+- 没有该日志：事件没有进入 Gate，继续检查长连接、`im.message.receive_v1` 和版本发布；
+- `mentionIds` 与配置的 Bot Open ID 不同：重新通过 `bot/v3/info` 获取并更新；
+- ID 匹配且授权列表为空：会收到未配置回执；
+- ID 匹配且已配置群/人：才允许创建 WorkItem。
+
 ## 5. 平台代理：SAE/CLB/API 网关
 
 如果平台已经终止 TLS：

@@ -183,6 +183,22 @@ describe("飞书可配置性与 headless 回执", () => {
     expect(String(api.messages[0]!.content)).toContain("尚未配置授权群或授权操作人");
   });
 
+  it("Bot Open ID 不匹配时也记录群消息入站，避免 Gate 前无日志", async () => {
+    const { gateway } = fixture();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      const result = await gateway.handleMessage({
+        ...groupMessage("mention-mismatch"),
+        mentions: [{ openId: "other-bot", name: "其他机器人", key: "@_user_9" }],
+      });
+      expect(result.created).toBe(false);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("群消息入站"));
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("mentionIds=other-bot"));
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("桌面未连接时 headless 私聊返回能力说明", async () => {
     const home = mkdtempSync(join(tmpdir(), "spcode-headless-private-"));
     writeFileSync(join(home, "index.html"), "<title>Spcode</title>");

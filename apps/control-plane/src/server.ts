@@ -1391,6 +1391,7 @@ export class ControlPlane {
             this.sources.reconcileOutbox(command.id, command.outcome, command.externalId);
           } else {
             this.engine.execute(command, this.commandActor(principal));
+            if (command.type === "workitem.create") await this.workerManager?.tick();
             if (command.type === "workitem.cancel") await this.workerManager?.cancel(command.workItemId);
           }
           this.json(response, 200, this.snapshot());
