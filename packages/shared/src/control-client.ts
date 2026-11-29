@@ -248,6 +248,13 @@ export class ControlClient {
     return value.nodes;
   }
 
+  async preflightBuiltInWorker(): Promise<{
+    ok: boolean;
+    checks: Array<{ key: string; ok: boolean; message: string }>;
+  }> {
+    return this.request("/api/v1/admin/workers/builtin/preflight", { method: "POST", body: "{}" });
+  }
+
   async effects(): Promise<Array<Record<string, unknown>>> {
     const value = await this.request<{ effects: Array<Record<string, unknown>> }>("/api/v1/effects");
     return value.effects;

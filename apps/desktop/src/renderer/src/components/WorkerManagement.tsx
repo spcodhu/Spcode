@@ -75,6 +75,16 @@ export function WorkerManagement({
     setBusy(true);
     setError("");
     try {
+      if (!config?.localWorkerEnabled) {
+        const preflight = await client.preflightBuiltInWorker();
+        if (!preflight.ok) {
+          const failed = preflight.checks
+            .filter((check) => !check.ok)
+            .map((check) => check.message)
+            .join("；");
+          throw new Error(t("workers.preflightFailed", { checks: failed }));
+        }
+      }
       await client.superAgentCommand({
         type: "config.update",
         patch: { localWorkerEnabled: !config?.localWorkerEnabled },
@@ -157,7 +167,7 @@ export function WorkerManagement({
         </div>
       </div>
 
-      {(topology === "remote-single" || topology === "remote-cluster") && (
+      {
         <div className="mt-4 rounded-lg border border-border p-4">
           <h3 className="text-[12px] font-medium text-text-primary">{t("workers.addNode")}</h3>
           <div className="mt-3 grid gap-3 md:grid-cols-[1fr_120px_1fr_auto]">
@@ -228,7 +238,7 @@ export function WorkerManagement({
             </div>
           )}
         </div>
-      )}
+      }
 
       {(topology === "mixed-single" || topology === "mixed-cluster") && (
         <p className="mt-4 rounded-lg border border-warning/40 bg-warning/5 p-3 text-[11px] leading-5 text-warning">

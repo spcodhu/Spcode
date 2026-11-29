@@ -218,6 +218,7 @@ export const zhCN = {
   "workers.modes.mixed-cluster.description": "面向高负载的混合执行拓扑。",
   "workers.builtInTitle": "内置 Worker（与控制面同机）",
   "workers.builtInHint": "默认关闭，推荐关闭。开启后会占用控制面机器的 Git、模型、内存和磁盘。",
+  "workers.preflightFailed": "内置 Worker 环境预检未通过：{{checks}}",
   "workers.disableBuiltIn": "关闭内置 Worker",
   "workers.enableBuiltIn": "开启内置 Worker（不推荐）",
   "workers.addNode": "添加独立 Worker",
@@ -496,6 +497,7 @@ export const en = {
   "workers.builtInTitle": "Built-in Worker (same host as control plane)",
   "workers.builtInHint":
     "Off by default and recommended off. It uses control-plane Git, model, memory, and disk resources.",
+  "workers.preflightFailed": "Built-in Worker preflight failed: {{checks}}",
   "workers.disableBuiltIn": "Disable built-in Worker",
   "workers.enableBuiltIn": "Enable built-in Worker (not recommended)",
   "workers.addNode": "Add an independent Worker",

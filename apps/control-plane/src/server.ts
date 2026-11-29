@@ -44,6 +44,7 @@ import type { WatchdogHealth } from "./watchdog.js";
 import { WatchdogStore } from "./watchdog-store.js";
 import { WorkerManager } from "./worker-manager.js";
 import { WorkerNodeService } from "./worker-node-service.js";
+import { checkBuiltInWorker } from "./worker-preflight.js";
 import { createDefaultWorkerRunner, type WorkerRunner } from "./worker-runner.js";
 import { WorkerStore } from "./worker-store.js";
 
@@ -1274,6 +1275,18 @@ export class ControlPlane {
             return;
           }
           this.json(response, 400, { error: { code: "INVALID_INPUT", message: "不支持的连接测试类型" } });
+          return;
+        }
+        if (url.pathname === "/api/v1/admin/workers/builtin/preflight" && request.method === "POST") {
+          this.json(
+            response,
+            200,
+            checkBuiltInWorker(
+              this.baseDir,
+              this.options.spcodeHome ?? dirname(this.baseDir),
+              this.configuration.get(),
+            ),
+          );
           return;
         }
         if (url.pathname === "/api/v1/service/restart" && request.method === "POST") {

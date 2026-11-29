@@ -218,6 +218,10 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
     await page.getByTestId("create-worker-pairing").click();
     await expect(page.getByTestId("worker-pairing-guide")).toBeVisible();
     await expect(page.getByTestId("worker-pairing-command")).toContainText("SPCODE_WORKER_NODE_NAME=worker-e2e");
+    await page.getByTestId("worker-mode-mixed-single").click();
+    await expect(page.getByTestId("worker-pairing-guide")).toBeVisible();
+    await page.getByTestId("worker-mode-mixed-cluster").click();
+    await expect(page.getByTestId("worker-pairing-guide")).toBeVisible();
 
     await page.getByTestId("superagent-tab-settings").click();
     await expect(page.getByTestId("integration-settings")).toBeVisible();
