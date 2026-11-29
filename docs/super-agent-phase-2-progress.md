@@ -88,13 +88,13 @@ SPCODE_CONTROL_PLANE_URL=http://127.0.0.1:47831 \
 SPCODE_WORKER_PAIR_TOKEN=<Web 生成的一次性配对码> \
 SPCODE_WORKER_NODE_NAME=worker-local-1 \
 SPCODE_WORKER_NODE_DATA_DIR=/tmp/spcode-worker-1 \
-SPCODE_WORKER_REPO_PATH=/absolute/path/to/Spcode \
+SPCODE_WORKER_REPO_PATH=$PWD \
 SPCODE_WORKER_NODE_CAPACITY=1 \
 SPCODE_SUPERAGENT_FAKE_WORKER=1 \
 pnpm --filter @spcode/worker-node start
 ```
 
-节点第一次启动会写入 `SPCODE_WORKER_NODE_DATA_DIR/node.json`（0600）。之后可以去掉 `SPCODE_WORKER_PAIR_TOKEN`，也可以显式传 `SPCODE_WORKER_NODE_ID` / `SPCODE_WORKER_NODE_TOKEN`。
+节点第一次启动会写入 `SPCODE_WORKER_NODE_DATA_DIR/node.json`（0600）。之后可以去掉 `SPCODE_WORKER_PAIR_TOKEN`，也可以显式传 `SPCODE_WORKER_NODE_ID` / `SPCODE_WORKER_NODE_TOKEN`。旧凭据触发 401 且本次显式提供一次性配对码时，会自动强制重配一次。命令需在本地项目根目录执行，因此 `$PWD` 就是本地只读仓库来源。
 
 生产真实 Worker 不设置 `SPCODE_SUPERAGENT_FAKE_WORKER`，使用本地模型 profile。每个节点有自己的 mirror/worktree；控制面只发送已批准计划，GitHub/飞书/云资源凭据不下发。
 

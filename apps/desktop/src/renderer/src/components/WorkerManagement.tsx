@@ -37,7 +37,7 @@ export function WorkerManagement({
       `SPCODE_WORKER_PAIR_TOKEN=${pairToken} \\`,
       `SPCODE_WORKER_NODE_NAME=${name.trim() || "worker-local-1"} \\`,
       "SPCODE_WORKER_NODE_DATA_DIR=$HOME/.spcode/worker-node \\",
-      "SPCODE_WORKER_REPO_PATH=/absolute/path/to/Spcode \\",
+      "SPCODE_WORKER_REPO_PATH=$PWD \\",
       `SPCODE_WORKER_NODE_CAPACITY=${capacity} \\`,
       "pnpm --filter @spcode/worker-node start",
     ].join("\n");

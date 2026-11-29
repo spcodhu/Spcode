@@ -66,7 +66,25 @@ export class WorkerNodeApp {
   async start(): Promise<void> {
     this.stopping = false;
     await this.ensurePaired();
-    await this.connect();
+    try {
+      await this.connect();
+    } catch (error) {
+      if (
+        !this.options.pairToken ||
+        !(error instanceof Error) ||
+        !/Unexpected server response:\s*401/.test(error.message)
+      ) {
+        throw error;
+      }
+      // 旧 node.json 或已撤销凭据可能抢先于新配对码使用；只允许本次显式配对码修复一次。
+      this.stopping = true;
+      this.socket?.close(1000, "worker credential repair");
+      this.socket = null;
+      console.warn("[worker-node] 服务端拒绝了本地凭据，使用本次一次性配对码重新配对");
+      await this.ensurePaired(true);
+      this.stopping = false;
+      await this.connect();
+    }
     this.heartbeatTimer = setInterval(() => this.heartbeat(), 5000);
     this.pullTimer = setInterval(() => this.pull(), this.options.pollMs ?? 250);
   }
@@ -108,8 +126,8 @@ export class WorkerNodeApp {
     this.socket = null;
   }
 
-  private async ensurePaired(): Promise<void> {
-    if (this.options.nodeId && this.options.nodeToken) {
+  private async ensurePaired(force = false): Promise<void> {
+    if (!force && this.options.nodeId && this.options.nodeToken) {
       this.credentials = {
         nodeId: this.options.nodeId,
         nodeToken: this.options.nodeToken,
@@ -118,7 +136,7 @@ export class WorkerNodeApp {
       return;
     }
     const saved = readJsonFile(join(this.options.dataDir, "node.json"), validateCredentials);
-    if (saved) {
+    if (saved && !force) {
       this.credentials = saved;
       return;
     }

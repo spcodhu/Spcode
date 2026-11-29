@@ -161,12 +161,12 @@ SPCODE_CONTROL_PLANE_URL=https://agent.example.com \
 SPCODE_WORKER_PAIR_TOKEN=<页面生成的一次性配对码> \
 SPCODE_WORKER_NODE_NAME=worker-local-1 \
 SPCODE_WORKER_NODE_DATA_DIR=$HOME/.spcode/worker-node \
-SPCODE_WORKER_REPO_PATH=/absolute/path/to/Spcode \
+SPCODE_WORKER_REPO_PATH=$PWD \
 SPCODE_WORKER_NODE_CAPACITY=1 \
 pnpm --filter @spcode/worker-node start
 ```
 
-配对码短期有效、只能使用一次，不能用于登录或管理配置。首次配对后，凭据保存在本机 `SPCODE_WORKER_NODE_DATA_DIR/node.json`，后续启动可去掉配对码。生产真实 Worker 不设置 `SPCODE_SUPERAGENT_FAKE_WORKER`。
+配对码短期有效、只能使用一次，不能用于登录或管理配置。首次配对后，凭据保存在本机 `SPCODE_WORKER_NODE_DATA_DIR/node.json`，后续启动可去掉配对码。若旧凭据被吊销，服务端返回 401 且本次显式提供了新配对码时，Worker 会自动强制重配一次，不会无限重试。生产真实 Worker 不设置 `SPCODE_SUPERAGENT_FAKE_WORKER`。
 
 管理页面还支持：
 
