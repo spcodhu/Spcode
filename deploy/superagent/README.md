@@ -70,6 +70,28 @@ docker compose logs -f superagent
 4. 按页面要求设置至少 12 位新密码；
 5. 修改完成后自动进入工作台，旧初始会话失效。
 
+### 看不到初始密码或忘记管理员密码
+
+初始密码只在首次创建 admin 时打印，后续重启不会重复显示。可以先搜索已有日志：
+
+```bash
+docker compose logs superagent | grep -E '超级管理员|初始密码'
+```
+
+如果日志已丢失，不需要删除数据卷。使用容器内受控恢复命令：
+
+```bash
+docker compose exec --user node superagent \
+  node /opt/spcode/control-plane/dist/account-admin.mjs reset-admin
+```
+
+该命令会生成新的一次性密码、强制下次登录改密并撤销旧会话。不要在命令参数中传密码，避免进入 Shell 历史。容器未运行时可以使用：
+
+```bash
+docker compose run --rm --user node --entrypoint node superagent \
+  /opt/spcode/control-plane/dist/account-admin.mjs reset-admin
+```
+
 健康检查：
 
 ```bash
