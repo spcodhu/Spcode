@@ -12,7 +12,7 @@ export interface ControlHealth {
   pid: number;
   startedAt: number;
   desktopConnected: boolean;
-  authMode?: "device" | "oidc" | "account";
+  authMode?: "device" | "account";
 }
 
 export type ControlAccountRole = "viewer" | "operator" | "admin";
@@ -136,13 +136,9 @@ export class ControlClient {
     });
   }
 
+  /** 仅用于本地 loopback 设备引导；公网账号使用 loginAccount。 */
   async login(token: string): Promise<void> {
-    const health = await this.health();
-    if (health.authMode === "oidc") {
-      await this.request("/api/v1/auth/oidc", { method: "POST", body: JSON.stringify({ token }) });
-    } else {
-      await this.bootstrap(token);
-    }
+    await this.bootstrap(token);
   }
 
   async loginAccount(username: string, password: string): Promise<{ user: ControlAccountUser }> {

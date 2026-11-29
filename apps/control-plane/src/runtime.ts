@@ -60,16 +60,6 @@ export function createLocalControlPlane(
             rateLimitPerMinute: Number(process.env.SPCODE_RATE_LIMIT_PER_MINUTE ?? 120),
           }
         : undefined),
-    oidc:
-      options.oidc ??
-      (process.env.SPCODE_OIDC_ISSUER && process.env.SPCODE_OIDC_AUDIENCE
-        ? {
-            issuer: process.env.SPCODE_OIDC_ISSUER,
-            audience: process.env.SPCODE_OIDC_AUDIENCE,
-            jwksUrl: process.env.SPCODE_OIDC_JWKS_URL,
-            sharedSecret: process.env.SPCODE_OIDC_SHARED_SECRET,
-          }
-        : undefined),
     workerPollMs: options.workerPollMs ?? Number(process.env.SPCODE_WORKER_POLL_MS ?? 250),
     watchdogEnabled: options.watchdogEnabled ?? process.env.SPCODE_WATCHDOG !== "0",
     afterCommit:

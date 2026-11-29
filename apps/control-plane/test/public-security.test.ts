@@ -1,26 +1,15 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SignJWT } from "jose";
 import { afterEach, describe, expect, it } from "vitest";
 import { ControlPlane } from "../src/server.js";
 
-const secret = "public-test-secret-with-enough-entropy";
+const initialPassword = "Initial-admin-12345";
+const adminPassword = "New-super-admin-67890";
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
-
-async function token(subject: string, roles: string[]): Promise<string> {
-  return new SignJWT({ roles })
-    .setProtectedHeader({ alg: "HS256" })
-    .setSubject(subject)
-    .setIssuer("https://issuer.example.com")
-    .setAudience("spcode-control")
-    .setIssuedAt()
-    .setExpirationTime("1h")
-    .sign(new TextEncoder().encode(secret));
-}
 
 async function fixture(rateLimitPerMinute = 120) {
   const home = mkdtempSync(join(tmpdir(), "spcode-public-test-"));
@@ -39,7 +28,7 @@ async function fixture(rateLimitPerMinute = 120) {
       requireTls: true,
       rateLimitPerMinute,
     },
-    oidc: { issuer: "https://issuer.example.com", audience: "spcode-control", sharedSecret: secret },
+    initialAdminPassword: initialPassword,
     watchdogEnabled: false,
   });
   const { port } = await plane.start();
@@ -55,32 +44,55 @@ async function fixture(rateLimitPerMinute = 120) {
     "Content-Type": "application/json",
     ...extra,
   });
-  const login = async (jwt: string) => {
-    const response = await fetch(`${origin}/api/v1/auth/oidc`, {
+  const login = async (username: string, password: string, originOverride?: string) => {
+    const response = await fetch(`${origin}/api/v1/auth/login`, {
       method: "POST",
-      headers: headers(),
-      body: JSON.stringify({ token: jwt }),
+      headers: headers(originOverride ? { Origin: originOverride } : {}),
+      body: JSON.stringify({ username, password }),
     });
     return { response, cookie: response.headers.get("set-cookie")?.split(";")[0] ?? "" };
   };
-  return { origin, headers, login, plane };
+  const changePassword = async (cookie: string, currentPassword: string, nextPassword: string) =>
+    fetch(`${origin}/api/v1/auth/change-password`, {
+      method: "POST",
+      headers: headers({ Cookie: cookie }),
+      body: JSON.stringify({ currentPassword, nextPassword }),
+    });
+  const adminLogin = await login("admin", initialPassword);
+  const adminChanged = await changePassword(adminLogin.cookie, initialPassword, adminPassword);
+  const adminCookie = adminChanged.headers.get("set-cookie")!.split(";")[0]!;
+  const createUser = async (username: string, role: "viewer" | "operator" | "admin") => {
+    const response = await fetch(`${origin}/api/v1/admin/users`, {
+      method: "POST",
+      headers: headers({ Cookie: adminCookie }),
+      body: JSON.stringify({ username, role }),
+    });
+    expect(response.status).toBe(200);
+    return (await response.json()).temporaryPassword as string;
+  };
+  const userCookie = async (username: string, temporaryPassword: string) => {
+    const logged = await login(username, temporaryPassword);
+    const next = `${temporaryPassword}-changed`;
+    const changed = await changePassword(logged.cookie, temporaryPassword, next);
+    return changed.headers.get("set-cookie")!.split(";")[0]!;
+  };
+  return { origin, headers, login, createUser, userCookie, adminCookie };
 }
 
-describe("公网 OIDC / TLS / Origin / 限流", () => {
-  it("viewer 只读、operator 工作、admin 配置，审批审计记录外部 sub", async () => {
+describe("公网内置账号 / TLS / Origin / 限流", () => {
+  it("viewer 只读、operator 工作、admin 配置，审批审计记录账号", async () => {
     const app = await fixture();
     const health = await (await fetch(`${app.origin}/api/v1/health`, { headers: app.headers() })).json();
-    expect(health.authMode).toBe("oidc");
-    const viewer = await app.login(await token("viewer-1", ["viewer"]));
-    expect(viewer.response.status).toBe(200);
-    expect(viewer.response.headers.get("set-cookie")).toContain("Secure");
+    expect(health.authMode).toBe("account");
+    const viewerPassword = await app.createUser("viewer-1", "viewer");
+    const viewerCookie = await app.userCookie("viewer-1", viewerPassword);
     const snapshot = await fetch(`${app.origin}/api/v1/superagent/snapshot`, {
-      headers: app.headers({ Cookie: viewer.cookie }),
+      headers: app.headers({ Cookie: viewerCookie }),
     });
     expect(snapshot.status).toBe(200);
     const denied = await fetch(`${app.origin}/api/v1/superagent/commands`, {
       method: "POST",
-      headers: app.headers({ Cookie: viewer.cookie }),
+      headers: app.headers({ Cookie: viewerCookie }),
       body: JSON.stringify({
         type: "workitem.create",
         requestId: "viewer_denied",
@@ -91,10 +103,11 @@ describe("公网 OIDC / TLS / Origin / 限流", () => {
     });
     expect(denied.status).toBe(403);
 
-    const operator = await app.login(await token("operator-1", ["operator"]));
+    const operatorPassword = await app.createUser("operator-1", "operator");
+    const operatorCookie = await app.userCookie("operator-1", operatorPassword);
     const created = await fetch(`${app.origin}/api/v1/superagent/commands`, {
       method: "POST",
-      headers: app.headers({ Cookie: operator.cookie }),
+      headers: app.headers({ Cookie: operatorCookie }),
       body: JSON.stringify({
         type: "workitem.create",
         requestId: "operator_allowed",
@@ -105,25 +118,24 @@ describe("公网 OIDC / TLS / Origin / 限流", () => {
     });
     expect(created.status).toBe(200);
     const state = await created.json();
-    expect(state.audit[0].actorId).toBe("external:operator-1");
+    expect(state.audit[0].actorId).toBe("account:operator-1");
     const configDenied = await fetch(`${app.origin}/api/v1/superagent/commands`, {
       method: "POST",
-      headers: app.headers({ Cookie: operator.cookie }),
+      headers: app.headers({ Cookie: operatorCookie }),
       body: JSON.stringify({ type: "config.update", patch: { concurrency: 1 } }),
     });
     expect(configDenied.status).toBe(403);
-    const admin = await app.login(await token("admin-1", ["admin"]));
     const configAllowed = await fetch(`${app.origin}/api/v1/superagent/commands`, {
       method: "POST",
-      headers: app.headers({ Cookie: admin.cookie }),
+      headers: app.headers({ Cookie: app.adminCookie }),
       body: JSON.stringify({ type: "config.update", patch: { concurrency: 1 } }),
     });
     expect(configAllowed.status).toBe(200);
   });
 
-  it("伪造签名、本地 bootstrap、恶意 Origin 和非 TLS 请求失败", async () => {
+  it("错误密码、本地 bootstrap、恶意 Origin 和非 TLS 请求失败", async () => {
     const app = await fixture();
-    expect((await app.login("not-a-jwt")).response.status).toBe(400);
+    expect((await app.login("admin", "not-the-password")).response.status).toBe(401);
     const bootstrap = await fetch(`${app.origin}/api/v1/auth/bootstrap`, {
       method: "POST",
       headers: app.headers(),
@@ -132,14 +144,7 @@ describe("公网 OIDC / TLS / Origin / 限流", () => {
     expect(bootstrap.status).toBe(403);
     const noTls = await fetch(`${app.origin}/api/v1/health`, { headers: app.headers({ "X-Forwarded-Proto": "http" }) });
     expect(noTls.status).toBe(403);
-    const badOrigin = await app.login(await token("operator-1", ["operator"]));
-    const forged = await fetch(`${app.origin}/api/v1/auth/oidc`, {
-      method: "POST",
-      headers: app.headers({ Origin: "https://evil.example" }),
-      body: JSON.stringify({ token: await token("operator-1", ["operator"]) }),
-    });
-    expect(forged.status).toBe(403);
-    expect(badOrigin.response.status).toBe(200);
+    expect((await app.login("admin", adminPassword, "https://evil.example")).response.status).toBe(403);
   });
 
   it("每 IP/路由限流并返回 Retry-After", async () => {

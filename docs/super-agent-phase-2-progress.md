@@ -1,10 +1,11 @@
 # Super Agent 阶段二使用、测试与环境配置
 
-> 更新时间：2026-11-23。阶段二代码与 Fake/临时基础设施验收已完成。真实公网 OIDC、云 PostgreSQL、真实云 Worker、云 S3/OSS、GitHub/飞书生产凭据和真实模型负载仍需你补环境后联调，不在本文冒充已验收。
+> 更新时间：2026-11-23。阶段二代码与 Fake/临时基础设施验收已完成。真实公网账号安全、云 PostgreSQL、真实云 Worker、云 S3/OSS、GitHub/飞书生产凭据和真实模型负载仍需你补环境后联调，不在本文冒充已验收。
 
 ## 1. 已实现范围
 
-- 公网 Web：OIDC viewer/operator/admin、Secure Cookie、可信 Host/Origin、TLS 代理、CSRF、限流、内置 Nginx 的一体化镜像；Electron 可选本地或外部 Router。
+- 公网 Web：Spcode 内置账号、viewer/operator/admin、初始超管强制改密、Secure Cookie、可信 Host/Origin、TLS 代理、CSRF、限流、内置 Nginx 的一体化镜像；Electron 可选本地或外部 Router。
+- 管理后台：用户与角色、一次性 Worker 配对、四种 Worker 拓扑向导、飞书/GitHub/Provider 只写密钥配置、Executor ACK、控制面与 Worker 重启。
 - 数据层：真实 PostgreSQL Store、SQLite 备份导入、非空目标拒绝、identity 序列恢复、多 Router Source 单活和 WorkItem CAS。
 - Worker Node：主动出站 WSS、配对/吊销、能力注册、心跳、拉取、取消、并发背压、独立 worktree、跨节点 RecoveryBundle。
 - Effect：独立审批、幂等请求、Executor fence、UNKNOWN 对账；Artifact/Report、Nginx、Deployment、DNS、Git push/PR、受限系统调用。
@@ -34,13 +35,13 @@ SPCODE_SUPERAGENT_ENABLED=1 pnpm --filter @spcode/control-plane start
 
 本地控制面默认仅监听 `127.0.0.1:47831`，数据在 `~/.spcode/superagent/`。关闭 Electron 不停止控制面；停止电脑、睡眠或显式停止服务才离线。
 
-## 3. 公网 Router + OIDC
+## 3. 公网 Router + 内置账号
 
 ### 一体化 Docker 部署（推荐）
 
 `deploy/superagent/` 提供包含控制面、Web 工作台和 Nginx 的多阶段镜像及 Compose 文件。容器默认 `SPCODE_LOCAL_WORKER_ENABLED=0`，只使用远程 Worker Node；单 Router 默认把 SQLite 和现有本地状态保存在 `/data` 数据卷，不要求额外部署 PostgreSQL。
 
-准备好域名、OIDC 和证书后，直接运行：
+准备好域名和证书后即可运行，不需要外部 OIDC：
 
 ```bash
 cd deploy/superagent
@@ -49,14 +50,14 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-直接 HTTPS、SAE/CLB 代理模式、远程 Worker 配对及更新步骤见 [deploy/superagent/README.md](../../deploy/superagent/README.md)。
+启动后使用 admin 和首启日志中的初始密码登录，服务端强制修改密码。直接 HTTPS、SAE/CLB 代理模式、远程 Worker 配对及更新步骤见 [deploy/superagent/README.md](../../deploy/superagent/README.md)。
 
 ### 原主机 Nginx 手动部署
 
 1. 在 `deploy/nginx/spcode.conf` 替换 `agent.example.com`、证书路径和上游端口，启用 HTTPS。
-2. 设置 `SPCODE_PUBLIC_URL=https://agent.example.com`、`SPCODE_TRUSTED_HOSTS`、`SPCODE_TRUSTED_ORIGINS`、`SPCODE_OIDC_ISSUER`、`SPCODE_OIDC_AUDIENCE`、`SPCODE_OIDC_JWKS_URL`。
-3. 启动 Router。公网不接受 device-token 配对码代替身份认证；浏览器需通过 OIDC 换取 Secure HttpOnly Cookie。
-4. 将 Electron 的 `SPCODE_CONTROL_PLANE_URL` 指向公网 Router。需要时再给本地启动提供一次 `SPCODE_CONTROL_PLANE_BOOTSTRAP_TOKEN`，工作台会换 Cookie 后清理 URL fragment。
+2. 设置 `SPCODE_PUBLIC_URL=https://agent.example.com`、`SPCODE_TRUSTED_HOSTS`、`SPCODE_TRUSTED_ORIGINS` 和初始管理员配置。
+3. 启动 Router。公网使用 Spcode 内置账号换取 Secure HttpOnly Cookie，不接受 device-token 代替身份认证。
+4. 将 Electron 的 `SPCODE_CONTROL_PLANE_URL` 指向公网 Router；外部 Router 直接进入账号登录页，本地 loopback 仍使用设备引导。
 
 角色：
 
@@ -70,21 +71,21 @@ docker compose up -d --build
 
 ### 仅远程 Worker Node
 
-控制面默认保留本地 Worker，以兼容现有单机使用方式。云端部署或只希望使用独立 Worker Node 时，在控制面启动环境中设置：
+内置 Worker 默认关闭，推荐关闭；可在 Web 的 Worker 页面由 admin 显式开启。云端仅使用远程 Worker Node 时，也可在启动环境中设置：
 
 ```bash
 SPCODE_LOCAL_WORKER_ENABLED=0
 ```
 
-此时控制面不会创建本地 WorkerManager、克隆仓库或启动本地模型进程，工作项只等待已配对的远程 Worker Node。显式传 `SPCODE_LOCAL_WORKER_ENABLED=1` 可恢复本地 Worker。
+此时控制面不会创建本地 WorkerManager、克隆仓库或启动本地模型进程，工作项只等待已配对的远程 Worker Node。显式传 `SPCODE_LOCAL_WORKER_ENABLED=1` 或 admin 在 Web 开启可恢复内置 Worker。
 
 ### 本地配对
 
-先读取本地 `~/.spcode/superagent/runtime.json` 的 `serviceToken`（这是敏感凭据，不要发到群或提交到 Git）：
+推荐由 admin 在 Web 的 Worker 页面选择单一独立 Worker 或集群，生成短期一次性配对码并复制完整命令。不要再读取或分发 `runtime.json` 中的高权限 serviceToken。命令形态：
 
 ```bash
 SPCODE_CONTROL_PLANE_URL=http://127.0.0.1:47831 \
-SPCODE_WORKER_PAIR_TOKEN=<runtime.json 中的 serviceToken> \
+SPCODE_WORKER_PAIR_TOKEN=<Web 生成的一次性配对码> \
 SPCODE_WORKER_NODE_NAME=worker-local-1 \
 SPCODE_WORKER_NODE_DATA_DIR=/tmp/spcode-worker-1 \
 SPCODE_WORKER_REPO_PATH=/absolute/path/to/Spcode \
@@ -184,13 +185,13 @@ pnpm --filter @spcode/desktop build && pnpm --filter @spcode/desktop test:e2e
 
 ## 9. 已验证与待联调
 
-已验证：OIDC 安全、真实 PG 多 Router、3 节点并行与断线恢复、Effect Provider、S3/OSS、ShareLink、连续 Thread、当前仓库 dogfood、统一 Web 工作台。
+已验证：内置账号登录与强制改密、用户角色、一次性 Worker 配对与配置 ACK、真实 PG 多 Router、3 节点并行与断线恢复、Effect Provider、S3/OSS、ShareLink、连续 Thread、当前仓库 dogfood、统一 Web 工作台。
 
 Fake 拓扑实测示例：p50≈219ms、p95≈244ms（本机一次运行，非性能承诺）。
 
 仍需你补环境后联调：
 
-- 公网正式 OIDC/JWKS、云 PostgreSQL、真实云 Worker Node、云 S3/OSS。
+- 公网真实账号安全与进程管理器重建、云 PostgreSQL、真实云 Worker Node、云 S3/OSS。
 - 真实飞书/GitHub 生产凭据、Publisher 的真实远端和 Cloudflare/DNS/Nginx/Compose 目标。
 - 真实模型计划与执行，以及真实 Pi 负载 p50/p95。
 

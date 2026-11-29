@@ -29,9 +29,6 @@ import { FeishuGateway } from "./integrations/feishu/gateway.js";
 import { OutboxDispatcher } from "./integrations/feishu/outbox.js";
 import {
   assertPublicOptions,
-  IdentityStore,
-  type OidcOptions,
-  OidcVerifier,
   type PublicPrincipal,
   type PublicSecurityOptions,
   RateLimiter,
@@ -181,7 +178,6 @@ export interface ControlPlaneOptions {
   exitOnStop?: boolean;
   afterOutboxSend?: () => void;
   public?: PublicSecurityOptions;
-  oidc?: OidcOptions;
   postgres?: { connectionString: string; workerFile: URL };
   artifactBackend?: import("./object-artifact-backend.js").ObjectArtifactBackend;
   /** false 表示仅使用远程 Worker Node，不在本 Router 启动本地 WorkerManager。 */
@@ -212,8 +208,6 @@ export class ControlPlane {
   private readonly digest: DigestService;
   private readonly auth: AuthService;
   private readonly accounts: AccountAuthService;
-  private readonly identities: IdentityStore;
-  private readonly oidc: OidcVerifier | null;
   private readonly rateLimiter: RateLimiter;
   private readonly publicSecurity: PublicSecurityOptions;
   private readonly server: Server;
@@ -286,8 +280,6 @@ export class ControlPlane {
       initialAdminPassword: options.initialAdminPassword,
       initialAdminUsername: options.initialAdminUsername,
     });
-    this.identities = new IdentityStore(this.store.db);
-    this.oidc = options.oidc ? new OidcVerifier(options.oidc) : null;
     this.publicSecurity = options.public ?? {};
     assertPublicOptions(this.publicSecurity);
     this.rateLimiter = new RateLimiter(this.publicSecurity.rateLimitPerMinute ?? (this.publicMode ? 120 : 6000));
@@ -296,7 +288,7 @@ export class ControlPlane {
   }
 
   async start(): Promise<{ port: number; deviceToken: string }> {
-    if (this.publicMode && !this.oidc) {
+    if (this.publicMode) {
       const initial = await this.accounts.initialize();
       if (initial) {
         console.log(`[auth] 已创建超级管理员 ${initial.username}，首次登录后必须修改密码。`);
@@ -648,7 +640,7 @@ export class ControlPlane {
           pid: process.pid,
           startedAt: this.startedAt,
           desktopConnected: this.hub.connected,
-          authMode: this.publicMode ? (this.oidc ? "oidc" : "account") : "device",
+          authMode: this.publicMode ? "account" : "device",
         });
         return;
       }
@@ -1060,7 +1052,7 @@ export class ControlPlane {
         return;
       }
       if (url.pathname === "/api/v1/auth/login" && request.method === "POST") {
-        if (!this.publicMode || this.oidc) {
+        if (!this.publicMode) {
           this.json(response, 403, { error: { code: "ACCOUNT_AUTH_DISABLED", message: "账号登录未启用" } });
           return;
         }
@@ -1086,7 +1078,7 @@ export class ControlPlane {
         return;
       }
       if (url.pathname === "/api/v1/auth/logout" && request.method === "POST") {
-        if (!this.publicMode || this.oidc) {
+        if (!this.publicMode) {
           this.json(response, 403, { error: { code: "ACCOUNT_AUTH_DISABLED", message: "账号登录未启用" } });
           return;
         }
@@ -1096,26 +1088,11 @@ export class ControlPlane {
         this.json(response, 200, { ok: true });
         return;
       }
-      if (url.pathname === "/api/v1/auth/oidc" && request.method === "POST") {
-        if (!this.publicMode || !this.oidc) {
-          this.json(response, 403, { error: { code: "OIDC_DISABLED", message: "公网 OIDC 未启用" } });
-          return;
-        }
-        if (!this.validMutation(request, response)) return;
-        const input = (await this.readJson(request)) as { token?: unknown };
-        if (typeof input.token !== "string" || input.token.length > 32_000) throw new Error("OIDC token 无效");
-        const principal = await this.oidc.verify(input.token);
-        const token = this.identities.create(principal);
-        response.setHeader(
-          "Set-Cookie",
-          `${CONTROL_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${12 * 3600}${this.publicSecurity.publicUrl?.startsWith("https:") ? "; Secure" : ""}`,
-        );
-        this.json(response, 200, { subject: principal.subject, roles: principal.roles });
-        return;
-      }
       if (url.pathname === "/api/v1/auth/bootstrap" && request.method === "POST") {
         if (this.publicMode) {
-          this.json(response, 403, { error: { code: "DEVICE_BOOTSTRAP_DISABLED", message: "公网模式必须使用 OIDC" } });
+          this.json(response, 403, {
+            error: { code: "DEVICE_BOOTSTRAP_DISABLED", message: "公网模式请使用 Spcode 账号登录" },
+          });
           return;
         }
         if (!this.validMutation(request, response)) return;
@@ -1138,11 +1115,7 @@ export class ControlPlane {
           this.json(response, 401, {
             error: {
               code: "UNAUTHENTICATED",
-              message: this.publicMode
-                ? this.oidc
-                  ? "请先通过 OIDC 登录"
-                  : "请先使用 Spcode 账号登录"
-                : "请先使用本地启动链接完成设备认证",
+              message: this.publicMode ? "请先使用 Spcode 账号登录" : "请先使用本地启动链接完成设备认证",
             },
           });
           return;
@@ -1494,7 +1467,7 @@ export class ControlPlane {
   private principal(request: IncomingMessage): PublicPrincipal | null {
     const cookies = parseCookies(request.headers.cookie);
     const token = cookies[CONTROL_COOKIE];
-    if (this.publicMode) return this.accounts.authenticate(token) ?? this.identities.authenticate(token);
+    if (this.publicMode) return this.accounts.authenticate(token);
     return this.auth.authenticate(token) ? { subject: "local-device", roles: ["admin"], issuer: "local" } : null;
   }
 

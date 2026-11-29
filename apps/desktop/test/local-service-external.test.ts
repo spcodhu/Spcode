@@ -6,7 +6,7 @@ afterEach(() => {
 });
 
 describe("LocalService 外部控制面", () => {
-  it("使用 HTTPS 外部 Router，不启动本地服务并保留引导 token", async () => {
+  it("使用 HTTPS 外部 Router并进入内置账号登录，不携带引导 token", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(JSON.stringify({ protocolVersion: 1 }), { status: 200 })),
@@ -17,14 +17,13 @@ describe("LocalService 外部控制面", () => {
       isPackaged: false,
       enabled: true,
       externalControlPlaneUrl: "https://agent.example.com",
-      externalBootstrapToken: "oidc-token",
       invoke: async () => ({}),
     });
     expect(await service.start()).toBe(true);
     const url = service.workbenchUrl("superagent")!;
     expect(url).toContain("https://agent.example.com/");
     expect(url).toContain("view=superagent");
-    expect(url).toContain("bootstrap=oidc-token");
+    expect(url).not.toContain("bootstrap=");
   });
 
   it("拒绝公网明文 HTTP 外部 Router", async () => {

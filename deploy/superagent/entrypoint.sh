@@ -1,17 +1,13 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-required=(SPCODE_PUBLIC_URL SPCODE_OIDC_ISSUER SPCODE_OIDC_AUDIENCE)
+required=(SPCODE_PUBLIC_URL)
 missing=()
 for name in "${required[@]}"; do
   if [[ -z "${!name:-}" ]]; then missing+=("${name}"); fi
 done
 if (( ${#missing[@]} > 0 )); then
   printf '[superagent] 缺少必填环境变量：%s\n' "${missing[*]}" >&2
-  exit 1
-fi
-if [[ -z "${SPCODE_OIDC_JWKS_URL:-}" && -z "${SPCODE_OIDC_SHARED_SECRET:-}" ]]; then
-  echo '[superagent] OIDC 至少需要 SPCODE_OIDC_JWKS_URL 或 SPCODE_OIDC_SHARED_SECRET' >&2
   exit 1
 fi
 if [[ "${SPCODE_CONTROL_PORT:-47831}" != "47831" ]]; then

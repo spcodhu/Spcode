@@ -14,7 +14,6 @@ export interface LocalServiceOptions {
   isPackaged: boolean;
   enabled: boolean;
   externalControlPlaneUrl?: string;
-  externalBootstrapToken?: string;
   invoke(method: string, args: unknown[]): Promise<unknown>;
 }
 
@@ -73,8 +72,6 @@ export class LocalService {
     if (this.options.externalControlPlaneUrl) {
       const url = new URL(this.options.externalControlPlaneUrl);
       url.searchParams.set("view", view);
-      if (this.options.externalBootstrapToken)
-        url.hash = `bootstrap=${encodeURIComponent(this.options.externalBootstrapToken)}`;
       return url.toString();
     }
     if (!this.runtime) return null;
