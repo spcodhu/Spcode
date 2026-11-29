@@ -71,6 +71,7 @@ export function createLocalControlPlane(
           }
         : undefined),
     workerPollMs: options.workerPollMs ?? Number(process.env.SPCODE_WORKER_POLL_MS ?? 250),
+    localWorkerEnabled: options.localWorkerEnabled ?? process.env.SPCODE_LOCAL_WORKER_ENABLED !== "0",
     watchdogEnabled: options.watchdogEnabled ?? process.env.SPCODE_WATCHDOG !== "0",
     afterCommit:
       options.afterCommit ??

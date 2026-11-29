@@ -51,6 +51,16 @@ SPCODE_SUPERAGENT_ENABLED=1 pnpm --filter @spcode/control-plane start
 
 ## 4. 启动 Worker Node
 
+### 仅远程 Worker Node
+
+控制面默认保留本地 Worker，以兼容现有单机使用方式。云端部署或只希望使用独立 Worker Node 时，在控制面启动环境中设置：
+
+```bash
+SPCODE_LOCAL_WORKER_ENABLED=0
+```
+
+此时控制面不会创建本地 WorkerManager、克隆仓库或启动本地模型进程，工作项只等待已配对的远程 Worker Node。显式传 `SPCODE_LOCAL_WORKER_ENABLED=1` 可恢复本地 Worker。
+
 ### 本地配对
 
 先读取本地 `~/.spcode/superagent/runtime.json` 的 `serviceToken`（这是敏感凭据，不要发到群或提交到 Git）：
