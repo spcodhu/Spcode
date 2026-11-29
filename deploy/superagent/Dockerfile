@@ -4,13 +4,29 @@ ARG NODE_BUILD_IMAGE=node:22.22.2-bookworm
 ARG NODE_RUNTIME_IMAGE=node:22.22.2-bookworm-slim
 
 FROM ${NODE_BUILD_IMAGE} AS build
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 WORKDIR /app
 ENV PNPM_HOME=/pnpm
 ENV PATH=${PNPM_HOME}:${PATH}
 RUN corepack enable && corepack prepare pnpm@9.15.9 --activate
+# 依赖清单单独分层：普通源码变化不再使安装层失效。
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY patches ./patches
+COPY apps/control-plane/package.json apps/control-plane/
+COPY apps/desktop/package.json apps/desktop/
+COPY apps/workbench/package.json apps/workbench/
+COPY packages/agent-runtime/package.json packages/agent-runtime/
+COPY packages/shared/package.json packages/shared/
+COPY packages/superagent/package.json packages/superagent/
+COPY packages/ui/package.json packages/ui/
+RUN --mount=type=cache,target=/pnpm/store \
+    pnpm install --frozen-lockfile --ignore-scripts \
+    --store-dir /pnpm/store --registry ${NPM_REGISTRY} \
+    --filter @spcode/control-plane... \
+    --filter @spcode/desktop... \
+    --filter @spcode/workbench...
 COPY . .
-RUN pnpm install --frozen-lockfile \
-    && pnpm --filter @spcode/control-plane build \
+RUN pnpm --filter @spcode/control-plane build \
     && pnpm --filter @spcode/workbench build
 
 FROM ${NODE_RUNTIME_IMAGE}

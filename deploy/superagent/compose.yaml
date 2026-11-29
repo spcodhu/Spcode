@@ -6,6 +6,7 @@ services:
       args:
         NODE_BUILD_IMAGE: ${SPCODE_NODE_BUILD_IMAGE:-node:22.22.2-bookworm}
         NODE_RUNTIME_IMAGE: ${SPCODE_NODE_RUNTIME_IMAGE:-node:22.22.2-bookworm-slim}
+        NPM_REGISTRY: ${SPCODE_NPM_REGISTRY:-https://registry.npmmirror.com}
     image: ${SPCODE_IMAGE:-spcode-superagent:phase2}
     env_file:
       - .env

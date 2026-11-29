@@ -102,18 +102,26 @@ curl -fsS https://agent.example.com/api/v1/health
 
 默认开放宿主机 80/443；80 只用于跳转 HTTPS。可通过 `SPCODE_HTTP_PORT`、`SPCODE_HTTPS_PORT` 修改宿主机端口。如果服务器已有站点占用这些端口，不要直接启动，先调整端口或使用现有网关的 proxy 模式。
 
-服务器内存紧张时，建议在本地或 CI 构建并推送镜像，再执行 `docker compose pull && docker compose up -d`，避免在最低配服务器上执行完整 monorepo 构建。可通过 `SPCODE_IMAGE` 指定镜像地址。
+服务器内存紧张时，建议在本地或 CI 构建并推送镜像，再执行 `docker compose pull && docker compose up -d --no-build`，避免在最低配服务器上执行完整 monorepo 构建。可通过 `SPCODE_IMAGE` 指定镜像地址。
+
+### 构建速度与依赖缓存
+
+镜像构建只安装控制面、桌面共享 UI 和 Workbench 所需依赖，并使用 `--ignore-scripts` 跳过 Electron、原生模块等安装脚本。依赖清单在源码之前复制，pnpm Store 使用 BuildKit 持久化缓存；普通源码更新不应重复下载全部依赖。
+
+npm 默认使用 `https://registry.npmmirror.com`，可通过 `SPCODE_NPM_REGISTRY` 覆盖。首次构建仍需真实下载依赖，后续网络与服务器缓存会影响耗时，不承诺固定秒数。
 
 ### 基础镜像加速器返回 not found
 
-阿里云个人加速器可能尚未缓存固定的 Node 版本。若 `node:22.22.2-bookworm` 拉取时报 `not found`，在 `.env` 中显式使用 Docker Hub 官方 Registry，绕过仅对 `docker.io` 生效的镜像加速：
+阿里云个人加速器可能未缓存固定 Node 标签。服务器无法直连 Docker Hub 时，可使用 DaoCloud 的完整前缀地址：
 
 ```dotenv
-SPCODE_NODE_BUILD_IMAGE=registry-1.docker.io/library/node:22.22.2-bookworm
-SPCODE_NODE_RUNTIME_IMAGE=registry-1.docker.io/library/node:22.22.2-bookworm-slim
+SPCODE_NODE_BUILD_IMAGE=m.daocloud.io/docker.io/library/node:22.22.2-bookworm
+SPCODE_NODE_RUNTIME_IMAGE=m.daocloud.io/docker.io/library/node:22.22.2-bookworm-slim
 ```
 
-然后重新执行 `docker compose up -d --build`。如果服务器无法直连 Docker Hub，使用 ACR 的制品订阅把这两个固定标签同步到个人仓库，再把上述两个值改为订阅后的完整地址。`https://<ID>.mirror.aliyuncs.com` 是加速器地址，不能直接拼接成普通镜像仓库地址。
+然后执行 `docker compose up -d --build`。公共缓存可能限流，高峰期可换闲时执行。
+
+如果已有可访问 Docker Hub 的网络，也可以改成 `registry-1.docker.io/library/node:22.22.2-bookworm` 和对应 `bookworm-slim`。ACR 制品订阅目前是企业版能力；个人版更合适的做法是外部构建完整镜像后推送到个人仓库。`https://<ID>.mirror.aliyuncs.com` 是加速器地址，不能直接拼接成普通镜像仓库地址。
 
 ## 2. 选择 Worker 拓扑
 
