@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,13 +6,14 @@ import { FeishuApiError, type FeishuInboundMessage } from "../src/integrations/f
 import { FakeFeishu } from "../src/integrations/feishu/fake-api.js";
 import { FeishuGateway } from "../src/integrations/feishu/gateway.js";
 import { InjectedOutboxFault, OutboxDispatcher } from "../src/integrations/feishu/outbox.js";
+import { ControlPlane } from "../src/server.js";
 import { type IssueSnapshot, SourceStore } from "../src/source-store.js";
 import { DigestService, FakeGitHub } from "../src/sources/github.js";
 import { SqliteSuperAgentStore } from "../src/store-sqlite.js";
 
-const cleanups: Array<() => void> = [];
-afterEach(() => {
-  while (cleanups.length) cleanups.pop()!();
+const cleanups: Array<() => void | Promise<void>> = [];
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
 });
 
 function issue(updatedAt = new Date().toISOString()): IssueSnapshot {
@@ -150,6 +151,70 @@ describe("飞书授权群 @ Gate", () => {
     expect((await gateway.handleMessage({ ...groupMessage("ordered-2"), createTime: 1000 })).created).toBe(false);
     expect((await gateway.handleMessage({ ...groupMessage("ordered-3"), createTime: 3000 })).created).toBe(true);
     expect(base.snapshot().workItems).toHaveLength(2);
+  });
+});
+
+describe("飞书可配置性与 headless 回执", () => {
+  it("授权配置为空时明确回执，并在日志显示 chatId/operatorOpenId", async () => {
+    const { base, store, api, approvePlan } = fixture();
+    const gateway = new FeishuGateway(
+      store,
+      api,
+      () => ({
+        enabled: true,
+        allowedChats: [],
+        authorizedOperators: [],
+        defaultRepo: "owner/repo",
+        botOpenId: "bot-1",
+      }),
+      approvePlan,
+    );
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      await gateway.handleMessage(groupMessage("unconfigured"));
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("chatId=chat-1"));
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("operatorOpenId=user-1"));
+    } finally {
+      log.mockRestore();
+    }
+    expect(base.snapshot().workItems).toHaveLength(0);
+    expect(api.messages).toHaveLength(1);
+    expect(api.messages[0]).toMatchObject({ kind: "reply", target: "message-unconfigured" });
+    expect(String(api.messages[0]!.content)).toContain("尚未配置授权群或授权操作人");
+  });
+
+  it("桌面未连接时 headless 私聊返回能力说明", async () => {
+    const home = mkdtempSync(join(tmpdir(), "spcode-headless-private-"));
+    writeFileSync(join(home, "index.html"), "<title>Spcode</title>");
+    const api = new FakeFeishu();
+    const plane = new ControlPlane({
+      baseDir: home,
+      workbenchDir: home,
+      port: 0,
+      superAgentEnabled: true,
+      localWorkerEnabled: false,
+      feishuApi: api,
+      watchdogEnabled: false,
+      digestSchedulerEnabled: false,
+    });
+    cleanups.push(async () => {
+      await plane.close().catch(() => {});
+      rmSync(home, { recursive: true, force: true });
+    });
+    await plane.start();
+    await api.emitMessage({
+      eventId: "private-1",
+      messageId: "message-private-1",
+      chatId: "chat-private",
+      chatType: "p2p",
+      operatorOpenId: "user-1",
+      text: "你好",
+      mentions: [],
+      fromBot: false,
+    });
+    expect(api.messages).toHaveLength(1);
+    expect(api.messages[0]).toMatchObject({ kind: "reply", target: "message-private-1" });
+    expect(String(api.messages[0]!.content)).toContain("headless");
   });
 });
 

@@ -59,6 +59,17 @@ export class FeishuGateway {
         fromBot: message.fromBot,
       })
     ) {
+      if (mentionedBot && !message.fromBot) {
+        console.info(
+          `[feishu] 未授权群消息 chatId=${message.chatId} operatorOpenId=${message.operatorOpenId} allowedChats=${config.allowedChats.length} authorizedOperators=${config.authorizedOperators.length}`,
+        );
+        if (config.enabled && (config.allowedChats.length === 0 || config.authorizedOperators.length === 0)) {
+          await this.api.replyText(
+            message.messageId,
+            "Super Agent 尚未配置授权群或授权操作人。请管理员在 Web 设置中完成授权；服务器日志已显示本群 chatId 和你的 operatorOpenId。",
+          );
+        }
+      }
       return { created: false };
     }
     const text = message.text

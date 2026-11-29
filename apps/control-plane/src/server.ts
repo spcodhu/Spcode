@@ -402,7 +402,18 @@ export class ControlPlane {
         this.sources.projectNotifications();
       },
       async (message) => {
-        await this.hub.invoke("feishu.privateMessage", [message]).catch(() => {});
+        if (this.hub.connected) {
+          const handled = await this.hub
+            .invoke("feishu.privateMessage", [message])
+            .then(() => true)
+            .catch(() => false);
+          if (handled) return;
+        }
+        if (!this.feishuApi) return;
+        await this.feishuApi.replyText(
+          message.messageId,
+          "Spcode 当前以 headless 控制面运行，私聊仅用于连通性检查，通用私聊对话尚未启用。请在授权群中 @机器人 提交任务，或使用 Web 工作台。",
+        );
       },
       async (action) => {
         await this.hub.invoke("feishu.privateCard", [action]).catch(() => {});
