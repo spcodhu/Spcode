@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import type * as Lark from "@larksuiteoapi/node-sdk";
 import axios from "axios";
 import { HttpsProxyAgent } from "https-proxy-agent";
@@ -69,7 +70,10 @@ export class LarkFeishuApi implements FeishuApi {
     config: { appId: string; appSecret: string; botOpenId: string },
     proxyUrl = process.env.HTTPS_PROXY ?? process.env.https_proxy,
   ): Promise<LarkFeishuApi> {
-    const Lark = await import(process.env.SPCODE_LARK_ENTRY ?? "@larksuiteoapi/node-sdk");
+    const customEntry = process.env.SPCODE_LARK_ENTRY?.trim();
+    const Lark = (
+      customEntry ? await import(customEntry) : createRequire(import.meta.url)("./lark-sdk/index.cjs")
+    ) as typeof import("@larksuiteoapi/node-sdk");
     const agent = proxyUrl ? new HttpsProxyAgent(proxyUrl) : undefined;
     const httpInstance = agent ? axios.create({ httpAgent: agent, httpsAgent: agent, proxy: false }) : undefined;
     const client = new Lark.Client({

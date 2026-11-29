@@ -1,8 +1,24 @@
+import { copyFileSync } from "node:fs";
 import { build } from "esbuild";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(fileURLToPath(import.meta.url));
+await build({
+  entryPoints: [resolve(root, "src/integrations/feishu/sdk-entry.ts")],
+  outfile: resolve(root, "dist/lark-sdk/index.cjs"),
+  bundle: true,
+  platform: "node",
+  format: "cjs",
+  target: "node22",
+  sourcemap: true,
+  packages: "bundle",
+});
+copyFileSync(
+  resolve(root, "node_modules/@larksuiteoapi/node-sdk/package.json"),
+  resolve(root, "dist/lark-sdk/package.json"),
+);
+
 const common = {
   bundle: true,
   platform: "node",
