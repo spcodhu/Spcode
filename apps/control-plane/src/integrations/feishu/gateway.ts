@@ -53,6 +53,13 @@ export class FeishuGateway {
       );
     }
     const mentionedBot = message.mentions.some((mention) => mention.openId === config.botOpenId);
+    const chatAllowed = config.allowedChats.includes(message.chatId);
+    const operatorAllowed = config.authorizedOperators.includes(message.operatorOpenId);
+    if (message.mentions.length > 0 || chatAllowed) {
+      console.info(
+        `[feishu] Gate 判定 enabled=${config.enabled} mentionedBot=${mentionedBot} chatAllowed=${chatAllowed} operatorAllowed=${operatorAllowed} fromBot=${message.fromBot}`,
+      );
+    }
     if (
       !isAuthorizedSource({
         enabled: config.enabled,
@@ -84,18 +91,27 @@ export class FeishuGateway {
     if (!text) return { created: false };
     const explicitRepo = text.match(/(?:^|\s)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\s|$)/)?.[1];
     const repo = explicitRepo ?? config.repoForChat?.(message.chatId) ?? config.defaultRepo;
-    return this.store.enqueueGroupAcceptance({
-      eventId: message.eventId,
-      messageId: message.messageId,
-      chatId: message.chatId,
-      operatorId: message.operatorOpenId,
-      text,
-      repo,
-      ...(message.createTime === undefined ? {} : { createTime: message.createTime }),
-      ...(message.rootId ? { rootId: message.rootId } : {}),
-      ...(message.threadId ? { threadId: message.threadId } : {}),
-      mentions: message.mentions,
-    });
+    try {
+      const result = this.store.enqueueGroupAcceptance({
+        eventId: message.eventId,
+        messageId: message.messageId,
+        chatId: message.chatId,
+        operatorId: message.operatorOpenId,
+        text,
+        repo,
+        ...(message.createTime === undefined ? {} : { createTime: message.createTime }),
+        ...(message.rootId ? { rootId: message.rootId } : {}),
+        ...(message.threadId ? { threadId: message.threadId } : {}),
+        mentions: message.mentions,
+      });
+      console.info(
+        `[feishu] Gate 通过 workItemId=${result.workItemId ?? "-"} created=${result.created} chatId=${message.chatId}`,
+      );
+      return result;
+    } catch (error) {
+      console.error(`[feishu] 创建 WorkItem 失败 chatId=${message.chatId}`, error);
+      throw error;
+    }
   }
 
   async handleCard(action: FeishuCardAction): Promise<{ workItemId?: string; created: boolean }> {

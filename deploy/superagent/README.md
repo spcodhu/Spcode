@@ -243,6 +243,15 @@ docker compose logs superagent | grep '\[feishu\]'
 - ID 匹配且授权列表为空：会收到未配置回执；
 - ID 匹配且已配置群/人：才允许创建 WorkItem。
 
+最新版本还会输出实际判定与落库结果：
+
+```text
+[feishu] Gate 判定 enabled=true mentionedBot=true chatAllowed=true operatorAllowed=true fromBot=false
+[feishu] Gate 通过 workItemId=wi_... created=true chatId=oc_...
+```
+
+哪一个布尔值为 `false`，就修哪一项。如果全部为 `true` 但 `created=false`，则是事件去重或旧时间戳丢弃，不再误判为授权配置问题。
+
 ## 5. 平台代理：SAE/CLB/API 网关
 
 如果平台已经终止 TLS：

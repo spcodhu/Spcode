@@ -199,6 +199,23 @@ describe("飞书可配置性与 headless 回执", () => {
     }
   });
 
+  it("Gate 日志暴露五个判定值和最终创建结果", async () => {
+    const { gateway } = fixture();
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      expect((await gateway.handleMessage(groupMessage("gate-observed"))).created).toBe(true);
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "Gate 判定 enabled=true mentionedBot=true chatAllowed=true operatorAllowed=true fromBot=false",
+        ),
+      );
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("Gate 通过"));
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("created=true"));
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it("桌面未连接时 headless 私聊返回能力说明", async () => {
     const home = mkdtempSync(join(tmpdir(), "spcode-headless-private-"));
     writeFileSync(join(home, "index.html"), "<title>Spcode</title>");
