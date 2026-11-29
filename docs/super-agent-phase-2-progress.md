@@ -4,7 +4,7 @@
 
 ## 1. 已实现范围
 
-- 公网 Web：OIDC viewer/operator/admin、Secure Cookie、可信 Host/Origin、TLS 代理、CSRF、限流、Nginx 参考配置；Electron 可选本地或外部 Router。
+- 公网 Web：OIDC viewer/operator/admin、Secure Cookie、可信 Host/Origin、TLS 代理、CSRF、限流、内置 Nginx 的一体化镜像；Electron 可选本地或外部 Router。
 - 数据层：真实 PostgreSQL Store、SQLite 备份导入、非空目标拒绝、identity 序列恢复、多 Router Source 单活和 WorkItem CAS。
 - Worker Node：主动出站 WSS、配对/吊销、能力注册、心跳、拉取、取消、并发背压、独立 worktree、跨节点 RecoveryBundle。
 - Effect：独立审批、幂等请求、Executor fence、UNKNOWN 对账；Artifact/Report、Nginx、Deployment、DNS、Git push/PR、受限系统调用。
@@ -35,6 +35,23 @@ SPCODE_SUPERAGENT_ENABLED=1 pnpm --filter @spcode/control-plane start
 本地控制面默认仅监听 `127.0.0.1:47831`，数据在 `~/.spcode/superagent/`。关闭 Electron 不停止控制面；停止电脑、睡眠或显式停止服务才离线。
 
 ## 3. 公网 Router + OIDC
+
+### 一体化 Docker 部署（推荐）
+
+`deploy/superagent/` 提供包含控制面、Web 工作台和 Nginx 的多阶段镜像及 Compose 文件。容器默认 `SPCODE_LOCAL_WORKER_ENABLED=0`，只使用远程 Worker Node；单 Router 默认把 SQLite 和现有本地状态保存在 `/data` 数据卷，不要求额外部署 PostgreSQL。
+
+准备好域名、OIDC 和证书后，直接运行：
+
+```bash
+cd deploy/superagent
+cp .env.example .env
+# 编辑 .env，并将 fullchain.pem / privkey.pem 放入 tls/
+docker compose up -d --build
+```
+
+直接 HTTPS、SAE/CLB 代理模式、远程 Worker 配对及更新步骤见 [deploy/superagent/README.md](../../deploy/superagent/README.md)。
+
+### 原主机 Nginx 手动部署
 
 1. 在 `deploy/nginx/spcode.conf` 替换 `agent.example.com`、证书路径和上游端口，启用 HTTPS。
 2. 设置 `SPCODE_PUBLIC_URL=https://agent.example.com`、`SPCODE_TRUSTED_HOSTS`、`SPCODE_TRUSTED_ORIGINS`、`SPCODE_OIDC_ISSUER`、`SPCODE_OIDC_AUDIENCE`、`SPCODE_OIDC_JWKS_URL`。

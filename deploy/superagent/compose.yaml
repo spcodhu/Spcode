@@ -1,0 +1,27 @@
+services:
+  superagent:
+    build:
+      context: ../..
+      dockerfile: deploy/superagent/Dockerfile
+    image: ${SPCODE_IMAGE:-spcode-superagent:phase2}
+    env_file:
+      - .env
+    environment:
+      SPCODE_NGINX_MODE: ${SPCODE_NGINX_MODE:-https}
+    ports:
+      - "${SPCODE_BIND_ADDRESS:-0.0.0.0}:${SPCODE_HTTP_PORT:-80}:80"
+      - "${SPCODE_BIND_ADDRESS:-0.0.0.0}:${SPCODE_HTTPS_PORT:-443}:443"
+      - "${SPCODE_PROXY_BIND_ADDRESS:-127.0.0.1}:${SPCODE_PROXY_PORT:-8080}:8080"
+    volumes:
+      - superagent-data:/data
+      - ${SPCODE_TLS_DIR:-./tls}:/etc/spcode/tls:ro
+    restart: on-failure
+    stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  superagent-data:
