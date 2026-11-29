@@ -3,6 +3,9 @@ services:
     build:
       context: ../..
       dockerfile: deploy/superagent/Dockerfile
+      args:
+        NODE_BUILD_IMAGE: ${SPCODE_NODE_BUILD_IMAGE:-node:22.22.2-bookworm}
+        NODE_RUNTIME_IMAGE: ${SPCODE_NODE_RUNTIME_IMAGE:-node:22.22.2-bookworm-slim}
     image: ${SPCODE_IMAGE:-spcode-superagent:phase2}
     env_file:
       - .env

@@ -82,6 +82,17 @@ curl -fsS https://agent.example.com/api/v1/health
 
 服务器内存紧张时，建议在本地或 CI 构建并推送镜像，再执行 `docker compose pull && docker compose up -d`，避免在最低配服务器上执行完整 monorepo 构建。可通过 `SPCODE_IMAGE` 指定镜像地址。
 
+### 基础镜像加速器返回 not found
+
+阿里云个人加速器可能尚未缓存固定的 Node 版本。若 `node:22.22.2-bookworm` 拉取时报 `not found`，在 `.env` 中显式使用 Docker Hub 官方 Registry，绕过仅对 `docker.io` 生效的镜像加速：
+
+```dotenv
+SPCODE_NODE_BUILD_IMAGE=registry-1.docker.io/library/node:22.22.2-bookworm
+SPCODE_NODE_RUNTIME_IMAGE=registry-1.docker.io/library/node:22.22.2-bookworm-slim
+```
+
+然后重新执行 `docker compose up -d --build`。如果服务器无法直连 Docker Hub，使用 ACR 的制品订阅把这两个固定标签同步到个人仓库，再把上述两个值改为订阅后的完整地址。`https://<ID>.mirror.aliyuncs.com` 是加速器地址，不能直接拼接成普通镜像仓库地址。
+
 ## 2. 选择 Worker 拓扑
 
 登录后进入 **Worker 与运维 → Worker 配置与部署**。

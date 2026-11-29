@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22.22.2-bookworm AS build
+ARG NODE_BUILD_IMAGE=node:22.22.2-bookworm
+ARG NODE_RUNTIME_IMAGE=node:22.22.2-bookworm-slim
+
+FROM ${NODE_BUILD_IMAGE} AS build
 WORKDIR /app
 ENV PNPM_HOME=/pnpm
 ENV PATH=${PNPM_HOME}:${PATH}
@@ -10,7 +13,7 @@ RUN pnpm install --frozen-lockfile \
     && pnpm --filter @spcode/control-plane build \
     && pnpm --filter @spcode/workbench build
 
-FROM node:22.22.2-bookworm-slim
+FROM ${NODE_RUNTIME_IMAGE}
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl gosu nginx tini \
     && rm -rf /var/lib/apt/lists/* \
