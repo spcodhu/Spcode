@@ -44,6 +44,7 @@ async function startService(home: string, repo: string, port: number, extraEnv: 
       SPCODE_WORKBENCH_DIR: join(home, "workbench"),
       SPCODE_CONTROL_PORT: String(port),
       SPCODE_SUPERAGENT_ENABLED: "1",
+      SPCODE_LOCAL_WORKER_ENABLED: "1",
       SPCODE_SUPERAGENT_REPO_PATH: repo,
       SPCODE_SUPERAGENT_FAKE_WORKER: "1",
       SPCODE_WATCHDOG: "0",

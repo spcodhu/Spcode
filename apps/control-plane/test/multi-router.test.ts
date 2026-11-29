@@ -56,6 +56,7 @@ describe("两个真实 Router 共享 PostgreSQL", () => {
         port: 0,
         superAgentEnabled: true,
         resolveRepoPath: () => repo,
+        localWorkerEnabled: true,
         workerRunner: new NodeWorkerRunner(baseDir, resolve(root, "../src/fake-worker.ts"), { SPCODE_HOME: baseDir }),
         workerPollMs: 30,
         postgres,

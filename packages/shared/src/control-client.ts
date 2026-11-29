@@ -4,6 +4,7 @@ import {
   type SuperAgentPublicConfig,
   type SuperAgentSnapshot,
 } from "./superagent.js";
+import type { WorkerNodeCapabilities, WorkerNodeRuntimeConfig } from "./worker-node.js";
 
 export interface ControlHealth {
   ok: true;
@@ -15,6 +16,19 @@ export interface ControlHealth {
 }
 
 export type ControlAccountRole = "viewer" | "operator" | "admin";
+
+export interface ControlWorkerNode {
+  id: string;
+  name: string;
+  status: string;
+  protocol_version: number;
+  capabilities: WorkerNodeCapabilities;
+  last_heartbeat_at: number | null;
+  revoked_at: number | null;
+  created_at: number;
+  updated_at: number;
+  configuration: WorkerNodeRuntimeConfig & { appliedVersion: number };
+}
 
 export interface ControlAccountUser {
   id: string;
@@ -200,8 +214,8 @@ export class ControlClient {
     return `${this.baseUrl}/api/v1/artifacts/${encodeURIComponent(id)}`;
   }
 
-  async workerNodes(): Promise<Array<Record<string, unknown>>> {
-    const value = await this.request<{ nodes: Array<Record<string, unknown>> }>("/api/v1/worker-nodes");
+  async workerNodes(): Promise<ControlWorkerNode[]> {
+    const value = await this.request<{ nodes: ControlWorkerNode[] }>("/api/v1/worker-nodes");
     return value.nodes;
   }
 
@@ -224,6 +238,40 @@ export class ControlClient {
 
   async recoverWorkers(): Promise<void> {
     await this.request("/api/v1/worker-nodes/recover", { method: "POST", body: JSON.stringify({}) });
+  }
+
+  async createWorkerPairing(input: { name: string; capacity: number; repos: string[] }): Promise<{
+    pairToken: string;
+    expiresAt: number;
+    name: string;
+    capacity: number;
+    repos: string[];
+  }> {
+    return this.request("/api/v1/worker-nodes/pairing", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  async updateWorkerNode(
+    id: string,
+    patch: { name?: string; capacity?: number; repos?: string[]; drain?: boolean },
+  ): Promise<{ configuration: WorkerNodeRuntimeConfig & { appliedVersion: number } }> {
+    return this.request(`/api/v1/worker-nodes/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async restartWorkerNode(id: string): Promise<{ status: "REQUESTED"; nodeId: string }> {
+    return this.request(`/api/v1/worker-nodes/${encodeURIComponent(id)}/restart`, {
+      method: "POST",
+      body: "{}",
+    });
+  }
+
+  async revokeWorkerNode(id: string): Promise<void> {
+    await this.request("/api/v1/worker-nodes/revoke", {
+      method: "POST",
+      body: JSON.stringify({ nodeId: id }),
+    });
   }
 
   async desktopInvoke<T = unknown>(method: string, args: unknown[] = []): Promise<T> {

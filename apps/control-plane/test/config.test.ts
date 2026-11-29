@@ -62,6 +62,7 @@ describe("SuperAgent 配置与生命周期", () => {
       workbenchDir,
       port: 0,
       resolveRepoPath: () => repo,
+      localWorkerEnabled: true,
       workerRunner: new NodeWorkerRunner(home, resolve(root, "../src/fake-worker.ts"), { SPCODE_HOME: home }),
       workerPollMs: 20,
       digestSchedulerEnabled: false,

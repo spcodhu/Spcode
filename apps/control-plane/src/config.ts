@@ -44,6 +44,9 @@ export class ConfigStore {
       ...(loaded?.config?.authorizedOperators === undefined
         ? { authorizedOperators: envList(process.env.SPCODE_SUPERAGENT_AUTHORIZED_OPERATORS) }
         : {}),
+      ...(loaded?.config?.localWorkerEnabled === undefined && process.env.SPCODE_LOCAL_WORKER_ENABLED !== undefined
+        ? { localWorkerEnabled: process.env.SPCODE_LOCAL_WORKER_ENABLED === "1" }
+        : {}),
       ...(enabledOverride === undefined && process.env.SPCODE_SUPERAGENT_ENABLED !== undefined
         ? { enabled: process.env.SPCODE_SUPERAGENT_ENABLED === "1" }
         : {}),

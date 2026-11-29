@@ -1,12 +1,15 @@
+import type { ControlWorkerNode } from "@spcode/shared/control-client";
+import type { SuperAgentPublicConfig } from "@spcode/shared/superagent";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getControlClient } from "../control";
 import { Icon } from "./Icon";
+import { WorkerManagement } from "./WorkerManagement";
 
-export function SuperAgentOperations() {
+export function SuperAgentOperations({ config }: { config: SuperAgentPublicConfig | null }) {
   const { t } = useTranslation("superagent");
   const client = getControlClient();
-  const [nodes, setNodes] = useState<Array<Record<string, unknown>>>([]);
+  const [nodes, setNodes] = useState<ControlWorkerNode[]>([]);
   const [effects, setEffects] = useState<Array<Record<string, unknown>>>([]);
   const [links, setLinks] = useState<Array<Record<string, unknown>>>([]);
   const [busy, setBusy] = useState(false);
@@ -76,35 +79,8 @@ export function SuperAgentOperations() {
           {error}
         </div>
       )}
-      <div className="grid gap-5 xl:grid-cols-2">
-        <section className="rounded-xl border border-border bg-bg-elevated">
-          <header className="border-b border-border px-4 py-3 text-[13px] font-medium text-text-primary">
-            {t("operations.nodes", { count: nodes.length })}
-          </header>
-          <div className="divide-y divide-border">
-            {nodes.length === 0 ? (
-              <p className="px-4 py-6 text-[12px] text-text-tertiary">{t("operations.noNodes")}</p>
-            ) : (
-              nodes.map((node) => (
-                <div key={String(node.id)} className="px-4 py-3 text-[11px]">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`h-2 w-2 rounded-full ${node.status === "ACTIVE" ? "bg-success" : node.status === "REVOKED" ? "bg-danger" : "bg-warning"}`}
-                    />
-                    <span className="font-medium text-text-primary">{String(node.name)}</span>
-                    <span className="ml-auto text-text-tertiary">{String(node.status)}</span>
-                  </div>
-                  <div className="mt-1 break-all font-mono text-[10px] text-text-tertiary">{String(node.id)}</div>
-                  <div className="mt-1 text-text-tertiary">
-                    {t("operations.heartbeat", {
-                      time: node.last_heartbeat_at ? new Date(Number(node.last_heartbeat_at)).toLocaleString() : "-",
-                    })}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
+      <WorkerManagement client={client} config={config} nodes={nodes} onChanged={refresh} />
+      <div className="grid gap-5">
         <section className="rounded-xl border border-border bg-bg-elevated">
           <header className="border-b border-border px-4 py-3 text-[13px] font-medium text-text-primary">
             {t("operations.effects", { count: effects.length })}

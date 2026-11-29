@@ -33,6 +33,7 @@ describe("当前 monorepo dogfood", () => {
       port: 0,
       superAgentEnabled: true,
       resolveRepoPath: () => userCwd,
+      localWorkerEnabled: true,
       workerRunner: new NodeWorkerRunner(home, resolve(root, "../src/fake-worker.ts"), { SPCODE_HOME: home }),
       workerPollMs: 20,
       watchdogEnabled: false,

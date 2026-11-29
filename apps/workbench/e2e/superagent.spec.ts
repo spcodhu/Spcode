@@ -90,6 +90,7 @@ test("真实 UI 完成自动 Worker、Artifact、Issue 摘要与设置闭环", a
     port: 0,
     superAgentEnabled: true,
     resolveRepoPath: () => repo,
+    localWorkerEnabled: true,
     workerRunner: new NodeWorkerRunner(home, resolve(root, "../../control-plane/src/fake-worker.ts"), {
       SPCODE_HOME: home,
     }),
@@ -204,6 +205,19 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
         return body.users.find((user: { username: string }) => user.username === "viewer")?.status;
       })
       .toBe("DISABLED");
+
+    await page.getByTestId("superagent-tab-operations").click();
+    await expect(page.getByTestId("worker-management")).toBeVisible();
+    await expect(page.getByTestId("toggle-built-in-worker")).toBeVisible();
+    const configResponse = await page.request.get(`${publicUrl}/api/v1/superagent/config`);
+    expect((await configResponse.json()).localWorkerEnabled).toBe(false);
+    await page.getByTestId("worker-mode-remote-cluster").click();
+    await page.getByTestId("worker-mode-remote-single").click();
+    await page.getByTestId("worker-node-name").fill("worker-e2e");
+    await page.getByTestId("worker-node-capacity").fill("1");
+    await page.getByTestId("create-worker-pairing").click();
+    await expect(page.getByTestId("worker-pairing-guide")).toBeVisible();
+    await expect(page.getByTestId("worker-pairing-command")).toContainText("SPCODE_WORKER_NODE_NAME=worker-e2e");
     expect(errors).toEqual([]);
   } finally {
     await plane.close();

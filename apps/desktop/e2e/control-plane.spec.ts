@@ -23,6 +23,7 @@ test("Electron 与浏览器共享 WorkItem；关闭 Electron 后控制面继续�
       controlPlane: true,
       controlPlaneEnv: {
         SPCODE_SUPERAGENT_ENABLED: "1",
+        SPCODE_LOCAL_WORKER_ENABLED: "1",
         SPCODE_SUPERAGENT_FAKE_WORKER: "1",
         SPCODE_SUPERAGENT_REPO_PATH: repo,
         SPCODE_FAKE_WORKER_DELAY: "1200",

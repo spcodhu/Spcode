@@ -35,6 +35,7 @@ describe("控制面 + 独立 Worker 跨重启闭环", () => {
         port: 0,
         superAgentEnabled: true,
         resolveRepoPath: () => repo,
+        localWorkerEnabled: true,
         workerRunner: new NodeWorkerRunner(home, resolve(root, "../src/fake-worker.ts"), { SPCODE_HOME: home }),
         workerPollMs: 20,
       });

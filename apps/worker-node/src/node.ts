@@ -51,9 +51,14 @@ export class WorkerNodeApp {
   private pullTimer: NodeJS.Timeout | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private stopping = false;
+  private restarting = false;
   private credentials: Credentials | null = null;
+  private capacity: number;
+  private repos: string[] = [];
+  private draining = false;
 
   constructor(private readonly options: WorkerNodeOptions) {
+    this.capacity = options.capacity ?? 1;
     this.git = new GitWorkspaceManager(options.dataDir, options.repoSource ?? ((repo) => repo));
     this.runner = createDefaultWorkerRunner(options.dataDir, options.dataDir);
   }
@@ -76,6 +81,18 @@ export class WorkerNodeApp {
     this.handles.clear();
     this.socket?.close(1000, "worker stopping");
     this.socket = null;
+  }
+
+  /** 重启节点运行态，不依赖本机 systemd；现有 Attempt 由控制面进入恢复流程。 */
+  async restart(): Promise<void> {
+    if (this.restarting) return;
+    this.restarting = true;
+    try {
+      await this.stop();
+      await this.start();
+    } finally {
+      this.restarting = false;
+    }
   }
 
   /** 故障注入专用：只断网络，保留本地 Worker 进程以模拟失联。 */
@@ -148,6 +165,14 @@ export class WorkerNodeApp {
           this.pull();
           resolve();
         }
+        if (message.type === "worker.config") {
+          this.capacity = message.config.capacity;
+          this.repos = message.config.repos;
+          this.draining = message.config.drain;
+          this.send({ type: "worker.configAck", version: message.config.version });
+        }
+        if (message.type === "worker.restart")
+          void this.restart().catch((error) => console.error("[worker-node] 重启失败", error));
         if (message.type === "worker.assignment") void this.execute(message.assignment);
         if (message.type === "worker.cancel") {
           const handle = this.handles.get(message.attemptId);
@@ -333,8 +358,8 @@ export class WorkerNodeApp {
     return {
       platform: process.platform,
       hostname: hostname(),
-      capacity: this.options.capacity ?? 1,
-      repos: [],
+      capacity: this.capacity,
+      repos: this.repos,
       models: [],
     };
   }
@@ -343,12 +368,12 @@ export class WorkerNodeApp {
     this.send({
       type: "worker.heartbeat",
       activeAttempts: this.handles.size,
-      freeCapacity: Math.max(0, (this.options.capacity ?? 1) - this.handles.size),
+      freeCapacity: Math.max(0, this.capacity - this.handles.size),
     });
   }
 
   private pull(): void {
-    this.send({ type: "worker.pull", maxItems: this.options.capacity ?? 1 });
+    this.send({ type: "worker.pull", maxItems: this.draining ? 0 : this.capacity });
   }
 
   private send(message: unknown): void {

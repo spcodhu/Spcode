@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_SUPERAGENT_CONFIG } from "@spcode/shared/superagent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLocalControlPlane } from "../src/runtime.js";
 import { NodeWorkerRunner } from "../src/worker-runner.js";
@@ -16,6 +17,10 @@ afterEach(async () => {
 });
 
 describe("运行时 Worker 模式", () => {
+  it("内置 Worker 默认关闭", () => {
+    expect(DEFAULT_SUPERAGENT_CONFIG.localWorkerEnabled).toBe(false);
+  });
+
   it("SPCODE_LOCAL_WORKER_ENABLED=0 时不为待办工作创建本地 Attempt", async () => {
     const home = mkdtempSync(join(tmpdir(), "spcode-runtime-remote-worker-"));
     const repo = join(home, "repo");

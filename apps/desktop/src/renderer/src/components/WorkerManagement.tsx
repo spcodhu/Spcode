@@ -1,0 +1,361 @@
+import type { ControlClient, ControlWorkerNode } from "@spcode/shared/control-client";
+import type { SuperAgentPublicConfig } from "@spcode/shared/superagent";
+import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+
+type WorkerTopology = "remote-single" | "remote-cluster" | "mixed-single" | "mixed-cluster";
+
+export function WorkerManagement({
+  client,
+  config,
+  nodes,
+  onChanged,
+}: {
+  client: ControlClient;
+  config: SuperAgentPublicConfig | null;
+  nodes: ControlWorkerNode[];
+  onChanged: () => Promise<void>;
+}) {
+  const { t } = useTranslation("superagent");
+  const [topology, setTopology] = useState<WorkerTopology>("remote-single");
+  const [name, setName] = useState("worker-local-1");
+  const [capacity, setCapacity] = useState(1);
+  const [repos, setRepos] = useState("");
+  const [pairToken, setPairToken] = useState("");
+  const [expiresAt, setExpiresAt] = useState(0);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const command = useMemo(() => {
+    if (!pairToken) return "";
+    return [
+      "pnpm install",
+      "pnpm --filter @spcode/worker-node build",
+      "",
+      `SPCODE_CONTROL_PLANE_URL=${window.location.origin} \\`,
+      `SPCODE_WORKER_PAIR_TOKEN=${pairToken} \\`,
+      `SPCODE_WORKER_NODE_NAME=${name.trim() || "worker-local-1"} \\`,
+      "SPCODE_WORKER_NODE_DATA_DIR=$HOME/.spcode/worker-node \\",
+      "SPCODE_WORKER_REPO_PATH=/absolute/path/to/Spcode \\",
+      `SPCODE_WORKER_NODE_CAPACITY=${capacity} \\`,
+      "pnpm --filter @spcode/worker-node start",
+    ].join("\n");
+  }, [capacity, name, pairToken]);
+
+  useEffect(() => {
+    if (!pairToken) return;
+    const timer = setInterval(() => void onChanged(), 2000);
+    return () => clearInterval(timer);
+  }, [onChanged, pairToken]);
+
+  const createPairing = async () => {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await client.createWorkerPairing({
+        name: name.trim(),
+        capacity,
+        repos: repos
+          .split(",")
+          .map((repo) => repo.trim())
+          .filter(Boolean),
+      });
+      setPairToken(result.pairToken);
+      setExpiresAt(result.expiresAt);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleBuiltIn = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await client.superAgentCommand({
+        type: "config.update",
+        patch: { localWorkerEnabled: !config?.localWorkerEnabled },
+      });
+      await onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restart = async (node: ControlWorkerNode) => {
+    if (!window.confirm(t("workers.restartConfirm", { name: node.name }))) return;
+    setBusy(true);
+    setError("");
+    try {
+      await client.restartWorkerNode(node.id);
+      setNotice(t("workers.restartRequested", { name: node.name }));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revoke = async (node: ControlWorkerNode) => {
+    if (!window.confirm(t("workers.revokeConfirm", { name: node.name }))) return;
+    setBusy(true);
+    setError("");
+    try {
+      await client.revokeWorkerNode(node.id);
+      await onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="rounded-xl border border-border bg-bg-elevated p-5" data-testid="worker-management">
+      <div>
+        <h2 className="text-[15px] font-medium text-text-primary">{t("workers.title")}</h2>
+        <p className="mt-1 text-[11px] leading-5 text-text-tertiary">{t("workers.subtitle")}</p>
+      </div>
+
+      <div className="mt-4 grid gap-2 md:grid-cols-4">
+        {(["remote-single", "remote-cluster", "mixed-single", "mixed-cluster"] as const).map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            onClick={() => setTopology(mode)}
+            className={`rounded-lg border px-3 py-3 text-left text-[12px] ${topology === mode ? "border-accent bg-accent/5 text-text-primary" : "border-border text-text-secondary"}`}
+            data-testid={`worker-mode-${mode}`}
+          >
+            <span className="block font-medium">{t(`workers.modes.${mode}.title`)}</span>
+            <span className="mt-1 block text-[10px] leading-4 text-text-tertiary">
+              {t(`workers.modes.${mode}.description`)}
+            </span>
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-4 rounded-lg border border-border bg-bg-main p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-[12px] font-medium text-text-primary">{t("workers.builtInTitle")}</h3>
+            <p className="mt-1 text-[11px] text-text-tertiary">{t("workers.builtInHint")}</p>
+          </div>
+          <button
+            type="button"
+            disabled={busy || !config}
+            onClick={() => void toggleBuiltIn()}
+            className="rounded-lg border border-border px-3 py-2 text-[11px] text-text-secondary disabled:opacity-40"
+            data-testid="toggle-built-in-worker"
+          >
+            {config?.localWorkerEnabled ? t("workers.disableBuiltIn") : t("workers.enableBuiltIn")}
+          </button>
+        </div>
+      </div>
+
+      {(topology === "remote-single" || topology === "remote-cluster") && (
+        <div className="mt-4 rounded-lg border border-border p-4">
+          <h3 className="text-[12px] font-medium text-text-primary">{t("workers.addNode")}</h3>
+          <div className="mt-3 grid gap-3 md:grid-cols-[1fr_120px_1fr_auto]">
+            <input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              aria-label={t("workers.nodeName")}
+              className="form-control rounded-lg border border-border bg-bg-main px-3 py-2 text-[12px]"
+              data-testid="worker-node-name"
+            />
+            <input
+              type="number"
+              min={1}
+              max={4}
+              value={capacity}
+              onChange={(event) => setCapacity(Number(event.target.value))}
+              aria-label={t("workers.nodeCapacity")}
+              className="form-control rounded-lg border border-border bg-bg-main px-3 py-2 text-[12px]"
+              data-testid="worker-node-capacity"
+            />
+            <input
+              value={repos}
+              onChange={(event) => setRepos(event.target.value)}
+              placeholder={t("workers.reposPlaceholder")}
+              aria-label={t("workers.allowedRepos")}
+              className="form-control rounded-lg border border-border bg-bg-main px-3 py-2 text-[12px]"
+            />
+            <button
+              type="button"
+              disabled={busy || !name.trim() || !Number.isSafeInteger(capacity) || capacity < 1 || capacity > 4}
+              onClick={() => void createPairing()}
+              className="rounded-lg bg-accent px-4 py-2 text-[12px] text-on-accent disabled:opacity-40"
+              data-testid="create-worker-pairing"
+            >
+              {t("workers.createPairing")}
+            </button>
+          </div>
+          {pairToken && (
+            <div className="mt-4" data-testid="worker-pairing-guide">
+              <div className="text-[11px] text-warning">
+                {t("workers.pairingExpiry", { time: new Date(expiresAt).toLocaleString() })}
+              </div>
+              <pre
+                className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-bg-main p-3 text-[10px] leading-5 text-text-secondary"
+                data-testid="worker-pairing-command"
+              >
+                {command}
+              </pre>
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void navigator.clipboard.writeText(command)}
+                  className="rounded-lg border border-border px-3 py-2 text-[11px] text-text-secondary"
+                >
+                  {t("workers.copyCommand")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void onChanged()}
+                  className="rounded-lg border border-border px-3 py-2 text-[11px] text-text-secondary"
+                >
+                  {t("workers.checkConnection")}
+                </button>
+              </div>
+              <p className="mt-3 text-[11px] leading-5 text-text-tertiary">
+                {topology === "remote-cluster" ? t("workers.clusterGuide") : t("workers.singleGuide")}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(topology === "mixed-single" || topology === "mixed-cluster") && (
+        <p className="mt-4 rounded-lg border border-warning/40 bg-warning/5 p-3 text-[11px] leading-5 text-warning">
+          {t("workers.mixedGuide")}
+        </p>
+      )}
+
+      {error && (
+        <div className="mt-4 rounded-lg border border-danger/30 bg-danger/5 p-3 text-[11px] text-danger" role="alert">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div
+          className="mt-4 rounded-lg border border-success/30 bg-success/5 p-3 text-[11px] text-success"
+          role="status"
+        >
+          {notice}
+        </div>
+      )}
+
+      <div className="mt-5 space-y-3">
+        {nodes.length === 0 ? (
+          <p className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-[11px] text-text-tertiary">
+            {t("workers.noNodes")}
+          </p>
+        ) : (
+          nodes.map((node) => (
+            <WorkerNodeCard
+              key={node.id}
+              client={client}
+              node={node}
+              busy={busy}
+              onChanged={onChanged}
+              onRestart={() => void restart(node)}
+              onRevoke={() => void revoke(node)}
+            />
+          ))
+        )}
+      </div>
+    </section>
+  );
+}
+
+function WorkerNodeCard({
+  client,
+  node,
+  busy,
+  onChanged,
+  onRestart,
+  onRevoke,
+}: {
+  client: ControlClient;
+  node: ControlWorkerNode;
+  busy: boolean;
+  onChanged: () => Promise<void>;
+  onRestart: () => void;
+  onRevoke: () => void;
+}) {
+  const { t } = useTranslation("superagent");
+  const [capacity, setCapacity] = useState(node.configuration.capacity);
+  const applied = node.configuration.appliedVersion === node.configuration.version;
+  return (
+    <div className="rounded-lg border border-border p-4" data-testid={`worker-node-${node.name}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          className={`h-2 w-2 rounded-full ${node.status === "ACTIVE" ? "bg-success" : node.status === "REVOKED" ? "bg-danger" : "bg-warning"}`}
+        />
+        <span className="font-medium text-text-primary">{node.name}</span>
+        <span className="text-[10px] text-text-tertiary">{node.status}</span>
+        <span className={`ml-auto text-[10px] ${applied ? "text-success" : "text-warning"}`}>
+          {applied ? t("workers.configApplied") : t("workers.configPending")}
+        </span>
+      </div>
+      <div className="mt-1 break-all font-mono text-[10px] text-text-tertiary">{node.id}</div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <input
+          type="number"
+          min={1}
+          max={4}
+          value={capacity}
+          onChange={(event) => setCapacity(Number(event.target.value))}
+          aria-label={t("workers.capacityFor", { name: node.name })}
+          className="form-control w-20 rounded-md border border-border bg-bg-main px-2 py-1 text-[11px]"
+        />
+        <button
+          type="button"
+          disabled={busy || capacity === node.configuration.capacity || capacity < 1 || capacity > 4}
+          onClick={async () => {
+            await client.updateWorkerNode(node.id, { capacity });
+            await onChanged();
+          }}
+          className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary disabled:opacity-40"
+          data-testid={`save-worker-capacity-${node.name}`}
+        >
+          {t("workers.saveCapacity")}
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={async () => {
+            await client.updateWorkerNode(node.id, { drain: !node.configuration.drain });
+            await onChanged();
+          }}
+          className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary"
+          data-testid={`drain-worker-${node.name}`}
+        >
+          {node.configuration.drain ? t("workers.resume") : t("workers.drain")}
+        </button>
+        <button
+          type="button"
+          disabled={busy || node.status !== "ACTIVE"}
+          onClick={onRestart}
+          className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary disabled:opacity-40"
+          data-testid={`restart-worker-${node.name}`}
+        >
+          {t("workers.restart")}
+        </button>
+        <button
+          type="button"
+          disabled={busy || node.status === "REVOKED"}
+          onClick={onRevoke}
+          className="rounded-md border border-danger/30 px-2 py-1 text-[11px] text-danger disabled:opacity-40"
+        >
+          {t("workers.revoke")}
+        </button>
+      </div>
+    </div>
+  );
+}

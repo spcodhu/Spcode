@@ -6,6 +6,7 @@ import type {
   WorkerAssignment,
   WorkerNodeCapabilities,
   WorkerNodeClientMessage,
+  WorkerNodeRuntimeConfig,
 } from "@spcode/shared/worker-node";
 import { WORKER_NODE_PROTOCOL_VERSION } from "@spcode/shared/worker-node";
 import type { SuperAgentEngine } from "@spcode/superagent";
@@ -84,7 +85,122 @@ export class WorkerNodeService {
         "INSERT INTO worker_nodes(id, name, token_hash, protocol_version, capabilities_json, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?)",
       )
       .run(nodeId, name, hash(nodeToken), protocolVersion, JSON.stringify(capabilities), now, now);
+    this.ensureConfiguration(nodeId, capabilities);
     return { nodeId, nodeToken };
+  }
+
+  createPairing(
+    input: { name: string; capacity: number; repos: string[] },
+    ttlMs = 10 * 60_000,
+  ): { pairToken: string; expiresAt: number; name: string; capacity: number; repos: string[] } {
+    const name = input.name.trim();
+    if (!name || name.length > 100) throw new Error("节点名称无效");
+    const capacity =
+      Number.isSafeInteger(input.capacity) && input.capacity >= 1 && input.capacity <= 4 ? input.capacity : 1;
+    const repos = [...new Set(input.repos.map((repo) => repo.trim()).filter(Boolean))].slice(0, 50);
+    const id = `wp_${randomUUID()}`;
+    const secret = randomBytes(32).toString("base64url");
+    const pairToken = `${id}.${secret}`;
+    const expiresAt = Date.now() + ttlMs;
+    this.writeMetadata(`worker.pairing:${id}`, {
+      tokenHash: hash(secret),
+      name,
+      capacity,
+      repos,
+      expiresAt,
+    });
+    return { pairToken, expiresAt, name, capacity, repos };
+  }
+
+  pairWithToken(
+    pairToken: string,
+    protocolVersion: number,
+    capabilities: WorkerNodeCapabilities,
+  ): { nodeId: string; nodeToken: string } {
+    if (protocolVersion !== WORKER_NODE_PROTOCOL_VERSION) throw new Error("不兼容 Worker 协议版本");
+    const separator = pairToken.lastIndexOf(".");
+    const id = pairToken.slice(0, separator);
+    const secret = pairToken.slice(separator + 1);
+    if (!/^wp_[a-f0-9-]+$/.test(id) || !secret) throw new Error("一次性配对码无效或已过期");
+    const key = `worker.pairing:${id}`;
+    const current = this.readMetadata<{
+      tokenHash: string;
+      name: string;
+      capacity: number;
+      repos: string[];
+      expiresAt: number;
+    }>(key);
+    if (!current || current.expiresAt <= Date.now() || !tokensEqual(hash(secret), current.tokenHash)) {
+      throw new Error("一次性配对码无效或已过期");
+    }
+    const raw = this.store.db.prepare("SELECT value FROM metadata WHERE key = ?").get(key) as { value: string };
+    const consumed = this.store.db.prepare("DELETE FROM metadata WHERE key = ? AND value = ?").run(key, raw.value);
+    if (consumed.changes !== 1) throw new Error("一次性配对码已被使用");
+    const paired = this.pair(current.name, protocolVersion, {
+      ...capabilities,
+      capacity: Math.min(capabilities.capacity, current.capacity),
+      repos: current.repos,
+    });
+    return paired;
+  }
+
+  updateNode(
+    nodeId: string,
+    patch: { name?: string; capacity?: number; repos?: string[]; drain?: boolean },
+  ): WorkerNodeRuntimeConfig & { appliedVersion: number } {
+    const node = this.store.db.prepare("SELECT revoked_at FROM worker_nodes WHERE id = ?").get(nodeId) as
+      | { revoked_at: number | null }
+      | undefined;
+    if (!node || node.revoked_at !== null) throw new Error("Worker 节点不存在或已吊销");
+    if (patch.name !== undefined) {
+      const name = patch.name.trim();
+      if (!name || name.length > 100) throw new Error("节点名称无效");
+      this.store.db
+        .prepare("UPDATE worker_nodes SET name = ?, updated_at = ? WHERE id = ?")
+        .run(name, Date.now(), nodeId);
+    }
+    const current = this.configuration(nodeId);
+    const next = {
+      version: current.version + 1,
+      capacity:
+        patch.capacity !== undefined &&
+        Number.isSafeInteger(patch.capacity) &&
+        patch.capacity >= 1 &&
+        patch.capacity <= 4
+          ? patch.capacity
+          : current.capacity,
+      repos: patch.repos
+        ? [...new Set(patch.repos.map((repo) => repo.trim()).filter(Boolean))].slice(0, 50)
+        : current.repos,
+      drain: patch.drain ?? current.drain,
+      appliedVersion: current.appliedVersion,
+    };
+    this.writeMetadata(`worker.config:${nodeId}`, next);
+    this.sendConfiguration(nodeId);
+    return next;
+  }
+
+  configuration(nodeId: string): WorkerNodeRuntimeConfig & { appliedVersion: number } {
+    const saved = this.readMetadata<WorkerNodeRuntimeConfig & { appliedVersion: number }>(`worker.config:${nodeId}`);
+    if (saved) return saved;
+    const row = this.store.db.prepare("SELECT capabilities_json FROM worker_nodes WHERE id = ?").get(nodeId) as
+      | { capabilities_json: string }
+      | undefined;
+    const capabilities = row ? (JSON.parse(row.capabilities_json) as WorkerNodeCapabilities) : null;
+    return {
+      version: 0,
+      capacity: capabilities?.capacity ?? 1,
+      repos: capabilities?.repos ?? [],
+      drain: false,
+      appliedVersion: 0,
+    };
+  }
+
+  restart(nodeId: string): boolean {
+    const connection = this.connections.get(nodeId);
+    if (!connection || connection.readyState !== WebSocket.OPEN) return false;
+    connection.send(JSON.stringify({ type: "worker.restart" }));
+    return true;
   }
 
   revoke(nodeId: string): void {
@@ -94,11 +210,16 @@ export class WorkerNodeService {
   }
 
   nodes(): Array<Record<string, unknown>> {
-    return this.store.db
+    const rows = this.store.db
       .prepare(
         "SELECT id, name, protocol_version, capabilities_json, status, last_heartbeat_at, revoked_at, created_at, updated_at FROM worker_nodes ORDER BY created_at",
       )
       .all() as unknown as Array<Record<string, unknown>>;
+    return rows.map((row) => ({
+      ...row,
+      capabilities: JSON.parse(String(row.capabilities_json)),
+      configuration: this.configuration(String(row.id)),
+    }));
   }
 
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -127,6 +248,7 @@ export class WorkerNodeService {
           serverTime: Date.now(),
         }),
       );
+      this.sendConfiguration(nodeId);
     });
   }
 
@@ -148,6 +270,42 @@ export class WorkerNodeService {
       mimeType: "application/octet-stream",
     });
     return record;
+  }
+
+  private readMetadata<T>(key: string): T | null {
+    const row = this.store.db.prepare("SELECT value FROM metadata WHERE key = ?").get(key) as
+      | { value: string }
+      | undefined;
+    if (!row) return null;
+    try {
+      return JSON.parse(row.value) as T;
+    } catch {
+      return null;
+    }
+  }
+
+  private writeMetadata(key: string, value: unknown): void {
+    this.store.db
+      .prepare("INSERT INTO metadata(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(key, JSON.stringify(value));
+  }
+
+  private ensureConfiguration(nodeId: string, capabilities: WorkerNodeCapabilities): void {
+    if (this.readMetadata(`worker.config:${nodeId}`)) return;
+    this.writeMetadata(`worker.config:${nodeId}`, {
+      version: 1,
+      capacity: capabilities.capacity,
+      repos: capabilities.repos,
+      drain: false,
+      appliedVersion: 0,
+    });
+  }
+
+  private sendConfiguration(nodeId: string): void {
+    const connection = this.connections.get(nodeId);
+    if (!connection || connection.readyState !== WebSocket.OPEN) return;
+    const configuration = this.configuration(nodeId);
+    connection.send(JSON.stringify({ type: "worker.config", config: configuration }));
   }
 
   private authenticate(request: IncomingMessage): string | null {
@@ -175,6 +333,13 @@ export class WorkerNodeService {
     }
     try {
       switch (message.type) {
+        case "worker.configAck": {
+          const current = this.configuration(nodeId);
+          if (message.version === current.version) {
+            this.writeMetadata(`worker.config:${nodeId}`, { ...current, appliedVersion: message.version });
+          }
+          break;
+        }
         case "worker.capabilities":
           this.store.db
             .prepare("UPDATE worker_nodes SET capabilities_json = ?, updated_at = ? WHERE id = ?")
@@ -238,12 +403,17 @@ export class WorkerNodeService {
     if (!this.enabled()) return;
     const connection = this.connections.get(nodeId);
     if (!connection || connection.readyState !== WebSocket.OPEN) return;
+    const configuration = this.configuration(nodeId);
+    if (configuration.drain) return;
     const activeForNode = this.router
       .leases()
       .filter((lease) => lease.nodeId === nodeId && lease.status === "ACTIVE").length;
-    const capacity = Math.max(0, Math.min(maxItems, 4) - activeForNode);
+    const capacity = Math.max(0, Math.min(maxItems, configuration.capacity, 4) - activeForNode);
     if (capacity <= 0) return;
-    const items = this.workers.listDispatchable().slice(0, capacity);
+    const items = this.workers
+      .listDispatchable()
+      .filter((item) => configuration.repos.length === 0 || configuration.repos.includes(item.repo))
+      .slice(0, capacity);
     for (const item of items) {
       const role = item.status === "PLANNING" ? "plan" : "execute";
       let attempt: import("@spcode/shared/superagent").AttemptSnapshot;

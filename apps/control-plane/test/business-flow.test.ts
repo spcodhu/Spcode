@@ -55,6 +55,7 @@ describe("阶段一 Issue 与群 @ 完整业务链", () => {
       port: 0,
       superAgentEnabled: true,
       resolveRepoPath: () => repo,
+      localWorkerEnabled: true,
       workerRunner: new NodeWorkerRunner(home, resolve(root, "../src/fake-worker.ts"), { SPCODE_HOME: home }),
       workerPollMs: 20,
       githubConnector: github,

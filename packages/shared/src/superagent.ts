@@ -260,6 +260,7 @@ export interface SuperAgentConfig {
   allowedChats: string[];
   repositories: SuperAgentRepositoryConfig[];
   model: { provider: string; modelId: string } | null;
+  localWorkerEnabled: boolean;
 }
 
 export interface SuperAgentPublicConfig extends SuperAgentConfig {
@@ -283,6 +284,7 @@ export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
   allowedChats: [],
   repositories: [],
   model: null,
+  localWorkerEnabled: false,
 };
 
 function boundedInteger(value: unknown, fallback: number, min: number, max: number): number {
@@ -354,6 +356,7 @@ export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
     allowedChats: stringList(value.allowedChats),
     repositories: repositories.slice(0, 50),
     model: provider && modelId ? { provider, modelId } : null,
+    localWorkerEnabled: value.localWorkerEnabled === true,
   };
 }
 

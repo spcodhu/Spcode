@@ -10,6 +10,13 @@ export interface WorkerNodeCapabilities {
   models: string[];
 }
 
+export interface WorkerNodeRuntimeConfig {
+  version: number;
+  capacity: number;
+  repos: string[];
+  drain: boolean;
+}
+
 export interface RecoveryBundle {
   id: string;
   workItemId: string;
@@ -42,6 +49,7 @@ export type WorkerNodeClientMessage =
   | { type: "worker.capabilities"; capabilities: WorkerNodeCapabilities }
   | { type: "worker.heartbeat"; activeAttempts: number; freeCapacity: number }
   | { type: "worker.pull"; maxItems: number }
+  | { type: "worker.configAck"; version: number }
   | {
       type: "worker.assignmentAck";
       attemptId: string;
@@ -67,6 +75,8 @@ export type WorkerNodeClientMessage =
 export type WorkerNodeServerMessage =
   | { type: "worker.hello"; protocolVersion: number; nodeId: string; serverTime: number }
   | { type: "worker.assignment"; assignment: WorkerAssignment }
+  | { type: "worker.config"; config: WorkerNodeRuntimeConfig }
+  | { type: "worker.restart" }
   | { type: "worker.cancel"; attemptId: string; fence: number }
   | { type: "worker.error"; attemptId?: string; code: string; message: string };
 

@@ -239,6 +239,10 @@ export class ControlPlane {
     return this.options.superAgentEnabled ?? this.configuration.get().enabled;
   }
 
+  private get localWorkerEnabled(): boolean {
+    return this.options.localWorkerEnabled ?? this.configuration.get().localWorkerEnabled;
+  }
+
   constructor(private readonly options: ControlPlaneOptions) {
     this.baseDir = options.baseDir ?? join(resolveSpcodeHome(), "superagent");
     this.host = options.host ?? "127.0.0.1";
@@ -435,7 +439,7 @@ export class ControlPlane {
       this.sourcesRunning = true;
     }
     if (this.workerManager) return;
-    if (this.options.localWorkerEnabled === false) return;
+    if (!this.localWorkerEnabled) return;
     const git = new GitWorkspaceManager(this.baseDir, (repo) => this.repoSource(repo));
     this.workerManager = new WorkerManager({
       baseDir: this.baseDir,
@@ -782,21 +786,93 @@ export class ControlPlane {
         this.json(response, 200, { ok: true });
         return;
       }
-      if (url.pathname === "/api/v1/worker-nodes/pair" && request.method === "POST") {
+      if (url.pathname === "/api/v1/worker-nodes/pairing" && request.method === "POST") {
         const principal = this.principal(request);
-        if (!this.internalAuthorized(request) && !principal?.roles.includes("admin")) {
-          this.json(response, 403, {
-            error: { code: "FORBIDDEN", message: "只有 admin 或本地 serviceToken 可以配对节点" },
-          });
+        if (!principal?.roles.includes("admin")) {
+          this.json(response, 403, { error: { code: "FORBIDDEN", message: "只有 admin 可以创建配对码" } });
           return;
         }
+        if (!this.validMutation(request, response)) return;
+        const input = (await this.readJson(request)) as { name?: unknown; capacity?: unknown; repos?: unknown };
+        const pairing = this.workerNodes.createPairing({
+          name: String(input.name ?? ""),
+          capacity: Number(input.capacity ?? 1),
+          repos: Array.isArray(input.repos)
+            ? input.repos.filter((repo): repo is string => typeof repo === "string")
+            : [],
+        });
+        this.auditAdmin(this.commandActor(principal), "worker.pairing_created", { name: pairing.name });
+        this.json(response, 200, pairing);
+        return;
+      }
+      const workerRestartMatch = url.pathname.match(/^\/api\/v1\/worker-nodes\/(wn_[A-Za-z0-9_-]+)\/restart$/);
+      if (workerRestartMatch && request.method === "POST") {
+        const principal = this.principal(request);
+        if (!principal?.roles.includes("admin")) {
+          this.json(response, 403, { error: { code: "FORBIDDEN", message: "只有 admin 可以重启 Worker" } });
+          return;
+        }
+        if (!this.validMutation(request, response)) return;
+        if (!this.workerNodes.restart(workerRestartMatch[1]!)) throw new Error("Worker 不在线，无法发送重启请求");
+        this.auditAdmin(this.commandActor(principal), "worker.restart_requested", { nodeId: workerRestartMatch[1] });
+        this.json(response, 200, { status: "REQUESTED", nodeId: workerRestartMatch[1] });
+        return;
+      }
+      const workerConfigMatch = url.pathname.match(/^\/api\/v1\/worker-nodes\/(wn_[A-Za-z0-9_-]+)$/);
+      if (workerConfigMatch && request.method === "PATCH") {
+        const principal = this.principal(request);
+        if (!principal?.roles.includes("admin")) {
+          this.json(response, 403, { error: { code: "FORBIDDEN", message: "只有 admin 可以修改 Worker 配置" } });
+          return;
+        }
+        if (!this.validMutation(request, response)) return;
+        const input = (await this.readJson(request)) as {
+          name?: unknown;
+          capacity?: unknown;
+          repos?: unknown;
+          drain?: unknown;
+        };
+        const configuration = this.workerNodes.updateNode(workerConfigMatch[1]!, {
+          name: typeof input.name === "string" ? input.name : undefined,
+          capacity: input.capacity === undefined ? undefined : Number(input.capacity),
+          repos: Array.isArray(input.repos)
+            ? input.repos.filter((repo): repo is string => typeof repo === "string")
+            : undefined,
+          drain: typeof input.drain === "boolean" ? input.drain : undefined,
+        });
+        this.auditAdmin(this.commandActor(principal), "worker.config_updated", {
+          nodeId: workerConfigMatch[1],
+          version: configuration.version,
+        });
+        this.json(response, 200, { configuration });
+        return;
+      }
+      if (url.pathname === "/api/v1/worker-nodes/pair" && request.method === "POST") {
+        const principal = this.principal(request);
         if (!this.validMutation(request, response)) return;
         const input = (await this.readJson(request)) as {
           name?: string;
           protocolVersion?: number;
           capabilities?: WorkerNodeCapabilities;
         };
+        const authorization = request.headers.authorization ?? "";
+        const pairToken = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
         const capabilities = sanitizeCapabilities(input.capabilities);
+        if (pairToken.startsWith("wp_")) {
+          const paired = this.workerNodes.pairWithToken(
+            pairToken,
+            Number(input.protocolVersion ?? WORKER_NODE_PROTOCOL_VERSION),
+            capabilities,
+          );
+          this.json(response, 200, paired);
+          return;
+        }
+        if (!this.internalAuthorized(request) && !principal?.roles.includes("admin")) {
+          this.json(response, 403, {
+            error: { code: "FORBIDDEN", message: "只有 admin、一次性配对码或本地 serviceToken 可以配对节点" },
+          });
+          return;
+        }
         const paired = this.workerNodes.pair(
           String(input.name ?? ""),
           Number(input.protocolVersion ?? WORKER_NODE_PROTOCOL_VERSION),
@@ -1175,10 +1251,18 @@ export class ControlPlane {
               return;
             }
             const wasEnabled = this.enabled;
+            const wasLocalWorkerEnabled = this.localWorkerEnabled;
             this.configuration.set(command.patch);
             if (wasEnabled !== this.enabled) {
               if (this.enabled) await this.startSuperAgent();
               else await this.stopSuperAgent();
+            }
+            if (this.enabled && wasLocalWorkerEnabled !== this.localWorkerEnabled) {
+              if (this.localWorkerEnabled) await this.startSuperAgent();
+              else {
+                await this.workerManager?.stop();
+                this.workerManager = null;
+              }
             }
             this.hub.publish(this.store.snapshot().revision);
             this.json(response, 200, this.snapshot());
@@ -1325,6 +1409,14 @@ export class ControlPlane {
   private commandActor(principal: PublicPrincipal): string {
     if (principal.issuer === "spcode-account") return `account:${principal.username ?? principal.subject}`;
     return this.publicMode ? `external:${principal.subject}` : "local-device";
+  }
+
+  private auditAdmin(actor: string, action: string, detail: Record<string, unknown>): void {
+    this.store.db
+      .prepare(
+        "INSERT INTO audit_log(work_item_id, actor_id, action, subject_hash, detail_json, created_at) VALUES (NULL, ?, ?, NULL, ?, ?)",
+      )
+      .run(actor, action, JSON.stringify(detail), Date.now());
   }
 
   private validMutation(request: IncomingMessage, response: ServerResponse): boolean {
