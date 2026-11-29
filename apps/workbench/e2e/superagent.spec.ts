@@ -190,6 +190,20 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
     await page.getByTestId("account-password").fill(nextPassword);
     await page.getByTestId("account-login-submit").click();
     await expect(page.getByTestId("superagent-page")).toBeVisible();
+
+    await page.getByTestId("superagent-tab-accounts").click();
+    await page.getByTestId("new-user-username").fill("viewer");
+    await page.getByTestId("create-user").click();
+    await expect(page.getByTestId("temporary-password")).toBeVisible();
+    await expect(page.getByTestId("user-row-viewer")).toBeVisible();
+    await page.getByTestId("toggle-user-viewer").click();
+    await expect
+      .poll(async () => {
+        const response = await page.request.get(`${publicUrl}/api/v1/admin/users`);
+        const body = await response.json();
+        return body.users.find((user: { username: string }) => user.username === "viewer")?.status;
+      })
+      .toBe("DISABLED");
     expect(errors).toEqual([]);
   } finally {
     await plane.close();

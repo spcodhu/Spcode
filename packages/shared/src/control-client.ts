@@ -138,6 +138,35 @@ export class ControlClient {
     });
   }
 
+  async listAccountUsers(): Promise<{ users: ControlAccountUser[] }> {
+    return this.request("/api/v1/admin/users");
+  }
+
+  async createAccountUser(input: {
+    username: string;
+    displayName?: string;
+    role: ControlAccountRole;
+  }): Promise<{ user: ControlAccountUser; temporaryPassword: string }> {
+    return this.request("/api/v1/admin/users", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  async updateAccountUser(
+    id: string,
+    patch: { role?: ControlAccountRole; status?: "ACTIVE" | "DISABLED" },
+  ): Promise<{ user: ControlAccountUser }> {
+    return this.request(`/api/v1/admin/users/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async resetAccountPassword(id: string): Promise<{ user: ControlAccountUser; temporaryPassword: string }> {
+    return this.request(`/api/v1/admin/users/${encodeURIComponent(id)}/reset-password`, {
+      method: "POST",
+      body: "{}",
+    });
+  }
+
   async superAgentSnapshot(): Promise<SuperAgentSnapshot> {
     return this.request("/api/v1/superagent/snapshot", {}, parseSuperAgentSnapshot);
   }

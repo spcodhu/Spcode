@@ -1042,7 +1042,17 @@ export class ControlPlane {
           this.json(response, 200, {
             user: principal.userId
               ? this.accounts.me(principal.userId)
-              : { id: principal.subject, username: principal.username ?? principal.subject, roles: principal.roles },
+              : {
+                  id: principal.subject,
+                  username: principal.username ?? principal.subject,
+                  displayName: principal.username ?? principal.subject,
+                  roles: principal.roles,
+                  status: "ACTIVE",
+                  mustChangePassword: false,
+                  lastLoginAt: null,
+                  createdAt: this.startedAt,
+                  updatedAt: this.startedAt,
+                },
           });
           return;
         }
@@ -1064,6 +1074,58 @@ export class ControlPlane {
             if (!(error instanceof AccountAuthError)) throw error;
             this.json(response, error.status, { error: { code: error.code, message: error.message } });
           }
+          return;
+        }
+        if (url.pathname === "/api/v1/admin/users" && request.method === "GET") {
+          this.json(response, 200, { users: this.accounts.listUsers() });
+          return;
+        }
+        if (url.pathname === "/api/v1/admin/users" && request.method === "POST") {
+          const input = (await this.readJson(request)) as { username?: unknown; displayName?: unknown; role?: unknown };
+          if (typeof input.username !== "string") throw new AccountAuthError(400, "INVALID_INPUT", "用户名必填");
+          const created = await this.accounts.createUser(
+            {
+              username: input.username,
+              displayName: typeof input.displayName === "string" ? input.displayName : undefined,
+              role: input.role as "viewer" | "operator" | "admin",
+            },
+            this.commandActor(principal),
+          );
+          this.json(response, 200, created);
+          return;
+        }
+        const resetPasswordMatch = url.pathname.match(
+          /^\/api\/v1\/admin\/users\/(usr_[A-Za-z0-9_-]+)\/reset-password$/,
+        );
+        if (resetPasswordMatch && request.method === "POST") {
+          this.json(
+            response,
+            200,
+            await this.accounts.resetPassword(resetPasswordMatch[1]!, this.commandActor(principal)),
+          );
+          return;
+        }
+        const userMatch = url.pathname.match(/^\/api\/v1\/admin\/users\/(usr_[A-Za-z0-9_-]+)$/);
+        if (userMatch && request.method === "PATCH") {
+          const input = (await this.readJson(request)) as { status?: unknown; role?: unknown };
+          let user = this.accounts.me(userMatch[1]!);
+          if (input.role !== undefined) {
+            user = this.accounts.setUserRole(
+              user.id,
+              input.role as "viewer" | "operator" | "admin",
+              this.commandActor(principal),
+            );
+          }
+          if (input.status !== undefined) {
+            if (input.status !== "ACTIVE" && input.status !== "DISABLED") {
+              throw new AccountAuthError(400, "INVALID_STATUS", "用户状态无效");
+            }
+            user = this.accounts.setUserStatus(user.id, input.status, this.commandActor(principal));
+          }
+          if (input.role === undefined && input.status === undefined) {
+            throw new AccountAuthError(400, "EMPTY_PATCH", "没有需要更新的用户字段");
+          }
+          this.json(response, 200, { user });
           return;
         }
         if (url.pathname === "/api/v1/service/stop" && request.method === "POST") {
@@ -1175,6 +1237,10 @@ export class ControlPlane {
       }
       this.serveStatic(url.pathname, request.method === "HEAD", response);
     } catch (error) {
+      if (error instanceof AccountAuthError) {
+        this.json(response, error.status, { error: { code: error.code, message: error.message } });
+        return;
+      }
       const message = error instanceof Error ? error.message : String(error);
       this.json(response, 400, { error: { code: "BAD_REQUEST", message } });
     }
@@ -1244,6 +1310,7 @@ export class ControlPlane {
   }
 
   private authorized(principal: PublicPrincipal, method: string, url: URL): boolean {
+    if (url.pathname.startsWith("/api/v1/admin/")) return principal.roles.includes("admin");
     if (url.pathname === "/api/v1/auth/change-password") return true;
     if (method === "GET" || method === "HEAD") return true;
     const admin = principal.roles.includes("admin");

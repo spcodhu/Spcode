@@ -47,6 +47,11 @@ describe("内置账号认证", () => {
     expect(viewerLogin.user.mustChangePassword).toBe(true);
     auth.setUserStatus(viewer.user.id, "DISABLED", "account:admin");
     expect(auth.authenticate(viewerLogin.token)).toBeNull();
+    auth.setUserStatus(viewer.user.id, "ACTIVE", "account:admin");
+    auth.setUserRole(viewer.user.id, "operator", "account:admin");
+    const reset = await auth.resetPassword(viewer.user.id, "account:admin");
+    await expect(auth.login("viewer", viewer.temporaryPassword)).rejects.toThrow("账号或密码错误");
+    expect((await auth.login("viewer", reset.temporaryPassword)).user.mustChangePassword).toBe(true);
     expect(() => auth.setUserStatus(first.user.id, "DISABLED", "account:admin")).toThrow("有效管理员");
   });
 
@@ -107,6 +112,42 @@ describe("内置账号认证", () => {
     const cookie = changed.headers.get("set-cookie")!.split(";")[0]!;
     expect((await fetch(`${origin}/api/v1/superagent/snapshot`, { headers: headers(initialCookie) })).status).toBe(401);
     expect((await fetch(`${origin}/api/v1/superagent/snapshot`, { headers: headers(cookie) })).status).toBe(200);
+
+    const created = await fetch(`${origin}/api/v1/admin/users`, {
+      method: "POST",
+      headers: headers(cookie),
+      body: JSON.stringify({ username: "viewer", displayName: "只读用户", role: "viewer" }),
+    });
+    expect(created.status).toBe(200);
+    const createdBody = await created.json();
+    expect((await fetch(`${origin}/api/v1/admin/users`, { headers: headers(cookie) })).status).toBe(200);
+    const viewerLogin = await fetch(`${origin}/api/v1/auth/login`, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ username: "viewer", password: createdBody.temporaryPassword }),
+    });
+    const viewerInitialCookie = viewerLogin.headers.get("set-cookie")!.split(";")[0]!;
+    const viewerChanged = await fetch(`${origin}/api/v1/auth/change-password`, {
+      method: "POST",
+      headers: headers(viewerInitialCookie),
+      body: JSON.stringify({ currentPassword: createdBody.temporaryPassword, nextPassword: "Viewer-password-12345" }),
+    });
+    const viewerCookie = viewerChanged.headers.get("set-cookie")!.split(";")[0]!;
+    expect((await fetch(`${origin}/api/v1/admin/users`, { headers: headers(viewerCookie) })).status).toBe(403);
+    expect((await fetch(`${origin}/api/v1/superagent/snapshot`, { headers: headers(viewerCookie) })).status).toBe(200);
+    const lastAdmin = await fetch(`${origin}/api/v1/admin/users/usr_initial_admin`, {
+      method: "PATCH",
+      headers: headers(cookie),
+      body: JSON.stringify({ status: "DISABLED" }),
+    });
+    expect(lastAdmin.status).toBe(409);
+    const disabled = await fetch(`${origin}/api/v1/admin/users/${createdBody.user.id}`, {
+      method: "PATCH",
+      headers: headers(cookie),
+      body: JSON.stringify({ status: "DISABLED" }),
+    });
+    expect(disabled.status).toBe(200);
+    expect((await fetch(`${origin}/api/v1/superagent/snapshot`, { headers: headers(viewerCookie) })).status).toBe(401);
 
     const logout = await fetch(`${origin}/api/v1/auth/logout`, {
       method: "POST",

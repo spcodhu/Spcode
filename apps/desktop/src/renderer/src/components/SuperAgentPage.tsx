@@ -1,4 +1,4 @@
-import { ControlApiError, type ControlHealth } from "@spcode/shared/control-client";
+import { type ControlAccountUser, ControlApiError, type ControlHealth } from "@spcode/shared/control-client";
 import type {
   SuperAgentCommand,
   SuperAgentPublicConfig,
@@ -14,6 +14,7 @@ import { Icon } from "./Icon";
 import { SuperAgentDigest } from "./SuperAgentDigest";
 import { SuperAgentOperations } from "./SuperAgentOperations";
 import { SuperAgentSettings } from "./SuperAgentSettings";
+import { UserManagement } from "./UserManagement";
 
 export function SuperAgentPage() {
   const { t } = useTranslation("superagent");
@@ -23,6 +24,7 @@ export function SuperAgentPage() {
   const [error, setError] = useState("");
   const [authRequired, setAuthRequired] = useState(false);
   const [authMode, setAuthMode] = useState<ControlHealth["authMode"] | null>(null);
+  const [currentUser, setCurrentUser] = useState<ControlAccountUser | null>(null);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [repo, setRepo] = useState("spcodhu/Spcode");
@@ -32,7 +34,7 @@ export function SuperAgentPage() {
   const [baseSha, setBaseSha] = useState("");
   const [verification, setVerification] = useState("pnpm lint && pnpm typecheck && pnpm test");
   const [changeScope, setChangeScope] = useState("");
-  const [tab, setTab] = useState<"work" | "digest" | "settings" | "operations">("work");
+  const [tab, setTab] = useState<"work" | "digest" | "settings" | "operations" | "accounts">("work");
 
   const [config, setConfig] = useState<SuperAgentPublicConfig | null>(null);
   const [events, setEvents] = useState<
@@ -42,9 +44,16 @@ export function SuperAgentPage() {
 
   const refresh = useCallback(async () => {
     try {
-      const [next, nextConfig] = await Promise.all([client.superAgentSnapshot(), client.superAgentConfig()]);
+      const [next, nextConfig, current, health] = await Promise.all([
+        client.superAgentSnapshot(),
+        client.superAgentConfig(),
+        client.me(),
+        client.health(),
+      ]);
       setSnapshot(next);
       setConfig(nextConfig);
+      setCurrentUser(current.user);
+      setAuthMode(health.authMode ?? null);
       setSelectedId((current) => current ?? next.workItems[0]?.id ?? null);
       setError("");
       setAuthRequired(false);
@@ -133,6 +142,21 @@ export function SuperAgentPage() {
     void refresh();
   }, [refresh]);
 
+  const logout = async () => {
+    setBusy(true);
+    try {
+      await client.logoutAccount();
+      setCurrentUser(null);
+      setSnapshot(null);
+      setAuthMode("account");
+      setAuthRequired(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const authenticate = async () => {
     setBusy(true);
     try {
@@ -163,6 +187,20 @@ export function SuperAgentPage() {
             <p className="mt-1 text-[13px] text-text-secondary">{t("subtitle")}</p>
           </div>
           <div className="flex items-center gap-2">
+            {authMode === "account" && currentUser && (
+              <>
+                <span className="text-[11px] text-text-tertiary">{currentUser.username}</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void logout()}
+                  className="h-9 rounded-lg border border-border px-3 text-[12px] text-text-secondary hover:bg-bg-hover"
+                  data-testid="account-logout"
+                >
+                  {t("account.logout")}
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => void refresh()}
@@ -245,6 +283,16 @@ export function SuperAgentPage() {
               {t(`tabs.${item}`)}
             </button>
           ))}
+          {authMode === "account" && currentUser?.roles.includes("admin") && (
+            <button
+              type="button"
+              onClick={() => setTab("accounts")}
+              className={`rounded-md px-4 py-2 text-[12px] ${tab === "accounts" ? "bg-bg-elevated text-text-primary shadow-sm" : "text-text-secondary"}`}
+              data-testid="superagent-tab-accounts"
+            >
+              {t("tabs.accounts")}
+            </button>
+          )}
         </nav>
 
         {tab === "work" && (
@@ -626,6 +674,9 @@ export function SuperAgentPage() {
         )}
         {tab === "settings" && <SuperAgentSettings config={config} snapshot={snapshot} busy={busy} execute={execute} />}
         {tab === "operations" && <SuperAgentOperations />}
+        {tab === "accounts" && currentUser?.roles.includes("admin") && (
+          <UserManagement client={client} currentUser={currentUser} onChanged={() => void refresh()} />
+        )}
       </div>
     </main>
   );
