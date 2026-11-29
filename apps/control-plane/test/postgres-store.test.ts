@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import { afterEach, describe, expect, it } from "vitest";
+import { AccountAuthService } from "../src/account-auth.js";
 import { PostgresSuperAgentStore } from "../src/store-postgres.js";
 import { WorkerStore } from "../src/worker-store.js";
 
@@ -84,5 +85,12 @@ describe("真实 PostgreSQL Store", () => {
       .run();
     expect(store.db.prepare("SELECT status FROM outbox WHERE id = 'ob_pg'").get()!.status).toBe("PENDING");
     expect(workers.getAttempt(attempt.id).role).toBe("execute");
+
+    const accounts = new AccountAuthService(store.db, { initialAdminPassword: "PG-initial-admin-12345" });
+    await accounts.initialize();
+    const login = await accounts.login("admin", "PG-initial-admin-12345");
+    expect(login.user.roles).toEqual(["admin"]);
+    expect(login.user.mustChangePassword).toBe(true);
+    expect(accounts.authenticate(login.token)?.userId).toBe(login.user.id);
   }, 60_000);
 });

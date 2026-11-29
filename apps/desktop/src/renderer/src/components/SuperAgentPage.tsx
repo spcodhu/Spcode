@@ -1,4 +1,4 @@
-import { ControlApiError } from "@spcode/shared/control-client";
+import { ControlApiError, type ControlHealth } from "@spcode/shared/control-client";
 import type {
   SuperAgentCommand,
   SuperAgentPublicConfig,
@@ -9,6 +9,7 @@ import type {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getControlClient, subscribeControlEvents } from "../control";
+import { AccountAccess } from "./AccountAccess";
 import { Icon } from "./Icon";
 import { SuperAgentDigest } from "./SuperAgentDigest";
 import { SuperAgentOperations } from "./SuperAgentOperations";
@@ -21,6 +22,7 @@ export function SuperAgentPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [authRequired, setAuthRequired] = useState(false);
+  const [authMode, setAuthMode] = useState<ControlHealth["authMode"] | null>(null);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [repo, setRepo] = useState("spcodhu/Spcode");
@@ -47,7 +49,11 @@ export function SuperAgentPage() {
       setError("");
       setAuthRequired(false);
     } catch (cause) {
-      if (cause instanceof ControlApiError && cause.status === 401) setAuthRequired(true);
+      if (cause instanceof ControlApiError && (cause.status === 401 || cause.code === "PASSWORD_CHANGE_REQUIRED")) {
+        const health = await client.health().catch(() => null);
+        setAuthMode(health?.authMode ?? null);
+        setAuthRequired(true);
+      }
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   }, [client]);
@@ -121,6 +127,12 @@ export function SuperAgentPage() {
     }
   };
 
+  const accountAuthenticated = useCallback(() => {
+    setAuthRequired(false);
+    setError("");
+    void refresh();
+  }, [refresh]);
+
   const authenticate = async () => {
     setBusy(true);
     try {
@@ -134,6 +146,10 @@ export function SuperAgentPage() {
       setBusy(false);
     }
   };
+
+  if (authRequired && authMode === "account") {
+    return <AccountAccess client={client} onAuthenticated={accountAuthenticated} />;
+  }
 
   return (
     <main className="h-full overflow-y-auto bg-bg-main" data-testid="superagent-page">

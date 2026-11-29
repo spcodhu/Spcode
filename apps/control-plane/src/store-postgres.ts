@@ -32,6 +32,11 @@ const NUMERIC_FIELDS = new Set([
   "rowCount",
   "last_event_seq",
   "snapshot_version",
+  "must_change_password",
+  "failed_attempts",
+  "locked_until",
+  "password_changed_at",
+  "last_login_at",
 ]);
 
 interface Statement {
@@ -154,6 +159,20 @@ function postgresSchema(): string {
       issuer TEXT NOT NULL, created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS identity_expiry_idx ON identity_sessions(expires_at);
+    CREATE TABLE IF NOT EXISTS account_users (
+      id TEXT PRIMARY KEY, username TEXT NOT NULL, username_normalized TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL, password_hash TEXT NOT NULL, roles_json TEXT NOT NULL,
+      status TEXT NOT NULL, must_change_password BIGINT NOT NULL DEFAULT 1,
+      failed_attempts BIGINT NOT NULL DEFAULT 0, locked_until BIGINT, password_changed_at BIGINT,
+      last_login_at BIGINT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS account_users_status_idx ON account_users(status);
+    CREATE TABLE IF NOT EXISTS account_sessions (
+      token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES account_users(id) ON DELETE CASCADE,
+      created_at BIGINT NOT NULL, expires_at BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS account_sessions_user_idx ON account_sessions(user_id);
+    CREATE INDEX IF NOT EXISTS account_sessions_expiry_idx ON account_sessions(expires_at);
     CREATE TABLE IF NOT EXISTS routers (
       id TEXT PRIMARY KEY, base_url TEXT NOT NULL, status TEXT NOT NULL, fence BIGINT NOT NULL,
       heartbeat_at BIGINT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL

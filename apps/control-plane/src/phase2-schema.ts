@@ -2,7 +2,6 @@ import type { DatabaseSync } from "node:sqlite";
 
 export function migratePhase2Schema(db: DatabaseSync): void {
   const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  if (version > 6) throw new Error(`控制面数据库版本 ${version} 高于当前程序支持的版本 6`);
   if (version >= 6) return;
   if (version !== 5) throw new Error("Phase 2 schema 需要从 v5 迁移");
   db.exec("BEGIN IMMEDIATE");

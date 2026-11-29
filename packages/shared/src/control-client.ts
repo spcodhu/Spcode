@@ -11,7 +11,21 @@ export interface ControlHealth {
   pid: number;
   startedAt: number;
   desktopConnected: boolean;
-  authMode?: "device" | "oidc";
+  authMode?: "device" | "oidc" | "account";
+}
+
+export type ControlAccountRole = "viewer" | "operator" | "admin";
+
+export interface ControlAccountUser {
+  id: string;
+  username: string;
+  displayName: string;
+  roles: ControlAccountRole[];
+  status: "ACTIVE" | "DISABLED";
+  mustChangePassword: boolean;
+  lastLoginAt: number | null;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export class ControlApiError extends Error {
@@ -100,6 +114,28 @@ export class ControlClient {
     } else {
       await this.bootstrap(token);
     }
+  }
+
+  async loginAccount(username: string, password: string): Promise<{ user: ControlAccountUser }> {
+    return this.request("/api/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+  }
+
+  async logoutAccount(): Promise<void> {
+    await this.request("/api/v1/auth/logout", { method: "POST", body: "{}" });
+  }
+
+  async me(): Promise<{ user: ControlAccountUser }> {
+    return this.request("/api/v1/auth/me");
+  }
+
+  async changeAccountPassword(currentPassword: string, nextPassword: string): Promise<{ user: ControlAccountUser }> {
+    return this.request("/api/v1/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, nextPassword }),
+    });
   }
 
   async superAgentSnapshot(): Promise<SuperAgentSnapshot> {

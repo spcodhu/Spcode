@@ -8,6 +8,9 @@ export interface PublicPrincipal {
   subject: string;
   roles: PublicRole[];
   issuer: string;
+  userId?: string;
+  username?: string;
+  mustChangePassword?: boolean;
 }
 
 export interface PublicSecurityOptions {

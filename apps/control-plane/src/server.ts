@@ -15,6 +15,7 @@ import {
 import { WORKER_NODE_PROTOCOL_VERSION, type WorkerNodeCapabilities } from "@spcode/shared/worker-node";
 import { SuperAgentEngine } from "@spcode/superagent";
 import { WebSocketServer } from "ws";
+import { AccountAuthError, AccountAuthService } from "./account-auth.js";
 import { AuthService, CONTROL_COOKIE, ensureDeviceToken, parseCookies, tokensEqual } from "./auth.js";
 import { ConfigStore } from "./config.js";
 import { DesktopHub } from "./desktop-hub.js";
@@ -183,6 +184,8 @@ export interface ControlPlaneOptions {
   artifactBackend?: import("./object-artifact-backend.js").ObjectArtifactBackend;
   /** false 表示仅使用远程 Worker Node，不在本 Router 启动本地 WorkerManager。 */
   localWorkerEnabled?: boolean;
+  initialAdminPassword?: string;
+  initialAdminUsername?: string;
 }
 
 export class ControlPlane {
@@ -205,6 +208,7 @@ export class ControlPlane {
   private readonly threads: ThreadService;
   private readonly digest: DigestService;
   private readonly auth: AuthService;
+  private readonly accounts: AccountAuthService;
   private readonly identities: IdentityStore;
   private readonly oidc: OidcVerifier | null;
   private readonly rateLimiter: RateLimiter;
@@ -268,6 +272,10 @@ export class ControlPlane {
       options.githubConnector ?? new GitHubConnector({ token: process.env.SPCODE_GITHUB_TOKEN }),
     );
     this.auth = new AuthService(this.store.db, ensureDeviceToken(this.baseDir));
+    this.accounts = new AccountAuthService(this.store.db, {
+      initialAdminPassword: options.initialAdminPassword,
+      initialAdminUsername: options.initialAdminUsername,
+    });
     this.identities = new IdentityStore(this.store.db);
     this.oidc = options.oidc ? new OidcVerifier(options.oidc) : null;
     this.publicSecurity = options.public ?? {};
@@ -278,6 +286,14 @@ export class ControlPlane {
   }
 
   async start(): Promise<{ port: number; deviceToken: string }> {
+    if (this.publicMode && !this.oidc) {
+      const initial = await this.accounts.initialize();
+      if (initial) {
+        console.log(`[auth] 已创建超级管理员 ${initial.username}，首次登录后必须修改密码。`);
+        if (initial.generated) console.log(`[auth] 初始密码（仅首次显示）：${initial.password}`);
+        else console.log("[auth] 初始密码来自 SPCODE_ADMIN_INITIAL_PASSWORD，不会写入日志。");
+      }
+    }
     await new Promise<void>((resolveListen, rejectListen) => {
       const onError = (error: Error) => rejectListen(error);
       this.server.once("error", onError);
@@ -597,7 +613,7 @@ export class ControlPlane {
           pid: process.pid,
           startedAt: this.startedAt,
           desktopConnected: this.hub.connected,
-          authMode: this.publicMode ? "oidc" : "device",
+          authMode: this.publicMode ? (this.oidc ? "oidc" : "account") : "device",
         });
         return;
       }
@@ -915,6 +931,43 @@ export class ControlPlane {
         this.json(response, 200, { id: artifact.id });
         return;
       }
+      if (url.pathname === "/api/v1/auth/login" && request.method === "POST") {
+        if (!this.publicMode || this.oidc) {
+          this.json(response, 403, { error: { code: "ACCOUNT_AUTH_DISABLED", message: "账号登录未启用" } });
+          return;
+        }
+        if (!this.validMutation(request, response)) return;
+        const input = (await this.readJson(request)) as { username?: unknown; password?: unknown };
+        if (
+          typeof input.username !== "string" ||
+          typeof input.password !== "string" ||
+          input.username.length > 128 ||
+          input.password.length > 512
+        ) {
+          this.json(response, 400, { error: { code: "INVALID_INPUT", message: "账号或密码格式无效" } });
+          return;
+        }
+        try {
+          const result = await this.accounts.login(input.username, input.password);
+          this.setAccountCookie(response, result.token);
+          this.json(response, 200, { user: result.user });
+        } catch (error) {
+          if (!(error instanceof AccountAuthError)) throw error;
+          this.json(response, error.status, { error: { code: error.code, message: error.message } });
+        }
+        return;
+      }
+      if (url.pathname === "/api/v1/auth/logout" && request.method === "POST") {
+        if (!this.publicMode || this.oidc) {
+          this.json(response, 403, { error: { code: "ACCOUNT_AUTH_DISABLED", message: "账号登录未启用" } });
+          return;
+        }
+        if (!this.validMutation(request, response)) return;
+        this.accounts.logout(parseCookies(request.headers.cookie)[CONTROL_COOKIE]);
+        this.setAccountCookie(response, "", 0);
+        this.json(response, 200, { ok: true });
+        return;
+      }
       if (url.pathname === "/api/v1/auth/oidc" && request.method === "POST") {
         if (!this.publicMode || !this.oidc) {
           this.json(response, 403, { error: { code: "OIDC_DISABLED", message: "公网 OIDC 未启用" } });
@@ -957,8 +1010,22 @@ export class ControlPlane {
           this.json(response, 401, {
             error: {
               code: "UNAUTHENTICATED",
-              message: this.publicMode ? "请先通过 OIDC 登录" : "请先使用本地启动链接完成设备认证",
+              message: this.publicMode
+                ? this.oidc
+                  ? "请先通过 OIDC 登录"
+                  : "请先使用 Spcode 账号登录"
+                : "请先使用本地启动链接完成设备认证",
             },
+          });
+          return;
+        }
+        if (
+          principal.mustChangePassword &&
+          url.pathname !== "/api/v1/auth/me" &&
+          url.pathname !== "/api/v1/auth/change-password"
+        ) {
+          this.json(response, 403, {
+            error: { code: "PASSWORD_CHANGE_REQUIRED", message: "首次登录必须先修改初始密码" },
           });
           return;
         }
@@ -969,6 +1036,34 @@ export class ControlPlane {
         if (request.method !== "GET" && !this.validMutation(request, response)) return;
         if (this.closing && request.method !== "GET") {
           this.json(response, 503, { error: { code: "STOPPING", message: "控制面正在停止，不再接收新命令" } });
+          return;
+        }
+        if (url.pathname === "/api/v1/auth/me" && request.method === "GET") {
+          this.json(response, 200, {
+            user: principal.userId
+              ? this.accounts.me(principal.userId)
+              : { id: principal.subject, username: principal.username ?? principal.subject, roles: principal.roles },
+          });
+          return;
+        }
+        if (url.pathname === "/api/v1/auth/change-password" && request.method === "POST" && principal.userId) {
+          const input = (await this.readJson(request)) as { currentPassword?: unknown; nextPassword?: unknown };
+          if (typeof input.currentPassword !== "string" || typeof input.nextPassword !== "string") {
+            this.json(response, 400, { error: { code: "INVALID_INPUT", message: "密码字段不完整" } });
+            return;
+          }
+          try {
+            const result = await this.accounts.changePassword(
+              principal.userId,
+              input.currentPassword,
+              input.nextPassword,
+            );
+            this.setAccountCookie(response, result.token);
+            this.json(response, 200, { user: result.user });
+          } catch (error) {
+            if (!(error instanceof AccountAuthError)) throw error;
+            this.json(response, error.status, { error: { code: error.code, message: error.message } });
+          }
           return;
         }
         if (url.pathname === "/api/v1/service/stop" && request.method === "POST") {
@@ -1134,14 +1229,22 @@ export class ControlPlane {
     return !!this.principal(request);
   }
 
+  private setAccountCookie(response: ServerResponse, token: string, maxAge = 12 * 3600): void {
+    response.setHeader(
+      "Set-Cookie",
+      `${CONTROL_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}${this.publicSecurity.publicUrl?.startsWith("https:") ? "; Secure" : ""}`,
+    );
+  }
+
   private principal(request: IncomingMessage): PublicPrincipal | null {
     const cookies = parseCookies(request.headers.cookie);
     const token = cookies[CONTROL_COOKIE];
-    if (this.publicMode) return this.identities.authenticate(token);
+    if (this.publicMode) return this.accounts.authenticate(token) ?? this.identities.authenticate(token);
     return this.auth.authenticate(token) ? { subject: "local-device", roles: ["admin"], issuer: "local" } : null;
   }
 
   private authorized(principal: PublicPrincipal, method: string, url: URL): boolean {
+    if (url.pathname === "/api/v1/auth/change-password") return true;
     if (method === "GET" || method === "HEAD") return true;
     const admin = principal.roles.includes("admin");
     if (url.pathname === "/api/v1/service/stop" || url.pathname === "/api/v1/desktop/invoke") return admin;
@@ -1153,6 +1256,7 @@ export class ControlPlane {
   }
 
   private commandActor(principal: PublicPrincipal): string {
+    if (principal.issuer === "spcode-account") return `account:${principal.username ?? principal.subject}`;
     return this.publicMode ? `external:${principal.subject}` : "local-device";
   }
 

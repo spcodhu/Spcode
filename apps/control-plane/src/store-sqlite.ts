@@ -12,6 +12,7 @@ import type {
   WorkItemState,
 } from "@spcode/shared/superagent";
 import { assertPlanApproval, assertTransition } from "@spcode/superagent";
+import { migrateAccountSchema } from "./account-auth.js";
 import { ArtifactStore, migrateArtifactSchema } from "./artifact-store.js";
 import type { ObjectArtifactBackend } from "./object-artifact-backend.js";
 import { migratePhase2Schema } from "./phase2-schema.js";
@@ -361,7 +362,7 @@ export class SqliteSuperAgentStore {
 
   private migrate(): void {
     const version = this.db.prepare("PRAGMA user_version").get() as { user_version: number };
-    if (version.user_version > 6) throw new Error(`控制面数据库版本 ${version.user_version} 高于当前程序支持的版本 6`);
+    if (version.user_version > 7) throw new Error(`控制面数据库版本 ${version.user_version} 高于当前程序支持的版本 7`);
     if (version.user_version === 0) {
       this.db.exec(SQLITE_BASE_SCHEMA);
       this.db.exec("PRAGMA user_version = 1");
@@ -371,6 +372,7 @@ export class SqliteSuperAgentStore {
     migrateArtifactSchema(this.db);
     migrateWatchdogSchema(this.db);
     migratePhase2Schema(this.db);
+    migrateAccountSchema(this.db);
   }
 
   close(): void {

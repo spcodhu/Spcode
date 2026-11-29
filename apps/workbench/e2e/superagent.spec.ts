@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,16 @@ import { FakeGitHub } from "../../control-plane/src/sources/github.js";
 import { NodeWorkerRunner } from "../../control-plane/src/worker-runner.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
+
+async function availablePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("无法分配工作台测试端口");
+  const { port } = address;
+  await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+  return port;
+}
 
 test("浏览器与 SQLite 控制面完成创建、计划审批与刷新恢复", async ({ page }) => {
   const home = mkdtempSync(join(tmpdir(), "spcode-workbench-e2e-"));
@@ -124,6 +135,61 @@ test("真实 UI 完成自动 Worker、Artifact、Issue 摘要与设置闭环", a
     await page.reload();
     await page.getByTestId("superagent-tab-settings").click();
     await expect(page.getByLabel("Worker 全局并发（1–8）", { exact: true })).toHaveValue("1");
+    expect(errors).toEqual([]);
+  } finally {
+    await plane.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("公网内置账号首次登录强制改密，刷新和旧密码均不能绕过", async ({ page }) => {
+  const home = mkdtempSync(join(tmpdir(), "spcode-account-e2e-"));
+  const port = await availablePort();
+  const publicUrl = `http://127.0.0.1:${port}`;
+  const initialPassword = "Initial-admin-12345";
+  const nextPassword = "New-super-admin-67890";
+  const plane = new ControlPlane({
+    baseDir: home,
+    workbenchDir: resolve(root, "../dist"),
+    port,
+    public: {
+      publicUrl,
+      trustedHosts: [`127.0.0.1:${port}`],
+      trustedOrigins: [publicUrl],
+      requireTls: false,
+      allowInsecureForTest: true,
+    },
+    initialAdminPassword: initialPassword,
+    watchdogEnabled: false,
+  });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    await plane.start();
+    await page.goto(`${publicUrl}/?view=superagent`);
+    await expect(page.getByTestId("account-access")).toBeVisible();
+    await page.getByTestId("account-username").fill("admin");
+    await page.getByTestId("account-password").fill(initialPassword);
+    await page.getByTestId("account-login-submit").click();
+    await expect(page.getByTestId("new-password")).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByTestId("new-password")).toBeVisible();
+    await page.getByTestId("current-password").fill(initialPassword);
+    await page.getByTestId("new-password").fill(nextPassword);
+    await page.getByTestId("confirm-password").fill(nextPassword);
+    await page.getByTestId("change-password-submit").click();
+    await expect(page.getByTestId("superagent-page")).toBeVisible();
+
+    await page.context().clearCookies();
+    await page.reload();
+    await page.getByTestId("account-username").fill("admin");
+    await page.getByTestId("account-password").fill(initialPassword);
+    await page.getByTestId("account-login-submit").click();
+    await expect(page.getByTestId("account-access").getByRole("alert")).toContainText("账号或密码错误");
+    await page.getByTestId("account-password").fill(nextPassword);
+    await page.getByTestId("account-login-submit").click();
+    await expect(page.getByTestId("superagent-page")).toBeVisible();
     expect(errors).toEqual([]);
   } finally {
     await plane.close();
