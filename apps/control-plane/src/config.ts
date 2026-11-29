@@ -47,6 +47,10 @@ export class ConfigStore {
       ...(loaded?.config?.localWorkerEnabled === undefined && process.env.SPCODE_LOCAL_WORKER_ENABLED !== undefined
         ? { localWorkerEnabled: process.env.SPCODE_LOCAL_WORKER_ENABLED === "1" }
         : {}),
+      ...(loaded?.config?.nginxRoot === undefined ? { nginxRoot: process.env.SPCODE_NGINX_ROOT ?? "" } : {}),
+      ...(loaded?.config?.deploymentRoot === undefined
+        ? { deploymentRoot: process.env.SPCODE_DEPLOYMENT_ROOT ?? "" }
+        : {}),
       ...(enabledOverride === undefined && process.env.SPCODE_SUPERAGENT_ENABLED !== undefined
         ? { enabled: process.env.SPCODE_SUPERAGENT_ENABLED === "1" }
         : {}),

@@ -30,7 +30,9 @@ export function SuperAgentSettings({
   const [modelId, setModelId] = useState("");
   const [error, setError] = useState("");
   const [confirmStop, setConfirmStop] = useState(false);
+  const [confirmRestart, setConfirmRestart] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const [stopped, setStopped] = useState(false);
   const dirty = useRef(false);
   const edit =
@@ -86,6 +88,35 @@ export function SuperAgentSettings({
       dirty.current = false;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  const restartService = async () => {
+    if (!confirmRestart) {
+      setConfirmRestart(true);
+      return;
+    }
+    setRestarting(true);
+    setError("");
+    try {
+      const previousStartedAt = snapshot?.service.startedAt ?? 0;
+      await getControlClient().serviceRestart();
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, 500));
+        const health = await getControlClient()
+          .health()
+          .catch(() => null);
+        if (health && health.startedAt > previousStartedAt) {
+          window.location.reload();
+          return;
+        }
+        if (Date.now() > deadline) throw new Error(t("settings.restartTimeout"));
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      setConfirmRestart(false);
+      setRestarting(false);
     }
   };
 
@@ -209,6 +240,21 @@ export function SuperAgentSettings({
             {config?.configFile}
           </code>
           <p className="mt-3 text-[11px] leading-5 text-text-tertiary">{t("settings.offlineHint")}</p>
+          {!stopped && (
+            <button
+              type="button"
+              disabled={restarting || stopping || busy}
+              onClick={() => void restartService()}
+              className={`mr-2 mt-3 rounded-lg border px-3 py-2 text-[11px] ${confirmRestart ? "border-warning bg-warning/10 text-warning" : "border-border text-text-secondary"}`}
+              data-testid="restart-control-plane"
+            >
+              {restarting
+                ? t("settings.restarting")
+                : confirmRestart
+                  ? t("settings.confirmRestart")
+                  : t("settings.restart")}
+            </button>
+          )}
           {stopped ? (
             <p className="mt-3 text-[11px] text-text-secondary" role="status">
               {t("settings.stopped")}

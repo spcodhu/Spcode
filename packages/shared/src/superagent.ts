@@ -261,6 +261,8 @@ export interface SuperAgentConfig {
   repositories: SuperAgentRepositoryConfig[];
   model: { provider: string; modelId: string } | null;
   localWorkerEnabled: boolean;
+  nginxRoot: string;
+  deploymentRoot: string;
 }
 
 export interface SuperAgentPublicConfig extends SuperAgentConfig {
@@ -268,8 +270,13 @@ export interface SuperAgentPublicConfig extends SuperAgentConfig {
     github: boolean;
     feishu: boolean;
     botIdentity: boolean;
+    cloudflare?: boolean;
   };
   configFile: string;
+  providerConfig?: {
+    version: number;
+    executors: Array<{ id: string; appliedVersion: number; updatedAt: number }>;
+  };
 }
 
 export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
@@ -285,6 +292,8 @@ export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
   repositories: [],
   model: null,
   localWorkerEnabled: false,
+  nginxRoot: "",
+  deploymentRoot: "",
 };
 
 function boundedInteger(value: unknown, fallback: number, min: number, max: number): number {
@@ -357,6 +366,8 @@ export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
     repositories: repositories.slice(0, 50),
     model: provider && modelId ? { provider, modelId } : null,
     localWorkerEnabled: value.localWorkerEnabled === true,
+    nginxRoot: typeof value.nginxRoot === "string" ? value.nginxRoot.trim() : "",
+    deploymentRoot: typeof value.deploymentRoot === "string" ? value.deploymentRoot.trim() : "",
   };
 }
 

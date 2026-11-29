@@ -17,6 +17,17 @@ export interface ControlHealth {
 
 export type ControlAccountRole = "viewer" | "operator" | "admin";
 
+export type ControlIntegrationSecret =
+  | "SPCODE_GITHUB_TOKEN"
+  | "SPCODE_FEISHU_APP_ID"
+  | "SPCODE_FEISHU_APP_SECRET"
+  | "SPCODE_FEISHU_BOT_OPEN_ID"
+  | "SPCODE_CLOUDFLARE_API_TOKEN";
+
+export type ControlIntegrationSecretPatch = Partial<
+  Record<ControlIntegrationSecret, { value?: string; clear?: boolean }>
+>;
+
 export interface ControlWorkerNode {
   id: string;
   name: string;
@@ -113,6 +124,10 @@ export class ControlClient {
     await this.request("/api/v1/service/stop", { method: "POST", body: JSON.stringify({}) });
   }
 
+  async serviceRestart(): Promise<{ status: "RESTARTING"; startedAt: number }> {
+    return this.request("/api/v1/service/restart", { method: "POST", body: JSON.stringify({}) });
+  }
+
   async bootstrap(token: string): Promise<void> {
     await this.request("/api/v1/auth/bootstrap", {
       method: "POST",
@@ -187,6 +202,24 @@ export class ControlClient {
 
   async superAgentConfig(): Promise<SuperAgentPublicConfig> {
     return this.request("/api/v1/superagent/config");
+  }
+
+  async updateIntegrations(input: {
+    nginxRoot?: string;
+    deploymentRoot?: string;
+    secrets?: ControlIntegrationSecretPatch;
+  }): Promise<{ config: SuperAgentPublicConfig; feishuReloaded: boolean | null }> {
+    return this.request("/api/v1/admin/integrations", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  async testIntegration(
+    kind: "github" | "feishu",
+    repo?: string,
+  ): Promise<{ ok: true; kind: string; itemCount?: number; connected?: boolean }> {
+    return this.request("/api/v1/admin/integrations/test", {
+      method: "POST",
+      body: JSON.stringify({ kind, repo }),
+    });
   }
 
   async superAgentCommand(command: SuperAgentCommand): Promise<SuperAgentSnapshot> {

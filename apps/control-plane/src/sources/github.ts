@@ -8,7 +8,7 @@ export interface GitHubIssueConnector {
 export class GitHubConnector implements GitHubIssueConnector {
   constructor(
     private readonly options: {
-      token?: string;
+      token?: string | (() => string | undefined);
       baseUrl?: string;
       fetchImpl?: typeof fetch;
     } = {},
@@ -28,13 +28,15 @@ export class GitHubConnector implements GitHubIssueConnector {
       url.searchParams.set("per_page", "100");
       url.searchParams.set("page", String(page));
       url.searchParams.set("since", since);
+      const token = typeof this.options.token === "function" ? this.options.token() : this.options.token;
+      const headers = new Headers({
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "Spcode-SuperAgent",
+      });
+      if (token) headers.set("Authorization", `Bearer ${token}`);
       const response = await fetchImpl(url, {
-        headers: {
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-          "User-Agent": "Spcode-SuperAgent",
-          ...(this.options.token ? { Authorization: `Bearer ${this.options.token}` } : {}),
-        },
+        headers,
         signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok) throw new Error(`GitHub Issues 请求失败：${response.status} ${await response.text()}`);

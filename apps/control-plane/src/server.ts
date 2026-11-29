@@ -10,6 +10,7 @@ import {
   DEFAULT_SUPERAGENT_CONFIG,
   parseSuperAgentCommand,
   SUPERAGENT_PROTOCOL_VERSION,
+  type SuperAgentConfig,
   type SuperAgentSnapshot,
 } from "@spcode/shared/superagent";
 import { WORKER_NODE_PROTOCOL_VERSION, type WorkerNodeCapabilities } from "@spcode/shared/worker-node";
@@ -18,6 +19,7 @@ import { WebSocketServer } from "ws";
 import { AccountAuthError, AccountAuthService } from "./account-auth.js";
 import { AuthService, CONTROL_COOKIE, ensureDeviceToken, parseCookies, tokensEqual } from "./auth.js";
 import { ConfigStore } from "./config.js";
+import { ConfigCenter, type IntegrationSecretPatch } from "./config-center.js";
 import { DesktopHub } from "./desktop-hub.js";
 import { readRuntimeInfo, removeRuntimeInfo, writeRuntimeInfo } from "./discovery.js";
 import { EffectGateway } from "./effect-gateway.js";
@@ -203,6 +205,7 @@ export class ControlPlane {
   private readonly sources: SourceStore;
   private feishuApi: FeishuApi | null = null;
   private readonly configuration: ConfigStore;
+  private readonly configCenter: ConfigCenter;
   private readonly watchdog: WatchdogStore;
   private readonly shareLinks: ShareLinkStore;
   private readonly threads: ThreadService;
@@ -230,6 +233,7 @@ export class ControlPlane {
   private watchdogChild: ChildProcess | null = null;
   private port = 0;
   private closing = false;
+  private exitCode = 0;
 
   private get publicMode(): boolean {
     return !!this.publicSecurity.publicUrl;
@@ -260,6 +264,7 @@ export class ControlPlane {
         });
     this.router = new RouterStore(this.store.db);
     this.configuration = new ConfigStore(this.baseDir, options.superAgentEnabled);
+    this.configCenter = new ConfigCenter(this.store.db, this.baseDir, this.configuration);
     this.watchdog = new WatchdogStore(this.store.db);
     this.shareLinks = new ShareLinkStore(this.store.db);
     this.threads = new ThreadService(this.store, (sequence, workItemId) => this.publishEvent(sequence, workItemId));
@@ -273,7 +278,8 @@ export class ControlPlane {
     );
     this.digest = new DigestService(
       this.sources,
-      options.githubConnector ?? new GitHubConnector({ token: process.env.SPCODE_GITHUB_TOKEN }),
+      options.githubConnector ??
+        new GitHubConnector({ token: () => this.configCenter.getSecret("SPCODE_GITHUB_TOKEN") }),
     );
     this.auth = new AuthService(this.store.db, ensureDeviceToken(this.baseDir));
     this.accounts = new AccountAuthService(this.store.db, {
@@ -352,7 +358,7 @@ export class ControlPlane {
     await new Promise<void>((resolveClose) => this.server.close(() => resolveClose()));
     this.store.close();
     removeRuntimeInfo(this.baseDir);
-    if (this.options.exitOnStop) process.exit(0);
+    if (this.options.exitOnStop) process.exit(this.exitCode);
   }
 
   private startWatchdog(): void {
@@ -382,12 +388,8 @@ export class ControlPlane {
   }
 
   private async initializeFeishu(): Promise<void> {
-    const appId = process.env.SPCODE_FEISHU_APP_ID?.trim();
-    const appSecret = process.env.SPCODE_FEISHU_APP_SECRET?.trim();
-    const botOpenId = process.env.SPCODE_FEISHU_BOT_OPEN_ID?.trim();
-    this.feishuApi =
-      this.options.feishuApi ??
-      (appId && appSecret && botOpenId ? await LarkFeishuApi.create({ appId, appSecret, botOpenId }) : null);
+    const config = this.configCenter.feishuConfig();
+    this.feishuApi = this.options.feishuApi ?? (config ? await LarkFeishuApi.create(config) : null);
     if (!this.feishuApi) return;
     this.feishuGateway = new FeishuGateway(
       this.sources,
@@ -397,7 +399,7 @@ export class ControlPlane {
         allowedChats: this.configuration.get().allowedChats,
         authorizedOperators: this.configuration.get().authorizedOperators,
         defaultRepo: DEFAULT_SUPERAGENT_CONFIG.defaultRepo,
-        botOpenId: process.env.SPCODE_FEISHU_BOT_OPEN_ID ?? "",
+        botOpenId: this.configCenter.getSecret("SPCODE_FEISHU_BOT_OPEN_ID") ?? "",
       }),
       (input) => {
         this.engine.execute(
@@ -417,6 +419,35 @@ export class ControlPlane {
       pollMs: this.options.outboxPollMs,
       afterSend: this.options.afterOutboxSend,
     });
+  }
+
+  private async reloadFeishu(): Promise<boolean> {
+    await this.outboxDispatcher?.stop();
+    await this.feishuGateway?.stop().catch(() => {});
+    this.outboxDispatcher = null;
+    this.feishuGateway = null;
+    this.feishuApi = null;
+    this.sourceConnected = false;
+    if (this.sourceLeases.has("feishu")) {
+      this.router.releaseSourceLease("feishu", this.routerId);
+      this.sourceLeases.delete("feishu");
+    }
+    await this.initializeFeishu();
+    const gateway = this.feishuGateway as FeishuGateway | null;
+    const outbox = this.outboxDispatcher as OutboxDispatcher | null;
+    if (this.enabled && gateway) {
+      try {
+        if (this.acquireSource("feishu")) {
+          await gateway.start();
+          outbox?.start();
+          this.sourceConnected = true;
+        }
+      } catch (error) {
+        this.sourceConnected = false;
+        console.error("[feishu] 配置热重载失败", error);
+      }
+    }
+    return this.sourceConnected;
   }
 
   private async startSuperAgent(): Promise<void> {
@@ -1007,6 +1038,27 @@ export class ControlPlane {
         this.json(response, 200, { id: artifact.id });
         return;
       }
+      if (url.pathname === "/api/v1/executor/config" && request.method === "GET") {
+        if (!this.executorAuthorized(request)) {
+          this.json(response, 403, { error: { code: "FORBIDDEN", message: "Executor 凭据无效" } });
+          return;
+        }
+        this.json(response, 200, this.configCenter.executorConfig());
+        return;
+      }
+      if (url.pathname === "/api/v1/executor/config/ack" && request.method === "POST") {
+        if (!this.executorAuthorized(request)) {
+          this.json(response, 403, { error: { code: "FORBIDDEN", message: "Executor 凭据无效" } });
+          return;
+        }
+        if (!this.validMutation(request, response)) return;
+        const input = (await this.readJson(request)) as { version?: unknown };
+        const executorId = String(request.headers["x-spcode-executor-id"] ?? "").trim();
+        if (!executorId || executorId.length > 100) throw new Error("Executor ID 无效");
+        this.configCenter.recordExecutorSync(executorId, Number(input.version));
+        this.json(response, 200, { ok: true });
+        return;
+      }
       if (url.pathname === "/api/v1/auth/login" && request.method === "POST") {
         if (!this.publicMode || this.oidc) {
           this.json(response, 403, { error: { code: "ACCOUNT_AUTH_DISABLED", message: "账号登录未启用" } });
@@ -1204,6 +1256,59 @@ export class ControlPlane {
           this.json(response, 200, { user });
           return;
         }
+        if (url.pathname === "/api/v1/admin/integrations" && request.method === "POST") {
+          const input = (await this.readJson(request)) as {
+            nginxRoot?: unknown;
+            deploymentRoot?: unknown;
+            secrets?: IntegrationSecretPatch;
+          };
+          const patch: Partial<SuperAgentConfig> = {};
+          if (input.nginxRoot !== undefined) {
+            if (typeof input.nginxRoot !== "string") throw new Error("Nginx Root 格式无效");
+            patch.nginxRoot = input.nginxRoot;
+          }
+          if (input.deploymentRoot !== undefined) {
+            if (typeof input.deploymentRoot !== "string") throw new Error("Deployment Root 格式无效");
+            patch.deploymentRoot = input.deploymentRoot;
+          }
+          if (Object.keys(patch).length) {
+            this.configuration.set(patch);
+            this.auditAdmin(this.commandActor(principal), "integration.paths_updated", {
+              fields: Object.keys(patch),
+            });
+          }
+          this.configCenter.updateSecrets(input.secrets ?? {}, this.commandActor(principal));
+          const feishuReloaded = Object.keys(input.secrets ?? {}).some((key) => key.startsWith("SPCODE_FEISHU_"))
+            ? await this.reloadFeishu()
+            : null;
+          this.json(response, 200, { config: this.configCenter.publicConfig(), feishuReloaded });
+          return;
+        }
+        if (url.pathname === "/api/v1/admin/integrations/test" && request.method === "POST") {
+          const input = (await this.readJson(request)) as { kind?: unknown; repo?: unknown };
+          if (input.kind === "github") {
+            const repo =
+              typeof input.repo === "string" && input.repo.trim() ? input.repo : this.configuration.get().defaultRepo;
+            const connector = new GitHubConnector({ token: () => this.configCenter.getSecret("SPCODE_GITHUB_TOKEN") });
+            const issues = await connector.listUpdatedOpenIssues(repo, new Date(0).toISOString(), true);
+            this.json(response, 200, { ok: true, kind: "github", itemCount: issues.length });
+            return;
+          }
+          if (input.kind === "feishu") {
+            const connected = await this.reloadFeishu();
+            if (!connected) throw new Error("飞书未连接，请检查凭据、网络与 SuperAgent 启用状态");
+            this.json(response, 200, { ok: true, kind: "feishu", connected });
+            return;
+          }
+          this.json(response, 400, { error: { code: "INVALID_INPUT", message: "不支持的连接测试类型" } });
+          return;
+        }
+        if (url.pathname === "/api/v1/service/restart" && request.method === "POST") {
+          this.exitCode = 75;
+          this.json(response, 202, { status: "RESTARTING", startedAt: this.startedAt });
+          setImmediate(() => void this.close());
+          return;
+        }
         if (url.pathname === "/api/v1/service/stop" && request.method === "POST") {
           this.json(response, 200, { ok: true });
           setImmediate(() => void this.close());
@@ -1214,7 +1319,7 @@ export class ControlPlane {
           return;
         }
         if (url.pathname === "/api/v1/superagent/config" && request.method === "GET") {
-          this.json(response, 200, this.configuration.public());
+          this.json(response, 200, this.configCenter.publicConfig());
           return;
         }
         const workItemEventsMatch = url.pathname.match(
@@ -1398,7 +1503,8 @@ export class ControlPlane {
     if (url.pathname === "/api/v1/auth/change-password") return true;
     if (method === "GET" || method === "HEAD") return true;
     const admin = principal.roles.includes("admin");
-    if (url.pathname === "/api/v1/service/stop" || url.pathname === "/api/v1/desktop/invoke") return admin;
+    if (["/api/v1/service/stop", "/api/v1/service/restart", "/api/v1/desktop/invoke"].includes(url.pathname))
+      return admin;
     if (url.pathname === "/api/v1/superagent/commands" && !admin) {
       // config.update 需要 admin，其余工作项命令 operator 即可；请求体由后续运行时校验。
       return principal.roles.includes("operator");

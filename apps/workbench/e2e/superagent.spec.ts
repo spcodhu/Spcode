@@ -218,6 +218,20 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
     await page.getByTestId("create-worker-pairing").click();
     await expect(page.getByTestId("worker-pairing-guide")).toBeVisible();
     await expect(page.getByTestId("worker-pairing-command")).toContainText("SPCODE_WORKER_NODE_NAME=worker-e2e");
+
+    await page.getByTestId("superagent-tab-settings").click();
+    await expect(page.getByTestId("integration-settings")).toBeVisible();
+    await expect(page.getByTestId("restart-control-plane")).toBeVisible();
+    await page.getByTestId("github-token").fill("github-e2e-secret");
+    await page.getByTestId("nginx-root").fill("/tmp/nginx-e2e");
+    await page.getByTestId("save-integrations").click();
+    await expect(page.getByTestId("integration-settings").getByRole("status")).toBeVisible();
+    const integrationConfig = await page.request.get(`${publicUrl}/api/v1/superagent/config`);
+    const integrationBody = await integrationConfig.json();
+    expect(integrationBody.nginxRoot).toBe("/tmp/nginx-e2e");
+    expect(integrationBody.credentials.github).toBe(true);
+    expect(integrationBody.providerConfig.version).toBe(1);
+    expect(JSON.stringify(integrationBody)).not.toContain("github-e2e-secret");
     expect(errors).toEqual([]);
   } finally {
     await plane.close();

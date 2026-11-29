@@ -4,6 +4,8 @@ import { join } from "node:path";
 import EmbeddedPostgres from "embedded-postgres";
 import { afterEach, describe, expect, it } from "vitest";
 import { AccountAuthService } from "../src/account-auth.js";
+import { ConfigStore } from "../src/config.js";
+import { ConfigCenter } from "../src/config-center.js";
 import { PostgresSuperAgentStore } from "../src/store-postgres.js";
 import { WorkerStore } from "../src/worker-store.js";
 
@@ -92,5 +94,10 @@ describe("真实 PostgreSQL Store", () => {
     expect(login.user.roles).toEqual(["admin"]);
     expect(login.user.mustChangePassword).toBe(true);
     expect(accounts.authenticate(login.token)?.userId).toBe(login.user.id);
+    const config = new ConfigCenter(store.db, join(home, "config"), new ConfigStore(join(home, "config")));
+    config.updateSecrets({ SPCODE_GITHUB_TOKEN: { value: "pg-secret" } }, "account:admin");
+    expect(config.getSecret("SPCODE_GITHUB_TOKEN")).toBe("pg-secret");
+    config.recordExecutorSync("pg-executor", 1);
+    expect(config.publicConfig().providerConfig?.executors[0]?.id).toBe("pg-executor");
   }, 60_000);
 });

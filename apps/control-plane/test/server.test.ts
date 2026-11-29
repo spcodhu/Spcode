@@ -216,6 +216,21 @@ describe("Headless 控制面 HTTP / WSS", () => {
     ).toHaveLength(0);
   });
 
+  it("重启接口返回 202 并关闭旧实例，由进程管理器执行重建", async () => {
+    const app = await fixture();
+    const response = await fetch(`${app.origin}/api/v1/service/restart`, {
+      method: "POST",
+      headers: mutationHeaders(app.origin, app.cookie),
+      body: "{}",
+    });
+    expect(response.status).toBe(202);
+    expect((await response.json()).status).toBe("RESTARTING");
+    const deadline = Date.now() + 3000;
+    while (readRuntimeInfo(app.home) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(readRuntimeInfo(app.home)).toBeNull();
+    await expect(fetch(`${app.origin}/api/v1/health`)).rejects.toThrow();
+  });
+
   it("显式停止移除 runtime 且不再接受请求", async () => {
     const app = await fixture();
     const response = await fetch(`${app.origin}/api/v1/service/stop`, {

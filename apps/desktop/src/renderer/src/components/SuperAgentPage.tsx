@@ -11,6 +11,7 @@ import { useTranslation } from "react-i18next";
 import { getControlClient, subscribeControlEvents } from "../control";
 import { AccountAccess } from "./AccountAccess";
 import { Icon } from "./Icon";
+import { IntegrationSettings } from "./IntegrationSettings";
 import { SuperAgentDigest } from "./SuperAgentDigest";
 import { SuperAgentOperations } from "./SuperAgentOperations";
 import { SuperAgentSettings } from "./SuperAgentSettings";
@@ -135,6 +136,8 @@ export function SuperAgentPage() {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   };
+
+  const isAdmin = currentUser?.roles.includes("admin") ?? false;
 
   const accountAuthenticated = useCallback(() => {
     setAuthRequired(false);
@@ -272,18 +275,20 @@ export function SuperAgentPage() {
         </section>
 
         <nav className="mt-5 flex gap-1 rounded-lg bg-bg-sidebar p-1" aria-label={t("tabs.label")}>
-          {(["work", "digest", "settings", "operations"] as const).map((item) => (
-            <button
-              key={item}
-              type="button"
-              onClick={() => setTab(item)}
-              className={`rounded-md px-4 py-2 text-[12px] ${tab === item ? "bg-bg-elevated text-text-primary shadow-sm" : "text-text-secondary"}`}
-              data-testid={`superagent-tab-${item}`}
-            >
-              {t(`tabs.${item}`)}
-            </button>
-          ))}
-          {authMode === "account" && currentUser?.roles.includes("admin") && (
+          {(["work", "digest", "settings", "operations"] as const)
+            .filter((item) => item !== "settings" || isAdmin)
+            .map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setTab(item)}
+                className={`rounded-md px-4 py-2 text-[12px] ${tab === item ? "bg-bg-elevated text-text-primary shadow-sm" : "text-text-secondary"}`}
+                data-testid={`superagent-tab-${item}`}
+              >
+                {t(`tabs.${item}`)}
+              </button>
+            ))}
+          {authMode === "account" && isAdmin && (
             <button
               type="button"
               onClick={() => setTab("accounts")}
@@ -672,9 +677,14 @@ export function SuperAgentPage() {
         {tab === "digest" && (
           <SuperAgentDigest snapshot={snapshot} repo={repo} onRepoChange={setRepo} busy={busy} execute={execute} />
         )}
-        {tab === "settings" && <SuperAgentSettings config={config} snapshot={snapshot} busy={busy} execute={execute} />}
+        {tab === "settings" && isAdmin && (
+          <>
+            <SuperAgentSettings config={config} snapshot={snapshot} busy={busy} execute={execute} />
+            <IntegrationSettings client={client} config={config} onChanged={refresh} />
+          </>
+        )}
         {tab === "operations" && <SuperAgentOperations config={config} />}
-        {tab === "accounts" && currentUser?.roles.includes("admin") && (
+        {tab === "accounts" && isAdmin && (
           <UserManagement client={client} currentUser={currentUser} onChanged={() => void refresh()} />
         )}
       </div>

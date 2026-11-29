@@ -4,10 +4,17 @@ import {
   ArtifactReportProvider,
   DeploymentProvider,
   DnsProvider,
+  execRunner,
   GitPublisherProvider,
   NginxProvider,
   SystemExecProvider,
 } from "./providers.js";
+
+export interface ExecutorProviderRuntimeConfig {
+  nginxRoot?: string;
+  deploymentRoot?: string;
+  cloudflareApiToken?: string;
+}
 
 export class HttpEffectExecutor extends EffectExecutor {
   constructor(
@@ -15,7 +22,9 @@ export class HttpEffectExecutor extends EffectExecutor {
     token: string,
     executorId: string,
     providers?: ConstructorParameters<typeof EffectExecutor>[1],
+    refreshConfiguration?: () => Promise<void>,
   ) {
+    let lastConfigRefresh = 0;
     const headers = {
       Authorization: `Bearer ${token}`,
       "X-Spcode-Control-Client": "1",
@@ -25,6 +34,10 @@ export class HttpEffectExecutor extends EffectExecutor {
     super(
       {
         async claim() {
+          if (refreshConfiguration && Date.now() - lastConfigRefresh >= 5000) {
+            await refreshConfiguration();
+            lastConfigRefresh = Date.now();
+          }
           const response = await fetch(new URL("/api/v1/effects/claim", controlUrl), {
             method: "POST",
             headers,
@@ -49,7 +62,11 @@ export class HttpEffectExecutor extends EffectExecutor {
   }
 }
 
-export function defaultProviders(controlUrl: string, token: string): Map<string, any> {
+export function defaultProviders(
+  controlUrl: string,
+  token: string,
+  runtime: ExecutorProviderRuntimeConfig = {},
+): Map<string, any> {
   const providers = [
     new ArtifactReportProvider(async (body, effectId, fence) => {
       const response = await fetch(new URL("/api/v1/effect-artifacts", controlUrl), {
@@ -66,9 +83,12 @@ export function defaultProviders(controlUrl: string, token: string): Map<string,
       if (!response.ok) throw new Error(`Effect report upload failed: ${response.status}`);
       return (await response.json()).id as string;
     }),
-    new NginxProvider(),
-    new DeploymentProvider(),
-    new DnsProvider(),
+    new NginxProvider(execRunner, () => runtime.nginxRoot ?? process.env.SPCODE_NGINX_ROOT ?? "/etc/nginx"),
+    new DeploymentProvider(
+      execRunner,
+      () => runtime.deploymentRoot ?? process.env.SPCODE_DEPLOYMENT_ROOT ?? process.cwd(),
+    ),
+    new DnsProvider(fetch, () => runtime.cloudflareApiToken ?? process.env.SPCODE_CLOUDFLARE_API_TOKEN),
     new GitPublisherProvider(),
     new GitPullRequestProvider(),
     new SystemExecProvider(),

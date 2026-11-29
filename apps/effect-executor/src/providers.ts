@@ -45,11 +45,14 @@ function stringInput(input: Record<string, unknown>, key: string): string {
 
 export class NginxProvider implements EffectProvider {
   readonly type = "nginx.reload" as const;
-  constructor(private readonly runner: CommandRunner = execRunner) {}
+  constructor(
+    private readonly runner: CommandRunner = execRunner,
+    private readonly root: () => string = () => process.env.SPCODE_NGINX_ROOT ?? "/etc/nginx",
+  ) {}
   async execute(request: EffectRequestInput & { effectId: string; fence: number }): Promise<EffectResult> {
     const config = stringInput(request.input, "config");
     const target = resolve(stringInput(request.input, "targetPath"));
-    const root = resolve(process.env.SPCODE_NGINX_ROOT ?? "/etc/nginx");
+    const root = resolve(this.root());
     if (target !== root && !target.startsWith(`${root}/`))
       return result("FAILED", { reason: "target outside allowlist" });
     const temp = mkdtempSync(join(tmpdir(), "spcode-nginx-"));
@@ -73,10 +76,13 @@ export class NginxProvider implements EffectProvider {
 
 export class DeploymentProvider implements EffectProvider {
   readonly type = "deployment.apply" as const;
-  constructor(private readonly runner: CommandRunner = execRunner) {}
+  constructor(
+    private readonly runner: CommandRunner = execRunner,
+    private readonly root: () => string = () => process.env.SPCODE_DEPLOYMENT_ROOT ?? process.cwd(),
+  ) {}
   async execute(request: EffectRequestInput & { effectId: string; fence: number }): Promise<EffectResult> {
     const file = resolve(stringInput(request.input, "composeFile"));
-    const root = resolve(process.env.SPCODE_DEPLOYMENT_ROOT ?? process.cwd());
+    const root = resolve(this.root());
     const service = stringInput(request.input, "service");
     if ((file !== root && !file.startsWith(`${root}/`)) || !/^[a-zA-Z0-9_.-]+$/.test(service))
       return result("FAILED", { reason: "compose file/service outside allowlist" });
@@ -89,9 +95,12 @@ export class DeploymentProvider implements EffectProvider {
 
 export class DnsProvider implements EffectProvider {
   readonly type = "dns.upsert" as const;
-  constructor(private readonly fetchImpl: typeof fetch = fetch) {}
+  constructor(
+    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly token: () => string | undefined = () => process.env.SPCODE_CLOUDFLARE_API_TOKEN,
+  ) {}
   async execute(request: EffectRequestInput & { effectId: string; fence: number }): Promise<EffectResult> {
-    const token = process.env.SPCODE_CLOUDFLARE_API_TOKEN;
+    const token = this.token();
     if (!token) return result("FAILED", { reason: "SPCODE_CLOUDFLARE_API_TOKEN 未配置" });
     const zoneId = stringInput(request.input, "zoneId");
     const record = request.input.record as {
