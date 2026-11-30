@@ -37,6 +37,10 @@ export interface WorkItemDispatchSnapshot {
   drainingNodes: number;
   repoFilteredNodes: number;
   builtInAvailable: boolean;
+  /** 内置 Worker 配置的并发上限；未启用时缺省。 */
+  builtInConcurrency?: number;
+  /** 内置 Worker 当前正在执行的 Attempt 数；未启用时缺省。 */
+  builtInRunning?: number;
 }
 
 export interface WorkItem {

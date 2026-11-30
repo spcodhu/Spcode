@@ -85,6 +85,15 @@ export class WorkerManager {
     await this.recover();
   }
 
+  /** 调度诊断：PLANNING/QUEUED 静默卡点时供控制面快照解释原因。 */
+  diagnostics(): { concurrency: number; running: number; accepting: boolean } {
+    return {
+      concurrency: this.options.concurrency?.() ?? 2,
+      running: this.running.size,
+      accepting: this.accepting,
+    };
+  }
+
   async tick(): Promise<void> {
     if (!this.accepting || this.ticking || this.options.store.processingPaused()) return;
     this.ticking = true;

@@ -347,6 +347,10 @@ export const zhCN = {
   "progress.reasons.repo": "在线 Worker 的仓库白名单不包含该仓库，请在 Worker 配置中放行。",
   "progress.reasons.capacity": "匹配的 Worker 并发已满，等待空位或提高并发上限。",
   "progress.reasons.waiting": "存在空闲 Worker，等待领取；也可以点击「立即派工」。",
+  "progress.reasons.zeroConcurrency": "内置 Worker 的并发上限被配置为 0，无法启动任何 Attempt，请在设置中心调大。",
+  "progress.reasons.planningStuck":
+    "调度条件正常但计划 Attempt 未启动，请查看服务端日志中 [worker] 前缀的错误（模型配置、仓库路径等）。",
+  "progress.builtInSummary": "内置 运行 {{running}}/{{concurrency}}",
   "progress.workerSummary": "在线 {{online}} · 匹配 {{matching}} · 空闲并发 {{idle}} · 排水中 {{draining}}",
   "progress.dispatchNow": "立即派工",
   "progress.dispatching": "派工中…",
@@ -729,6 +733,11 @@ export const en = {
     "Online Workers exclude this repository in their repo allowlist. Update the Worker configuration.",
   "progress.reasons.capacity": "Matching Workers are at full capacity. Wait for a slot or raise the capacity limit.",
   "progress.reasons.waiting": "An idle Worker exists and should claim this soon. You can also dispatch now.",
+  "progress.reasons.zeroConcurrency":
+    "The built-in Worker's concurrency limit is set to 0, so no Attempt can start. Raise it in Settings.",
+  "progress.reasons.planningStuck":
+    "Scheduling looks healthy but the plan Attempt never starts. Check server log lines prefixed with [worker] (model config, repo path, etc.).",
+  "progress.builtInSummary": "Built-in running {{running}}/{{concurrency}}",
   "progress.workerSummary":
     "Online {{online}} · Matching {{matching}} · Idle capacity {{idle}} · Draining {{draining}}",
   "progress.dispatchNow": "Dispatch now",

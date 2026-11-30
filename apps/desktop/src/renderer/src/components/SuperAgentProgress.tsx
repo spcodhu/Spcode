@@ -83,17 +83,27 @@ export function SuperAgentProgress({
   }, [item.status, readonly]);
   const startedAt = activeAttempt?.createdAt ?? item.createdAt;
   const dispatch = item.dispatch;
+  // QUEUED 尚未被领取；PLANNING 无 Attempt 同样是静默卡点（内置 Worker 未启用/并发为 0/暂停等），都给出诊断。
+  const showDiagnostic = item.status === "QUEUED" || (item.status === "PLANNING" && !activeAttempt);
+  const builtInIdle = dispatch?.builtInAvailable
+    ? Math.max(0, (dispatch.builtInConcurrency ?? 2) - (dispatch.builtInRunning ?? 0))
+    : 0;
+  const anyIdle = (dispatch?.matchingIdleCapacity ?? 0) > 0 || builtInIdle > 0;
   const queueReason = !enabled
     ? t("progress.reasons.disabled")
     : paused
       ? t("progress.reasons.paused")
-      : !dispatch || (dispatch.onlineNodes === 0 && !dispatch.builtInAvailable)
-        ? t("progress.reasons.noWorker")
-        : dispatch.matchingNodes === 0 && !dispatch.builtInAvailable && dispatch.repoFilteredNodes > 0
-          ? t("progress.reasons.repo")
-          : dispatch.matchingIdleCapacity === 0 && !dispatch.builtInAvailable
-            ? t("progress.reasons.capacity")
-            : t("progress.reasons.waiting");
+      : dispatch?.builtInAvailable && dispatch.builtInConcurrency === 0
+        ? t("progress.reasons.zeroConcurrency")
+        : !dispatch || (dispatch.onlineNodes === 0 && !dispatch.builtInAvailable)
+          ? t("progress.reasons.noWorker")
+          : dispatch.matchingNodes === 0 && !dispatch.builtInAvailable && dispatch.repoFilteredNodes > 0
+            ? t("progress.reasons.repo")
+            : !anyIdle
+              ? t("progress.reasons.capacity")
+              : item.status === "PLANNING"
+                ? t("progress.reasons.planningStuck")
+                : t("progress.reasons.waiting");
 
   return (
     <section
@@ -130,7 +140,7 @@ export function SuperAgentProgress({
         ))}
       </div>
 
-      {item.status === "QUEUED" && (
+      {showDiagnostic && (
         <div className="sa-queue-diagnostic" data-testid="queue-diagnostic">
           <div className="min-w-0 flex-1">
             <div className="sa-queue-reason">{queueReason}</div>
@@ -139,9 +149,14 @@ export function SuperAgentProgress({
                 {t("progress.workerSummary", {
                   online: dispatch.onlineNodes + (dispatch.builtInAvailable ? 1 : 0),
                   matching: dispatch.matchingNodes + (dispatch.builtInAvailable ? 1 : 0),
-                  idle: dispatch.matchingIdleCapacity,
+                  idle: dispatch.matchingIdleCapacity + builtInIdle,
                   draining: dispatch.drainingNodes,
                 })}
+                {dispatch.builtInAvailable &&
+                  ` · ${t("progress.builtInSummary", {
+                    running: dispatch.builtInRunning ?? 0,
+                    concurrency: dispatch.builtInConcurrency ?? 0,
+                  })}`}
               </div>
             )}
           </div>

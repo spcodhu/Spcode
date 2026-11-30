@@ -609,11 +609,18 @@ export class ControlPlane {
 
   private snapshot(): SuperAgentSnapshot {
     const base = this.store.snapshot();
+    const builtIn = this.workerManager?.diagnostics();
     return {
       ...base,
       workItems: base.workItems.map((item) =>
-        item.status === "QUEUED"
-          ? { ...item, dispatch: this.workerNodes.diagnostics(item.repo, !!this.workerManager) }
+        item.status === "QUEUED" || (item.status === "PLANNING" && !item.currentPlanId)
+          ? {
+              ...item,
+              dispatch: {
+                ...this.workerNodes.diagnostics(item.repo, !!this.workerManager),
+                ...(builtIn ? { builtInConcurrency: builtIn.concurrency, builtInRunning: builtIn.running } : {}),
+              },
+            }
           : item,
       ),
       findings: this.watchdog.list(),
