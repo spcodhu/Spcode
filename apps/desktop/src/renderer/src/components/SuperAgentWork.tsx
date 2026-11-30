@@ -1,0 +1,458 @@
+import { createRequestId } from "@spcode/shared";
+import type { SuperAgentCommand, SuperAgentSnapshot, WorkItem } from "@spcode/shared/superagent";
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { getControlClient } from "../control";
+import { Icon } from "./Icon";
+import { SAButton, SACard, SAEmpty, SAField, SAKindBadge, SASectionHeader, SAStatusBadge } from "./SuperAgentUI";
+
+interface WorkProps {
+  snapshot: SuperAgentSnapshot | null;
+  repo: string;
+  onRepoChange: (value: string) => void;
+  title: string;
+  onTitleChange: (value: string) => void;
+  request: string;
+  onRequestChange: (value: string) => void;
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  busy: boolean;
+  execute: (command: SuperAgentCommand) => Promise<void>;
+}
+
+export function SuperAgentWork(props: WorkProps) {
+  const { t } = useTranslation("superagent");
+  const selected = props.snapshot?.workItems.find((item) => item.id === props.selectedId) ?? null;
+  return (
+    <div className="sa-work-grid" data-testid="superagent-workspace">
+      <div className="sa-work-column">
+        <SACard className="sa-card-padded">
+          <SASectionHeader icon="plus" title={t("createTitle")} description={t("createDescription")} />
+          <div className="sa-create-body">
+            <SAField label={t("repo")} value={props.repo} onChange={props.onRepoChange} mono />
+            <SAField
+              label={t("workItemTitle")}
+              value={props.title}
+              onChange={props.onTitleChange}
+              placeholder={t("titlePlaceholder")}
+            />
+            <label className="sa-field">
+              <span className="sa-field-label">{t("request")}</span>
+              <textarea
+                value={props.request}
+                onChange={(event) => props.onRequestChange(event.target.value)}
+                rows={5}
+                placeholder={t("requestPlaceholder")}
+                className="form-control sa-textarea"
+              />
+            </label>
+            <div className="sa-create-note">{t("createHint")}</div>
+            <SAButton
+              variant="primary"
+              icon="sparkles"
+              disabled={props.busy || !props.title.trim() || !props.request.trim() || !props.repo.trim()}
+              onClick={() =>
+                void props.execute({
+                  type: "workitem.create",
+                  requestId: createRequestId(),
+                  repo: props.repo.trim(),
+                  title: props.title.trim(),
+                  request: props.request.trim(),
+                })
+              }
+              data-testid="create-workitem"
+              className="w-full"
+            >
+              {t("create")}
+            </SAButton>
+          </div>
+        </SACard>
+
+        <SACard className="overflow-hidden">
+          <div className="sa-list-header">
+            <div>
+              <h2 className="sa-section-title">{t("workItems")}</h2>
+              <p className="mt-1 text-[10px] text-text-tertiary">
+                {t("revision", { revision: props.snapshot?.revision ?? 0 })}
+              </p>
+            </div>
+            <span className="sa-badge sa-badge-muted">{props.snapshot?.workItems.length ?? 0}</span>
+          </div>
+          <div className="sa-list-body">
+            {props.snapshot?.workItems.length ? (
+              props.snapshot.workItems.map((item) => (
+                <WorkItemRow
+                  key={item.id}
+                  item={item}
+                  active={props.selectedId === item.id}
+                  onClick={() => props.onSelect(item.id)}
+                />
+              ))
+            ) : (
+              <SAEmpty title={t("empty")} description={t("emptyHint")} />
+            )}
+          </div>
+        </SACard>
+      </div>
+      <WorkItemDetail {...props} selected={selected} />
+    </div>
+  );
+}
+
+function WorkItemRow({ item, active, onClick }: { item: WorkItem; active: boolean; onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} className={`sa-workitem ${active ? "sa-workitem-active" : ""}`}>
+      <div className="sa-workitem-top">
+        <span className="sa-workitem-title">{item.title}</span>
+        <SAStatusBadge state={item.status} />
+      </div>
+      <div className="sa-workitem-meta">
+        <SAKindBadge kind={item.kind} />
+        <span className="min-w-0 truncate">{item.repo}</span>
+      </div>
+    </button>
+  );
+}
+
+function WorkItemDetail(props: WorkProps & { selected: WorkItem | null }) {
+  const { t } = useTranslation("superagent");
+  const client = getControlClient();
+  const { selected } = props;
+  const [planContent, setPlanContent] = useState("");
+  const [baseSha, setBaseSha] = useState("");
+  const [verification, setVerification] = useState("pnpm lint && pnpm typecheck && pnpm test");
+  const [changeScope, setChangeScope] = useState("");
+  const [events, setEvents] = useState<
+    Array<{ id: number; seq: number; type: string; payload: unknown; createdAt: number }>
+  >([]);
+  const [shareUrl, setShareUrl] = useState("");
+  const [localError, setLocalError] = useState("");
+  const selectedId = selected?.id ?? null;
+  const selectedPlan = props.snapshot?.plans.find((plan) => plan.id === selected?.currentPlanId) ?? null;
+  const attempts = props.snapshot?.attempts.filter((attempt) => attempt.workItemId === selectedId) ?? [];
+  const audit = props.snapshot?.audit.filter((entry) => entry.workItemId === selectedId) ?? [];
+
+  useEffect(() => {
+    setPlanContent("");
+    setShareUrl("");
+    setLocalError("");
+    let alive = true;
+    setEvents([]);
+    if (!selectedId) return;
+    void client
+      .workItemEvents(selectedId)
+      .then((next) => {
+        if (alive) setEvents(next);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [client, selectedId]);
+
+  if (!selected) {
+    return (
+      <SACard>
+        <SAEmpty title={t("emptyDetail")} description={t("emptyDetailHint")} />
+      </SACard>
+    );
+  }
+
+  const shareArtifact = async (artifactId: string) => {
+    try {
+      const created = await client.createShareLink(artifactId, Date.now() + 60 * 60_000);
+      setShareUrl(new URL(created.url, window.location.href).href);
+      setLocalError("");
+    } catch (cause) {
+      setLocalError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  return (
+    <SACard className="sa-detail">
+      <header className="sa-detail-header">
+        <div className="sa-detail-meta">
+          <SAStatusBadge state={selected.status} />
+          <SAKindBadge kind={selected.kind} />
+          <span className="text-[11px] text-text-tertiary">{selected.repo}</span>
+          <span className="sa-detail-id">{selected.id}</span>
+        </div>
+        <h2 className="sa-detail-title">{selected.title}</h2>
+        <p className="sa-detail-request">{selected.request}</p>
+      </header>
+
+      <div className="sa-detail-body">
+        {localError && (
+          <div className="sa-error" role="alert">
+            {localError}
+          </div>
+        )}
+        {(selected.kind ?? "TASK") === "TASK" &&
+          (selected.status === "PLANNING" || selected.status === "AWAITING_PLAN_APPROVAL") && (
+            <section className="sa-plan-editor">
+              <SASectionHeader
+                icon="fileText"
+                title={selectedPlan ? t("submitRevision", { revision: selectedPlan.revision }) : t("submitPlan")}
+                description={t("planEntryDescription")}
+              />
+              <div className="mt-4 grid gap-4">
+                <label className="sa-field">
+                  <span className="sa-field-label">{t("planContent")}</span>
+                  <textarea
+                    aria-label={t("planContent")}
+                    value={planContent}
+                    onChange={(event) => setPlanContent(event.target.value)}
+                    rows={8}
+                    placeholder={t("planPlaceholder")}
+                    className="form-control sa-textarea font-mono"
+                  />
+                </label>
+                <div className="sa-form-grid">
+                  <SAField
+                    label={t("baseSha")}
+                    value={baseSha}
+                    onChange={setBaseSha}
+                    placeholder={t("baseShaPlaceholder")}
+                    mono
+                  />
+                  <SAField
+                    label={t("changeScope")}
+                    value={changeScope}
+                    onChange={setChangeScope}
+                    placeholder={t("scopePlaceholder")}
+                  />
+                </div>
+                <label className="sa-field">
+                  <span className="sa-field-label">{t("verification")}</span>
+                  <textarea
+                    value={verification}
+                    onChange={(event) => setVerification(event.target.value)}
+                    rows={3}
+                    className="form-control sa-textarea min-h-20 font-mono"
+                  />
+                </label>
+                <div>
+                  <SAButton
+                    variant="primary"
+                    icon="check"
+                    disabled={props.busy || !planContent.trim() || !baseSha.trim()}
+                    onClick={() =>
+                      void props.execute({
+                        type: "plan.submit",
+                        workItemId: selected.id,
+                        content: planContent.trim(),
+                        baseSha: baseSha.trim(),
+                        verification: verification
+                          .split("\n")
+                          .map((line) => line.trim())
+                          .filter(Boolean),
+                        changeScope: changeScope
+                          .split(",")
+                          .map((part) => part.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                    data-testid="submit-plan"
+                  >
+                    {t("savePlan")}
+                  </SAButton>
+                </div>
+              </div>
+            </section>
+          )}
+
+        {selectedPlan && (
+          <article>
+            <SASectionHeader
+              icon="clipboardCheck"
+              title={t("planVersion", { revision: selectedPlan.revision })}
+              description={`${selectedPlan.status} · ${selectedPlan.planHash.slice(0, 12)}`}
+              action={
+                selectedPlan.artifactId ? (
+                  <a href={client.artifactUrl(selectedPlan.artifactId)} className="sa-button sa-button-secondary">
+                    <Icon name="fileText" size={14} /> {t("detail.downloadPlan")}
+                  </a>
+                ) : undefined
+              }
+            />
+            <div className="mt-3 grid gap-2 text-[11px] text-text-secondary sm:grid-cols-2">
+              <div>
+                {t("baseline")} <code>{selectedPlan.baseSha}</code>
+              </div>
+              <div>
+                {t("publishIntent")} {selectedPlan.publishIntent ? t("publishYes") : t("publishNo")}
+              </div>
+            </div>
+            <pre className="sa-plan-content mt-4 max-h-[360px]">{selectedPlan.content}</pre>
+            {selectedPlan.status === "PENDING" && selected.status === "AWAITING_PLAN_APPROVAL" && (
+              <div className="sa-approval mt-4">
+                <div className="sa-approval-text">{t("approvalDescription")}</div>
+                <div className="flex shrink-0 flex-wrap gap-2">
+                  <SAButton
+                    variant="danger"
+                    disabled={props.busy}
+                    onClick={() =>
+                      void props.execute({
+                        type: "plan.reject",
+                        workItemId: selected.id,
+                        planId: selectedPlan.id,
+                        planHash: selectedPlan.planHash,
+                      })
+                    }
+                    data-testid="reject-plan"
+                  >
+                    {t("reject")}
+                  </SAButton>
+                  <SAButton
+                    variant="primary"
+                    icon="check"
+                    disabled={props.busy}
+                    onClick={() =>
+                      void props.execute({
+                        type: "plan.approve",
+                        workItemId: selected.id,
+                        planId: selectedPlan.id,
+                        planHash: selectedPlan.planHash,
+                      })
+                    }
+                    data-testid="approve-plan"
+                  >
+                    {t("approve")}
+                  </SAButton>
+                </div>
+              </div>
+            )}
+          </article>
+        )}
+
+        {selected.status === "COMPLETED" && selected.report && (
+          <section className="sa-result">
+            <SASectionHeader icon="check" title={t("detail.completed")} />
+            <p className="sa-result-summary mt-3">{selected.report.summary}</p>
+            {selected.commitSha && (
+              <div className="mt-3 text-[11px] text-text-secondary">
+                {t("detail.commit")} <code>{selected.commitSha}</code>
+              </div>
+            )}
+            {selected.report.tests.map((test) => (
+              <div key={test.command} className="mt-2 rounded-lg border border-border bg-white px-3 py-2 text-[11px]">
+                <div className={test.status === "passed" ? "text-success" : "text-danger"}>
+                  {t("detail.exit", { status: test.status, code: test.exitCode ?? "-" })}
+                </div>
+                <code className="mt-1 block break-all text-text-secondary">{test.command}</code>
+              </div>
+            ))}
+            {selected.diffArtifactId && (
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <a href={client.artifactUrl(selected.diffArtifactId)} className="sa-button sa-button-secondary">
+                  <Icon name="fileText" size={13} /> {t("detail.downloadDiff")}
+                </a>
+                <SAButton
+                  variant="ghost"
+                  onClick={() => void shareArtifact(selected.diffArtifactId!)}
+                  data-testid="share-diff"
+                >
+                  {t("detail.share")}
+                </SAButton>
+                {shareUrl && (
+                  <a href={shareUrl} target="_blank" rel="noreferrer" className="text-[11px] text-success">
+                    {t("detail.shared")}
+                  </a>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {attempts.length > 0 && (
+          <section>
+            <SASectionHeader icon="chart" title={t("detail.attempts")} />
+            <div className="mt-3 grid gap-2">
+              {attempts.map((attempt) => (
+                <div key={attempt.id} className="sa-attempt">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-text-secondary">
+                    <span className="sa-badge sa-badge-muted">{attempt.role}</span>
+                    <span>{attempt.status}</span>
+                    <span>{t("detail.fence", { value: attempt.fence })}</span>
+                    {attempt.logArtifactId && (
+                      <a href={client.artifactUrl(attempt.logArtifactId)} className="ml-auto text-accent">
+                        {t("detail.log")}
+                      </a>
+                    )}
+                  </div>
+                  <code className="mt-1 block text-[10px] text-text-tertiary">{attempt.id}</code>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {selected.diff?.patch && (
+          <details className="sa-disclosure">
+            <summary>{t("detail.diff")}</summary>
+            <pre className="mt-3 max-h-[420px] overflow-auto whitespace-pre-wrap font-mono text-[10px] leading-5 text-text-secondary">
+              {selected.diff.patch}
+            </pre>
+          </details>
+        )}
+        {selected.lastError && <div className="sa-error">{selected.lastError}</div>}
+
+        {events.length > 0 && (
+          <details className="sa-disclosure">
+            <summary>{t("detail.activity", { count: events.length })}</summary>
+            <div className="mt-3 grid gap-2">
+              {events.slice(0, 30).map((event) => (
+                <div
+                  key={event.id}
+                  className="rounded-lg border border-border px-3 py-2 text-[10px] text-text-secondary"
+                >
+                  <div>{t("detail.seq", { seq: event.seq, type: event.type })}</div>
+                  <pre className="mt-1 max-h-24 overflow-auto whitespace-pre-wrap break-all">
+                    {JSON.stringify(event.payload).slice(0, 600)}
+                  </pre>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+        {audit.length > 0 && (
+          <details className="sa-disclosure">
+            <summary>{t("detail.audit", { count: audit.length })}</summary>
+            <div className="mt-3 space-y-2 text-[10px] text-text-secondary">
+              {audit.slice(0, 50).map((entry) => (
+                <div key={entry.id} className="border-b border-border pb-2 last:border-0">
+                  {new Date(entry.createdAt).toLocaleString()} · {entry.actorId} · {entry.action}
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+        {selected.status === "QUEUED" && (
+          <div className="sa-notice">
+            <strong>{t("persisted")}</strong> {props.snapshot?.enabled ? t("queuedDescription") : t("queuedDisabled")}
+          </div>
+        )}
+
+        <div className="sa-detail-actions">
+          <SAButton
+            variant="secondary"
+            icon={props.snapshot?.service.processingPaused ? "zap" : "minus"}
+            onClick={() =>
+              void props.execute({ type: "processing.setPaused", paused: !props.snapshot?.service.processingPaused })
+            }
+          >
+            {props.snapshot?.service.processingPaused ? t("resume") : t("pause")}
+          </SAButton>
+          {selected.status !== "CANCELLED" && selected.status !== "COMPLETED" && (
+            <SAButton
+              variant="danger"
+              onClick={() => void props.execute({ type: "workitem.cancel", workItemId: selected.id })}
+            >
+              {t("stop")}
+            </SAButton>
+          )}
+        </div>
+      </div>
+    </SACard>
+  );
+}

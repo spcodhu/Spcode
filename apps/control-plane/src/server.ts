@@ -1,6 +1,7 @@
 import { type ChildProcess, fork } from "node:child_process";
 import { createReadStream, existsSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -215,6 +216,7 @@ export class ControlPlane {
   private readonly rateLimiter: RateLimiter;
   private readonly publicSecurity: PublicSecurityOptions;
   private readonly server: Server;
+  private readonly sockets = new Set<Socket>();
   private readonly browserWss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   private readonly desktopWss = new WebSocketServer({ noServer: true, maxPayload: 25 * 1024 * 1024 });
   private hub!: DesktopHub;
@@ -310,6 +312,10 @@ export class ControlPlane {
     assertPublicOptions(this.publicSecurity);
     this.rateLimiter = new RateLimiter(this.publicSecurity.rateLimitPerMinute ?? (this.publicMode ? 120 : 6000));
     this.server = createServer((request, response) => void this.handle(request, response));
+    this.server.on("connection", (socket) => {
+      this.sockets.add(socket);
+      socket.once("close", () => this.sockets.delete(socket));
+    });
     this.server.on("upgrade", (request, socket, head) => this.upgrade(request, socket, head));
   }
 
@@ -372,9 +378,16 @@ export class ControlPlane {
     this.router.offline(this.routerId);
     this.workerNodes.close();
     this.hub?.close();
+    // server.close 不会主动结束已升级的 WebSocket；先终止客户端，避免关闭流程永久等待。
+    for (const client of this.browserWss.clients) client.terminate();
+    for (const client of this.desktopWss.clients) client.terminate();
     this.browserWss.close();
     this.desktopWss.close();
-    await new Promise<void>((resolveClose) => this.server.close(() => resolveClose()));
+    const closed = new Promise<void>((resolveClose) => this.server.close(() => resolveClose()));
+    // close 只停止接收新连接；keep-alive 与已升级 socket 必须由服务显式销毁。
+    for (const socket of this.sockets) socket.destroy();
+    this.sockets.clear();
+    await closed;
     this.store.close();
     removeRuntimeInfo(this.baseDir);
     if (this.options.exitOnStop) process.exit(this.exitCode);

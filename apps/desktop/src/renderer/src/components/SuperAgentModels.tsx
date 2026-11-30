@@ -114,7 +114,7 @@ export function SuperAgentModels({
           />
           <p className="mt-2 text-[11px] leading-5 text-text-tertiary">{t("models.credentialBoundary")}</p>
         </div>
-        <ModelsPage onCatalogChange={setCatalog} />
+        <ModelsPage onCatalogChange={setCatalog} embedded />
       </section>
     </ModelBackendProvider>
   );

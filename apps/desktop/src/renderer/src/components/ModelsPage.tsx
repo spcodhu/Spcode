@@ -28,7 +28,13 @@ export type { CatalogModel, CatalogProvider };
 /** 单个供应商的模型列表分页大小（OpenRouter 这类中转站一次能开出几百个模型） */
 const MODELS_PAGE_SIZE = 30;
 
-export function ModelsPage({ onCatalogChange }: { onCatalogChange?: (catalog: CatalogProvider[]) => void } = {}) {
+export function ModelsPage({
+  onCatalogChange,
+  embedded = false,
+}: {
+  onCatalogChange?: (catalog: CatalogProvider[]) => void;
+  embedded?: boolean;
+} = {}) {
   const { t } = useTranslation("settings");
   const { command, settings, saveSettings, refreshModels } = useModelBackend();
   const [catalog, setCatalog] = useState<CatalogProvider[]>([]);
@@ -138,7 +144,7 @@ export function ModelsPage({ onCatalogChange }: { onCatalogChange?: (catalog: Ca
         />
       ) : (
         <>
-          <PageHeader title={t("nav.models")} subtitle={t("models.description")} />
+          {!embedded && <PageHeader title={t("nav.models")} subtitle={t("models.description")} />}
 
           <SettingRow
             className="mb-4"

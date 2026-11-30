@@ -3,7 +3,7 @@ import type { SuperAgentPublicConfig } from "@spcode/shared/superagent";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getControlClient } from "../control";
-import { Icon } from "./Icon";
+import { SAButton, SACard, SASectionHeader } from "./SuperAgentUI";
 import { WorkerManagement } from "./WorkerManagement";
 
 export function SuperAgentOperations({ config }: { config: SuperAgentPublicConfig | null }) {
@@ -48,86 +48,76 @@ export function SuperAgentOperations({ config }: { config: SuperAgentPublicConfi
   };
 
   return (
-    <div className="mt-6 space-y-5" data-testid="superagent-operations">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-[15px] font-medium text-text-primary">{t("operations.title")}</h2>
-          <p className="mt-1 text-[11px] text-text-tertiary">{t("operations.subtitle")}</p>
-        </div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            className="rounded-lg border border-border px-3 py-2 text-[11px] text-text-secondary hover:bg-bg-hover"
-          >
-            <Icon name="refresh" size={13} className="mr-1 inline" />
-            {t("refresh")}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void recover()}
-            className="rounded-lg bg-accent px-3 py-2 text-[11px] text-on-accent disabled:opacity-40"
-            data-testid="recover-workers"
-          >
-            {t("operations.recover")}
-          </button>
-        </div>
-      </div>
+    <div className="space-y-5" data-testid="superagent-operations">
+      <SACard className="sa-card-padded">
+        <SASectionHeader
+          icon="cpu"
+          title={t("operations.title")}
+          description={t("operations.subtitle")}
+          action={
+            <>
+              <SAButton icon="refresh" onClick={() => void refresh()}>
+                {t("refresh")}
+              </SAButton>
+              <SAButton variant="primary" disabled={busy} onClick={() => void recover()} data-testid="recover-workers">
+                {t("operations.recover")}
+              </SAButton>
+            </>
+          }
+        />
+      </SACard>
       {error && (
-        <div className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-[11px] text-danger" role="alert">
+        <div className="sa-error" role="alert">
           {error}
         </div>
       )}
       <WorkerManagement client={client} config={config} nodes={nodes} onChanged={refresh} />
-      <div className="grid gap-5">
-        <section className="rounded-xl border border-border bg-bg-elevated">
-          <header className="border-b border-border px-4 py-3 text-[13px] font-medium text-text-primary">
-            {t("operations.effects", { count: effects.length })}
-          </header>
+      <div className="grid gap-5 xl:grid-cols-2">
+        <SACard className="overflow-hidden">
+          <div className="sa-list-header">
+            <h2 className="sa-section-title">{t("operations.effects", { count: effects.length })}</h2>
+          </div>
           <div className="max-h-[420px] divide-y divide-border overflow-y-auto">
             {effects.length === 0 ? (
-              <p className="px-4 py-6 text-[12px] text-text-tertiary">{t("operations.noEffects")}</p>
+              <p className="px-5 py-8 text-center text-[12px] text-text-tertiary">{t("operations.noEffects")}</p>
             ) : (
               effects.map((effect) => (
-                <div key={String(effect.id)} className="px-4 py-3 text-[11px]">
+                <div key={String(effect.id)} className="p-4 text-[11px]">
                   <div className="flex items-center gap-2">
-                    <span className="font-medium text-text-primary">{String(effect.type)}</span>
-                    <span className="ml-auto rounded bg-bg-hover px-2 py-0.5 text-[10px] text-text-secondary">
-                      {String(effect.status)}
-                    </span>
+                    <span className="font-semibold text-text-primary">{String(effect.type)}</span>
+                    <span className="sa-badge sa-badge-muted ml-auto">{String(effect.status)}</span>
                   </div>
-                  <div className="mt-1 break-all text-text-secondary">{String(effect.resource)}</div>
-                  <div className="mt-1 font-mono text-[10px] text-text-tertiary">
+                  <div className="mt-2 break-all leading-5 text-text-secondary">{String(effect.resource)}</div>
+                  <div className="mt-2 font-mono text-[10px] text-text-tertiary">
                     {t("operations.fence", { value: effect.fence })} · {String(effect.externalId ?? "-")}
                   </div>
                 </div>
               ))
             )}
           </div>
-        </section>
+        </SACard>
+        <SACard className="overflow-hidden">
+          <div className="sa-list-header">
+            <h2 className="sa-section-title">{t("operations.links", { count: links.length })}</h2>
+          </div>
+          <div className="divide-y divide-border">
+            {links.length === 0 ? (
+              <p className="px-5 py-8 text-center text-[12px] text-text-tertiary">{t("operations.noLinks")}</p>
+            ) : (
+              links.map((link) => (
+                <div key={String(link.id)} className="flex flex-wrap items-center gap-2 p-4 text-[11px]">
+                  <code className="text-text-secondary">{String(link.id)}</code>
+                  <span className={link.revokedAt ? "text-danger" : "text-text-tertiary"}>
+                    {link.revokedAt
+                      ? t("operations.revoked")
+                      : t("operations.expires", { time: new Date(Number(link.expiresAt)).toLocaleString() })}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </SACard>
       </div>
-      <section className="rounded-xl border border-border bg-bg-elevated">
-        <header className="border-b border-border px-4 py-3 text-[13px] font-medium text-text-primary">
-          {t("operations.links", { count: links.length })}
-        </header>
-        <div className="divide-y divide-border">
-          {links.length === 0 ? (
-            <p className="px-4 py-6 text-[12px] text-text-tertiary">{t("operations.noLinks")}</p>
-          ) : (
-            links.map((link) => (
-              <div key={String(link.id)} className="flex flex-wrap items-center gap-2 px-4 py-3 text-[11px]">
-                <code className="text-text-secondary">{String(link.id)}</code>
-                <span className={link.revokedAt ? "text-danger" : "text-text-tertiary"}>
-                  {link.revokedAt
-                    ? t("operations.revoked")
-                    : t("operations.expires", { time: new Date(Number(link.expiresAt)).toLocaleString() })}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-      </section>
     </div>
   );
 }

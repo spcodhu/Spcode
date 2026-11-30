@@ -31,10 +31,7 @@ test("浏览器与 SQLite 控制面完成创建、计划审批与刷新恢复", 
   const { port, deviceToken } = await plane.start();
   const errors: string[] = [];
   const desktopInvocations: string[] = [];
-  page.on("pageerror", (error) => {
-    errors.push(error.message);
-    console.error("[workbench pageerror]", error);
-  });
+  page.on("pageerror", (error) => errors.push(error.message));
   page.on("response", (response) => {
     if (response.url().includes("/api/v1/desktop/invoke")) desktopInvocations.push(response.url());
   });
@@ -142,11 +139,19 @@ test("真实 UI 完成自动 Worker、Artifact、Issue 摘要与设置闭环", a
     await page.getByTestId("superagent-tab-settings").click();
     const concurrency = page.getByLabel("Worker 全局并发（1–8）", { exact: true });
     await concurrency.fill("1");
+    await page.getByTestId("add-repository").click();
+    const repository = page.getByTestId("repository-card").last();
+    await repository.getByLabel("仓库 owner/repo", { exact: true }).fill("owner/second");
+    await repository.getByLabel("本地只读来源路径（可选）", { exact: true }).fill("/tmp/second");
+    await repository.getByLabel("默认分支", { exact: true }).fill("main");
     await page.getByTestId("save-superagent-config").click();
     await expect(concurrency).toHaveValue("1");
     await page.reload();
     await page.getByTestId("superagent-tab-settings").click();
     await expect(page.getByLabel("Worker 全局并发（1–8）", { exact: true })).toHaveValue("1");
+    await expect(page.getByTestId("repository-card").getByLabel("仓库 owner/repo", { exact: true })).toHaveValue(
+      "owner/second",
+    );
     expect(errors).toEqual([]);
   } finally {
     await plane.close();
@@ -236,13 +241,19 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
     await page.getByTestId("worker-mode-mixed-cluster").click();
     await expect(page.getByTestId("worker-pairing-guide")).toBeVisible();
 
-    await page.request.post(`${publicUrl}/api/v1/superagent/commands`, {
+    const syncDisabled = await page.request.post(`${publicUrl}/api/v1/superagent/commands`, {
+      headers: { "X-Spcode-Control-Client": "1" },
       data: { type: "config.update", patch: { modelCatalogAutoSync: false } },
     });
+    expect(syncDisabled.ok()).toBe(true);
     await page.getByTestId("superagent-tab-settings").click();
-    await expect(page.getByTestId("integration-settings")).toBeVisible();
+    await expect(page.getByTestId("superagent-settings-center")).toBeVisible();
+    await page.getByTestId("superagent-settings-service").click();
     await expect(page.getByTestId("restart-control-plane")).toBeVisible();
+    await page.getByTestId("superagent-settings-integrations").click();
+    await expect(page.getByTestId("integration-settings")).toBeVisible();
     await page.getByTestId("github-token").fill("github-e2e-secret");
+    await page.getByText("高级执行与网络配置", { exact: true }).click();
     await page.getByTestId("nginx-root").fill("/tmp/nginx-e2e");
     await page.getByTestId("save-integrations").click();
     await expect(page.getByTestId("integration-settings").getByRole("status")).toBeVisible();
@@ -253,6 +264,7 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
     expect(integrationBody.providerConfig.version).toBe(1);
     expect(JSON.stringify(integrationBody)).not.toContain("github-e2e-secret");
 
+    await page.getByTestId("superagent-settings-models").click();
     await expect(page.getByTestId("superagent-model-settings")).toBeVisible();
     const deepseek = page.locator('[data-testid="provider-row"][data-provider="deepseek"]');
     await expect(deepseek).toBeVisible();
@@ -268,7 +280,10 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
     await expect(page.getByTestId("superagent-default-model")).toHaveAttribute("data-value", "deepseek/deepseek-chat");
     await page.reload();
     await page.getByTestId("superagent-tab-settings").click();
+    await page.getByTestId("superagent-settings-models").click();
     await expect(page.getByTestId("superagent-default-model")).toHaveAttribute("data-value", "deepseek/deepseek-chat");
+    const persistedConfig = await (await page.request.get(`${publicUrl}/api/v1/superagent/config`)).json();
+    expect(persistedConfig.modelCatalogAutoSync).toBe(false);
     expect(errors).toEqual([]);
   } finally {
     await plane.close();

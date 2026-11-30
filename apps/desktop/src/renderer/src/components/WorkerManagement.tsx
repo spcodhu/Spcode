@@ -126,19 +126,19 @@ export function WorkerManagement({
   };
 
   return (
-    <section className="rounded-xl border border-border bg-bg-elevated p-5" data-testid="worker-management">
+    <section className="sa-card sa-card-padded" data-testid="worker-management">
       <div>
-        <h2 className="text-[15px] font-medium text-text-primary">{t("workers.title")}</h2>
-        <p className="mt-1 text-[11px] leading-5 text-text-tertiary">{t("workers.subtitle")}</p>
+        <h2 className="sa-section-title">{t("workers.title")}</h2>
+        <p className="sa-section-description">{t("workers.subtitle")}</p>
       </div>
 
-      <div className="mt-4 grid gap-2 md:grid-cols-4">
+      <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {(["remote-single", "remote-cluster", "mixed-single", "mixed-cluster"] as const).map((mode) => (
           <button
             key={mode}
             type="button"
             onClick={() => setTopology(mode)}
-            className={`rounded-lg border px-3 py-3 text-left text-[12px] ${topology === mode ? "border-accent bg-accent/5 text-text-primary" : "border-border text-text-secondary"}`}
+            className={`min-h-24 rounded-xl border px-4 py-4 text-left text-[12px] transition-colors ${topology === mode ? "border-accent bg-accent-soft text-text-primary shadow-sm" : "border-border bg-bg-main text-text-secondary hover:bg-bg-hover"}`}
             data-testid={`worker-mode-${mode}`}
           >
             <span className="block font-medium">{t(`workers.modes.${mode}.title`)}</span>
@@ -149,7 +149,7 @@ export function WorkerManagement({
         ))}
       </div>
 
-      <div className="mt-4 rounded-lg border border-border bg-bg-main p-4">
+      <div className="mt-5 rounded-xl border border-border bg-bg-main p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-[12px] font-medium text-text-primary">{t("workers.builtInTitle")}</h3>
@@ -168,7 +168,7 @@ export function WorkerManagement({
       </div>
 
       {
-        <div className="mt-4 rounded-lg border border-border p-4">
+        <div className="mt-5 rounded-xl border border-border p-5">
           <h3 className="text-[12px] font-medium text-text-primary">{t("workers.addNode")}</h3>
           <div className="mt-3 grid gap-3 md:grid-cols-[1fr_120px_1fr_auto]">
             <input
@@ -302,7 +302,7 @@ function WorkerNodeCard({
   const [capacity, setCapacity] = useState(node.configuration.capacity);
   const applied = node.configuration.appliedVersion === node.configuration.version;
   return (
-    <div className="rounded-lg border border-border p-4" data-testid={`worker-node-${node.name}`}>
+    <div className="rounded-xl border border-border bg-bg-main p-4" data-testid={`worker-node-${node.name}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span
           className={`h-2 w-2 rounded-full ${node.status === "ACTIVE" ? "bg-success" : node.status === "REVOKED" ? "bg-danger" : "bg-warning"}`}
@@ -314,6 +314,11 @@ function WorkerNodeCard({
         </span>
       </div>
       <div className="mt-1 break-all font-mono text-[10px] text-text-tertiary">{node.id}</div>
+      <div className="mt-2 text-[10px] text-text-tertiary">
+        {t("operations.heartbeat", {
+          time: node.last_heartbeat_at ? new Date(node.last_heartbeat_at).toLocaleString() : "-",
+        })}
+      </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <input
           type="number"

@@ -196,3 +196,25 @@ Fake 拓扑实测示例：p50≈219ms、p95≈244ms（本机一次运行，非�
 - 真实模型计划与执行，以及真实 Pi 负载 p50/p95。
 
 环境变量样例见 [super-agent-phase-2.env.example](./super-agent-phase-2.env.example)。真实联调通过前，不把 Fake 结果写成公网生产验收完成。
+
+## 10. 本轮可用性整改与部署验收
+
+当前 `feature/super-agent-phase-2` 已加入：
+
+- 顶部显示真实 Worker socket 在线数，不再用 Electron 桌面适配器冒充 Worker；断线节点在运维页显示 OFFLINE。
+- 非安全 HTTP 上下文使用兼容请求 ID，创建任务和拉取摘要不依赖 `crypto.randomUUID`；纯浏览器入口不再发出桌面 IPC 400。
+- 授权群使用确定性 Gate：问候直接回复；明确问答和只读调研进入免审批 `respond` Attempt；修改、部署、发布等仍走计划审批。
+- 超管私聊卡片支持批准和拒绝，授权群与私聊同步显示“开始执行”或“拒绝终止”；两端使用独立、可恢复的 Outbox。
+- Super Agent 设置中心只保留任务与通知、Pi 模型与供应商、集成配置、服务诊断；供应商交互复用 Master 的 `ModelsPage`，密钥只写且不回显。
+- 控制面关闭时主动终止 WebSocket 并销毁剩余 HTTP socket，避免停止/重启被 keep-alive 连接卡住。
+- 自研轻量组件重排工作区、摘要、Worker、账号与设置页面，无新增前端组件库依赖。
+
+本地验证已通过：`pnpm lint`、`pnpm typecheck`、`pnpm test`、桌面构建、Workbench 3 条 E2E，以及 Electron 31 passed / 3 个非当前平台跳过。曾出现的关闭超时已定位到 HTTP socket 并修复，相关浏览器用例连续 5 轮通过。
+
+### 部署后建议按此顺序验收
+
+1. 保持本地 Worker 在线，刷新 Web，确认顶部“执行 Worker”显示在线数量；停止 Worker 后在“Worker 与运维”确认节点变为 OFFLINE。
+2. 在授权群分别发送“你好”、“请只读调研当前 Worker 调度链”和一个明确代码修复需求：前两者不等待计划批准，代码修复仍必须出现审批。
+3. 在“设置中心 → 任务与通知”配置超管私聊 `chat_id` 与 `operatorOpenId`。提交代码计划后，检查超管私聊收到卡片；分别验收一次同意和拒绝，并核对授权群状态同步。
+4. 在“模型与供应商”配置 Pi 供应商密钥并选择默认模型。内置 Worker 直接使用控制面配置；独立 Worker 只接收模型选择，需在本机 Pi 配置同名供应商凭据。
+5. 创建一个真实代码任务，确认计划、批准、执行、验证、本地 commit、日志和 diff 均可查看；真实模型、真实飞书和生产服务器结果仍需以本次部署为准。

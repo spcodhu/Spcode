@@ -501,16 +501,18 @@ export function Sidebar({
         >
           <Icon name="folder" size={16} />
         </button>
-        <button
-          type="button"
-          onClick={onOpenSettings}
-          title={t("sidebar.settings")}
-          aria-label={t("sidebar.settings")}
-          data-testid="sidebar-settings"
-          className="rounded-lg p-2 text-text-tertiary hover:bg-bg-hover hover:text-text-secondary"
-        >
-          <Icon name="gear" size={16} />
-        </button>
+        {!superAgentOpen && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title={t("sidebar.settings")}
+            aria-label={t("sidebar.settings")}
+            data-testid="sidebar-settings"
+            className="rounded-lg p-2 text-text-tertiary hover:bg-bg-hover hover:text-text-secondary"
+          >
+            <Icon name="gear" size={16} />
+          </button>
+        )}
       </div>
     </aside>
   );

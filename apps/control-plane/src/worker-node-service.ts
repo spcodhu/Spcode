@@ -66,7 +66,7 @@ export class WorkerNodeService {
   close(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    for (const socket of this.connections.values()) socket.close(1001, "control plane stopping");
+    for (const socket of this.connections.values()) socket.terminate();
     this.connections.clear();
     this.wss.close();
   }

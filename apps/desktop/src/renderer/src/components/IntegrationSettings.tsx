@@ -96,11 +96,11 @@ export function IntegrationSettings({
   };
 
   return (
-    <section className="mt-5 rounded-xl border border-border bg-bg-elevated p-5" data-testid="integration-settings">
-      <h2 className="text-[15px] font-medium text-text-primary">{t("integrations.title")}</h2>
-      <p className="mt-1 text-[11px] leading-5 text-text-tertiary">{t("integrations.subtitle")}</p>
+    <section className="sa-card sa-card-padded" data-testid="integration-settings">
+      <h2 className="sa-section-title">{t("integrations.title")}</h2>
+      <p className="sa-section-description">{t("integrations.subtitle")}</p>
 
-      <div className="mt-5 grid gap-4 md:grid-cols-2">
+      <div className="sa-form-grid mt-6">
         <SecretField
           label={t("integrations.githubToken")}
           configured={config?.credentials.github === true}
@@ -166,29 +166,34 @@ export function IntegrationSettings({
         </button>
       </div>
 
-      <div className="mt-5 grid gap-4 md:grid-cols-2">
-        <label className="text-[11px] text-text-secondary">
-          {t("integrations.nginxRoot")}
-          <input
-            value={nginxRoot}
-            onChange={(event) => setNginxRoot(event.target.value)}
-            className="form-control mt-1.5 w-full rounded-lg border border-border bg-bg-main px-3 py-2 font-mono text-[12px]"
-            data-testid="nginx-root"
-          />
-        </label>
-        <label className="text-[11px] text-text-secondary">
-          {t("integrations.deploymentRoot")}
-          <input
-            value={deploymentRoot}
-            onChange={(event) => setDeploymentRoot(event.target.value)}
-            className="form-control mt-1.5 w-full rounded-lg border border-border bg-bg-main px-3 py-2 font-mono text-[12px]"
-            data-testid="deployment-root"
-          />
-        </label>
-      </div>
-      <p className="mt-3 text-[11px] leading-5 text-text-tertiary">{t("integrations.nginxBoundary")}</p>
+      <details className="mt-6 rounded-xl border border-border bg-bg-main p-4">
+        <summary className="cursor-pointer text-[12px] font-medium text-text-secondary">
+          {t("integrations.advanced")}
+        </summary>
+        <div className="sa-form-grid mt-4">
+          <label className="sa-field">
+            <span className="sa-field-label">{t("integrations.nginxRoot")}</span>
+            <input
+              value={nginxRoot}
+              onChange={(event) => setNginxRoot(event.target.value)}
+              className="form-control mt-1.5 w-full rounded-lg border border-border bg-bg-main px-3 py-2 font-mono text-[12px]"
+              data-testid="nginx-root"
+            />
+          </label>
+          <label className="sa-field">
+            <span className="sa-field-label">{t("integrations.deploymentRoot")}</span>
+            <input
+              value={deploymentRoot}
+              onChange={(event) => setDeploymentRoot(event.target.value)}
+              className="form-control mt-1.5 w-full rounded-lg border border-border bg-bg-main px-3 py-2 font-mono text-[12px]"
+              data-testid="deployment-root"
+            />
+          </label>
+        </div>
+        <p className="mt-3 text-[11px] leading-5 text-text-tertiary">{t("integrations.nginxBoundary")}</p>
+      </details>
 
-      <div className="mt-4 rounded-lg bg-bg-main p-3 text-[11px] text-text-secondary">
+      <div className="mt-4 rounded-xl bg-bg-main p-4 text-[11px] text-text-secondary">
         <div>{t("integrations.providerVersion", { version: config?.providerConfig?.version ?? 0 })}</div>
         {(config?.providerConfig?.executors ?? []).map((executor) => (
           <div key={executor.id} className="mt-1 flex flex-wrap justify-between gap-2 font-mono text-[10px]">
@@ -250,7 +255,7 @@ function SecretField({
 }) {
   const { t } = useTranslation("superagent");
   return (
-    <label className="block text-[11px] text-text-secondary">
+    <label className="sa-field">
       <span className="flex items-center justify-between gap-2">
         <span>{label}</span>
         <span className={configured ? "text-success" : "text-text-tertiary"}>

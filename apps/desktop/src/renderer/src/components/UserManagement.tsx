@@ -118,12 +118,12 @@ export function UserManagement({
   };
 
   return (
-    <div className="mt-6 space-y-5" data-testid="user-management">
-      <section className="rounded-xl border border-border bg-bg-elevated p-5">
+    <div className="space-y-5" data-testid="user-management">
+      <section className="sa-card sa-card-padded">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-[15px] font-medium text-text-primary">{t("users.title")}</h2>
-            <p className="mt-1 text-[11px] text-text-tertiary">{t("users.subtitle")}</p>
+            <h2 className="sa-section-title">{t("users.title")}</h2>
+            <p className="sa-section-description">{t("users.subtitle")}</p>
           </div>
           <button
             type="button"
@@ -134,7 +134,7 @@ export function UserManagement({
           </button>
         </div>
 
-        <form className="mt-4 grid gap-3 md:grid-cols-[1fr_1fr_160px_auto]" onSubmit={(event) => void create(event)}>
+        <form className="mt-5 grid gap-3 md:grid-cols-[1fr_1fr_170px_auto]" onSubmit={(event) => void create(event)}>
           <input
             value={username}
             onChange={(event) => setUsername(event.target.value)}
@@ -283,8 +283,8 @@ export function UserManagement({
         </div>
       </section>
 
-      <section className="rounded-xl border border-border bg-bg-elevated p-5">
-        <h2 className="text-[13px] font-medium text-text-primary">{t("users.myPassword")}</h2>
+      <section className="sa-card sa-card-padded">
+        <h2 className="sa-section-title">{t("users.myPassword")}</h2>
         <form className="mt-3 grid gap-3 md:grid-cols-[1fr_1fr_auto]" onSubmit={(event) => void changePassword(event)}>
           <input
             type="password"

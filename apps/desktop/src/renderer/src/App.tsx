@@ -43,6 +43,7 @@ export default function App() {
     return window.spcode?.isDesktop ? "session" : "superagent";
   });
   const showView = (next: "session" | "superagent") => {
+    setSettingsOpen(false);
     setView(next);
     const url = new URL(window.location.href);
     url.searchParams.set("view", next);
@@ -91,7 +92,7 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && (e.key === "," || e.code === "Comma")) {
         e.preventDefault();
-        if (view === "superagent" && !window.spcode.isDesktop) return;
+        if (view === "superagent") return;
         if (!closeTopModal()) setSettingsOpen((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.code === "KeyK")) {
         e.preventDefault();
