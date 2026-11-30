@@ -51,6 +51,16 @@ type WorkerCommandInput = HostCommand extends infer Command
   : never;
 
 /** 每 Attempt 一个独立 Node 进程；等待审批/停止时物理进程完全退出。 */
+export function forkEnvironment(extra: Record<string, string>): NodeJS.ProcessEnv {
+  return workerEnvironment({
+    ...extra,
+    // 控制面是 Electron 以 ELECTRON_RUN_AS_NODE=1 拉起的（desktop local-service），
+    // fork 默认复用 process.execPath（即 Electron 二进制）。cleanEnv 白名单会清掉该标记，
+    // 必须显式补回，否则子进程按 GUI 应用启动并立即 code=1 退出。
+    ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
+  });
+}
+
 export class NodeWorkerRunner implements WorkerRunner {
   constructor(
     readonly baseDir: string,
@@ -68,7 +78,7 @@ export class NodeWorkerRunner implements WorkerRunner {
     const child = fork(this.entry, [], {
       cwd: input.workspace.worktreePath,
       execArgv: [],
-      env: workerEnvironment({
+      env: forkEnvironment({
         SPCODE_WORKER_ROLE: input.attempt.role,
         SPCODE_WORK_ITEM_ID: input.item.id,
         SPCODE_ATTEMPT_ID: input.attempt.id,
@@ -161,7 +171,18 @@ export class NodeWorkerRunner implements WorkerRunner {
     child.once("error", (error) => finish(() => rejectDone(error)));
     child.once("exit", (code, signal) => {
       if (!settled && !intentionallyStopped) {
-        finish(() => rejectDone(new Error(`Worker 异常退出：code=${code} signal=${signal}`)));
+        // 子进程退出时把日志尾部带进错误：stdout/stderr 全部落 logPath，
+        // 界面只有 code=1 无法定位，必须附上真实报错（缺模块、模型配置等）。
+        setTimeout(() => {
+          let detail = "";
+          try {
+            const tail = readFileSync(logPath, "utf8").trim().slice(-2000);
+            if (tail) detail = `\n${tail}`;
+          } catch {
+            // 日志不可读时保留退出码即可。
+          }
+          finish(() => rejectDone(new Error(`Worker 异常退出：code=${code} signal=${signal}${detail}`)));
+        }, 50);
       }
     });
 
