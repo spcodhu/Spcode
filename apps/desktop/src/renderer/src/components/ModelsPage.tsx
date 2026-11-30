@@ -15,9 +15,9 @@ import {
 } from "@spcode/shared";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useStore } from "../store";
 import { Icon } from "./Icon";
 import { ModelDiscoveryModal } from "./ModelDiscoveryModal";
+import { useModelBackend } from "./model-backend";
 import { Modal } from "./ui/Modal";
 import { Select } from "./ui/Select";
 import { SettingRow } from "./ui/SettingRow";
@@ -28,11 +28,9 @@ export type { CatalogModel, CatalogProvider };
 /** 单个供应商的模型列表分页大小（OpenRouter 这类中转站一次能开出几百个模型） */
 const MODELS_PAGE_SIZE = 30;
 
-export function ModelsPage() {
+export function ModelsPage({ onCatalogChange }: { onCatalogChange?: (catalog: CatalogProvider[]) => void } = {}) {
   const { t } = useTranslation("settings");
-  const settings = useStore((s) => s.settings);
-  const saveSettings = useStore((s) => s.saveSettings);
-  const refreshModels = useStore((s) => s.refreshModels);
+  const { command, settings, saveSettings, refreshModels } = useModelBackend();
   const [catalog, setCatalog] = useState<CatalogProvider[]>([]);
   const [detail, setDetail] = useState<string | null>(null);
   const [providerEditor, setProviderEditor] = useState<{ provider?: CatalogProvider } | null>(null);
@@ -40,39 +38,38 @@ export function ModelsPage() {
   const [refreshing, setRefreshing] = useState(false);
 
   const reload = useCallback(() => {
-    void window.spcode
-      .command<CatalogProvider[]>({ type: "models.catalog" })
+    void command<CatalogProvider[]>({ type: "models.catalog" })
       .then((c) => setCatalog(c ?? []))
       .catch(() => setCatalog([]));
-  }, []);
+  }, [command]);
 
   useEffect(() => {
     reload();
-    void window.spcode
-      .command<ModelCatalogSyncStatus>({ type: "models.catalogSyncStatus" })
+    void command<ModelCatalogSyncStatus>({ type: "models.catalogSyncStatus" })
       .then((s) => setSyncStatus(s ?? null))
       .catch(() => {});
-  }, [reload]);
+  }, [reload, command]);
+
+  useEffect(() => onCatalogChange?.(catalog), [catalog, onCatalogChange]);
 
   const refreshCatalog = useCallback(async () => {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      await window.spcode.command({ type: "models.refreshCatalog" });
-      const s = await window.spcode.command<ModelCatalogSyncStatus>({ type: "models.catalogSyncStatus" });
+      await command({ type: "models.refreshCatalog" });
+      const s = await command<ModelCatalogSyncStatus>({ type: "models.catalogSyncStatus" });
       setSyncStatus(s ?? null);
       reload();
       void refreshModels();
     } catch {
       // 失败时重拉状态以展示 lastError
-      void window.spcode
-        .command<ModelCatalogSyncStatus>({ type: "models.catalogSyncStatus" })
+      void command<ModelCatalogSyncStatus>({ type: "models.catalogSyncStatus" })
         .then((s) => setSyncStatus(s ?? null))
         .catch(() => {});
     } finally {
       setRefreshing(false);
     }
-  }, [refreshing, reload, refreshModels]);
+  }, [refreshing, reload, refreshModels, command]);
 
   // 目录变化（添加/删除自定义模型）后 Composer 的可用模型列表也要重拉
   const handleChanged = useCallback(() => {
@@ -121,7 +118,7 @@ export function ModelsPage() {
   const removeProvider = async (provider: CatalogProvider) => {
     const confirmKey = provider.custom ? "models.removeProviderConfirm" : "models.removeConfiguredProviderConfirm";
     if (!window.confirm(t(confirmKey, { name: provider.name }))) return;
-    await window.spcode.command({ type: "models.removeProvider", payload: { provider: provider.provider } });
+    await command({ type: "models.removeProvider", payload: { provider: provider.provider } });
     setDetail(null);
     handleChanged();
   };
@@ -328,6 +325,7 @@ function ProviderDetail({
   onRemove: () => void;
 }) {
   const { t } = useTranslation("settings");
+  const { command } = useModelBackend();
   const [key, setKey] = useState("");
   const [saved, setSaved] = useState(false);
   const [pricingFor, setPricingFor] = useState<string | null>(null);
@@ -339,7 +337,7 @@ function ProviderDetail({
   const saveKey = async () => {
     const k = key.trim();
     if (!k) return;
-    await window.spcode.command({ type: "auth.setApiKey", payload: { provider: provider.provider, apiKey: k } });
+    await command({ type: "auth.setApiKey", payload: { provider: provider.provider, apiKey: k } });
     setKey("");
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
@@ -348,7 +346,7 @@ function ProviderDetail({
 
   const removeModel = async (m: CatalogModel) => {
     if (!window.confirm(t("models.removeConfirm", { name: m.displayName }))) return;
-    await window.spcode.command({
+    await command({
       type: "models.removeModel",
       payload: { provider: m.provider, modelId: m.modelId },
     });
@@ -416,12 +414,14 @@ function ProviderDetail({
           value={key}
           onChange={(e) => setKey(e.target.value)}
           placeholder={provider.configured ? t("models.keyPlaceholder") : "sk-..."}
+          data-testid="provider-api-key"
           className="field-input flex-1"
         />
         <button
           type="button"
           onClick={() => void saveKey()}
           disabled={!key.trim()}
+          data-testid="save-provider-key"
           className="shrink-0 rounded-lg bg-accent px-3 py-1.5 text-[12px] text-on-accent hover:bg-accent-dim disabled:opacity-40"
         >
           {saved ? t("saved") : t("save")}
@@ -645,6 +645,7 @@ function ProviderFormModal({
   onSaved: (provider: string) => void;
 }) {
   const { t } = useTranslation("settings");
+  const { command } = useModelBackend();
   const [providerId, setProviderId] = useState(provider?.provider ?? "");
   const [name, setName] = useState(provider?.name ?? "");
   const [baseUrl, setBaseUrl] = useState(provider?.baseUrl ?? "");
@@ -669,8 +670,8 @@ function ProviderFormModal({
     setBusy(true);
     setError(null);
     try {
-      if (provider) await window.spcode.command({ type: "models.updateProvider", payload: input });
-      else await window.spcode.command({ type: "models.addProvider", payload: input });
+      if (provider) await command({ type: "models.updateProvider", payload: input });
+      else await command({ type: "models.addProvider", payload: input });
       onSaved(input.provider);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -790,9 +791,8 @@ function ProviderFormModal({
 /** 单模型四项费率：默认取目录价，覆盖只影响保存后的新用量。 */
 function ModelPricingEditor({ model, modelKey }: { model: CatalogModel; modelKey: string }) {
   const { t } = useTranslation("settings");
-  const settings = useStore((s) => s.settings);
-  const saveSettings = useStore((s) => s.saveSettings);
-  const override = settings?.modelPricing?.[modelKey];
+  const { settings, saveSettings } = useModelBackend();
+  const override = settings.modelPricing[modelKey];
   const toText = (rates: ModelPriceRates): Record<keyof ModelPriceRates, string> => ({
     input: String(rates.input),
     output: String(rates.output),
@@ -820,11 +820,11 @@ function ModelPricingEditor({ model, modelKey }: { model: CatalogModel; modelKey
       next[field.key] = value;
     }
     setInvalid(false);
-    await saveSettings({ modelPricing: { ...(settings?.modelPricing ?? {}), [modelKey]: next } });
+    await saveSettings({ modelPricing: { ...settings.modelPricing, [modelKey]: next } });
   };
 
   const reset = async () => {
-    const next = { ...(settings?.modelPricing ?? {}) };
+    const next = { ...settings.modelPricing };
     delete next[modelKey];
     await saveSettings({ modelPricing: next });
     setRates(toText(model.cost));
@@ -903,6 +903,7 @@ function AddModelForm({
   onCancel?: () => void;
 }) {
   const { t } = useTranslation("settings");
+  const { command } = useModelBackend();
   const fieldId = useId();
   const [modelId, setModelId] = useState(model?.modelId ?? "");
   const [displayName, setDisplayName] = useState(model && model.displayName !== model.modelId ? model.displayName : "");
@@ -941,7 +942,7 @@ function AddModelForm({
       systemMessageRole,
     };
     try {
-      await window.spcode.command({ type: "models.addModel", payload });
+      await command({ type: "models.addModel", payload });
       if (!model) {
         setModelId("");
         setDisplayName("");

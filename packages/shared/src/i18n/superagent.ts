@@ -188,6 +188,13 @@ export const zhCN = {
   "settings.stopped": "本地服务已停止。下次启动 Spcode 时可显式重新启动。",
   "settings.findings": "Watchdog 待处理 Finding",
   "settings.invalidRepos": "仓库配置必须是 JSON 数组。",
+  "models.engine": "Pi 引擎",
+  "models.title": "模型与供应商",
+  "models.subtitle": "与本地 Master 相同的 Pi 供应商、密钥和模型管理；Super Agent 只保留这一个模型配置入口。",
+  "models.default": "Super Agent 默认模型",
+  "models.followWorker": "跟随 Worker 的 Pi 默认模型",
+  "models.credentialBoundary":
+    "内置 Worker 直接使用控制面 Pi 配置。独立 Worker 仅接收模型选择，并复用其本机同名供应商凭据；密钥不会通过任务包或明文 WebSocket 分发。",
   "integrations.title": "集成与执行配置",
   "integrations.subtitle": "密钥只写不回显；留空保留原值。路径配置与 Executor 配置版本均可审计。",
   "integrations.githubToken": "GitHub Token",
@@ -468,6 +475,14 @@ export const en = {
   "settings.stopped": "Local service stopped. Start Spcode again to explicitly restart it.",
   "settings.findings": "Open Watchdog findings",
   "settings.invalidRepos": "Repository configuration must be a JSON array.",
+  "models.engine": "Pi Engine",
+  "models.title": "Models and providers",
+  "models.subtitle":
+    "The same Pi provider, credential, and model interactions as local Master, with one configuration entry for Super Agent.",
+  "models.default": "Super Agent default model",
+  "models.followWorker": "Use the Worker's Pi default model",
+  "models.credentialBoundary":
+    "The built-in Worker uses the control plane's Pi configuration. Independent Workers receive only the model selection and use their local credentials for the same provider; keys are never sent in task payloads or cleartext WebSockets.",
   "integrations.title": "Integrations and execution",
   "integrations.subtitle":
     "Secrets are write-only. Blank fields preserve current values. Path changes and Executor config versions are auditable.",

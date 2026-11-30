@@ -172,6 +172,7 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
       allowInsecureForTest: true,
     },
     initialAdminPassword: initialPassword,
+    spcodeHome: home,
     watchdogEnabled: false,
   });
   const errors: string[] = [];
@@ -235,6 +236,9 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
     await page.getByTestId("worker-mode-mixed-cluster").click();
     await expect(page.getByTestId("worker-pairing-guide")).toBeVisible();
 
+    await page.request.post(`${publicUrl}/api/v1/superagent/commands`, {
+      data: { type: "config.update", patch: { modelCatalogAutoSync: false } },
+    });
     await page.getByTestId("superagent-tab-settings").click();
     await expect(page.getByTestId("integration-settings")).toBeVisible();
     await expect(page.getByTestId("restart-control-plane")).toBeVisible();
@@ -248,6 +252,23 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
     expect(integrationBody.credentials.github).toBe(true);
     expect(integrationBody.providerConfig.version).toBe(1);
     expect(JSON.stringify(integrationBody)).not.toContain("github-e2e-secret");
+
+    await expect(page.getByTestId("superagent-model-settings")).toBeVisible();
+    const deepseek = page.locator('[data-testid="provider-row"][data-provider="deepseek"]');
+    await expect(deepseek).toBeVisible();
+    await deepseek.getByTestId("provider-open").click();
+    await page.getByTestId("provider-api-key").fill("sk-workbench-e2e-only");
+    await page.getByTestId("save-provider-key").click();
+    await page.getByTestId("custom-model-id-input").fill("deepseek-chat");
+    await page.getByTestId("custom-model-name-input").fill("DeepSeek Chat");
+    await page.getByTestId("custom-model-context-input").fill("64000");
+    await page.getByTestId("custom-model-submit").click();
+    await page.getByTestId("superagent-default-model").click();
+    await page.locator('[role="option"][data-value="deepseek/deepseek-chat"]').click();
+    await expect(page.getByTestId("superagent-default-model")).toHaveAttribute("data-value", "deepseek/deepseek-chat");
+    await page.reload();
+    await page.getByTestId("superagent-tab-settings").click();
+    await expect(page.getByTestId("superagent-default-model")).toHaveAttribute("data-value", "deepseek/deepseek-chat");
     expect(errors).toEqual([]);
   } finally {
     await plane.close();

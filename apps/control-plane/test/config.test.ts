@@ -33,6 +33,10 @@ describe("SuperAgent 配置与生命周期", () => {
         { repo: "owner/repo", localPath: "/repo", chatId: "chat-1", defaultBranch: "main", labels: ["agent"] },
       ],
       model: { provider: "moonshot", modelId: "kimi" },
+      modelCatalogAutoSync: false,
+      disabledProviders: [" moonshot "],
+      disabledModels: ["moonshot/kimi"],
+      modelPricing: { "moonshot/kimi": { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0.2 } },
     });
     const raw = readFileSync(join(home, "config.json"), "utf8");
     expect(raw).not.toContain("github-secret-value");
@@ -44,6 +48,10 @@ describe("SuperAgent 配置与生命周期", () => {
     expect(reopened.model).toEqual({ provider: "moonshot", modelId: "kimi" });
     expect(reopened.adminChatId).toBe("admin-chat");
     expect(reopened.adminOperatorOpenId).toBe("ou_admin");
+    expect(reopened.modelCatalogAutoSync).toBe(false);
+    expect(reopened.disabledProviders).toEqual(["moonshot"]);
+    expect(reopened.disabledModels).toEqual(["moonshot/kimi"]);
+    expect(reopened.modelPricing["moonshot/kimi"]).toEqual({ input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0.2 });
     delete process.env.SPCODE_GITHUB_TOKEN;
     delete process.env.SPCODE_FEISHU_APP_SECRET;
   });

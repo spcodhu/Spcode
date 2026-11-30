@@ -26,6 +26,7 @@ import { GitWorkspaceManager } from "./git-workspace.js";
 import { type FeishuApi, LarkFeishuApi } from "./integrations/feishu/api.js";
 import { FeishuGateway } from "./integrations/feishu/gateway.js";
 import { OutboxDispatcher } from "./integrations/feishu/outbox.js";
+import { PiModelService } from "./model-service.js";
 import {
   assertPublicOptions,
   type PublicPrincipal,
@@ -184,6 +185,8 @@ export interface ControlPlaneOptions {
   localWorkerEnabled?: boolean;
   initialAdminPassword?: string;
   initialAdminUsername?: string;
+  /** 测试可替换 Pi 入口；生产始终使用打包后的 agent-runtime。 */
+  modelEntry?: string;
 }
 
 export class ControlPlane {
@@ -202,6 +205,7 @@ export class ControlPlane {
   private feishuApi: FeishuApi | null = null;
   private readonly configuration: ConfigStore;
   private readonly configCenter: ConfigCenter;
+  private readonly models: PiModelService;
   private readonly watchdog: WatchdogStore;
   private readonly shareLinks: ShareLinkStore;
   private readonly threads: ThreadService;
@@ -259,6 +263,14 @@ export class ControlPlane {
     this.router = new RouterStore(this.store.db);
     this.configuration = new ConfigStore(this.baseDir, options.superAgentEnabled);
     this.configCenter = new ConfigCenter(this.store.db, this.baseDir, this.configuration);
+    this.models = new PiModelService(
+      options.spcodeHome ?? dirname(this.baseDir),
+      () => {
+        const config = this.configuration.get();
+        return { modelCatalogAutoSync: config.modelCatalogAutoSync, modelPricing: config.modelPricing };
+      },
+      options.modelEntry,
+    );
     this.watchdog = new WatchdogStore(this.store.db);
     this.shareLinks = new ShareLinkStore(this.store.db);
     this.threads = new ThreadService(this.store, (sequence, workItemId) => this.publishEvent(sequence, workItemId));
@@ -274,7 +286,13 @@ export class ControlPlane {
           : null;
       },
     );
-    this.workerNodes = new WorkerNodeService(this.store, this.workers, this.router, () => this.enabled);
+    this.workerNodes = new WorkerNodeService(
+      this.store,
+      this.workers,
+      this.router,
+      () => this.enabled,
+      () => this.configuration.get().model ?? undefined,
+    );
     this.effects = new EffectGateway(this.store, this.workers, (sequence, workItemId) =>
       this.publishEvent(sequence, workItemId),
     );
@@ -350,6 +368,7 @@ export class ControlPlane {
     this.routerTimer = null;
     this.effectTimer = null;
     await this.stopSuperAgent();
+    await this.models.close();
     this.router.offline(this.routerId);
     this.workerNodes.close();
     this.hub?.close();
@@ -1259,6 +1278,13 @@ export class ControlPlane {
             throw new AccountAuthError(400, "EMPTY_PATCH", "没有需要更新的用户字段");
           }
           this.json(response, 200, { user });
+          return;
+        }
+        if (url.pathname === "/api/v1/admin/models" && request.method === "POST") {
+          const input = (await this.readJson(request)) as { command?: unknown };
+          if (!input || typeof input !== "object" || input.command === undefined) throw new Error("模型命令不能为空");
+          const result = await this.models.execute(input.command);
+          this.json(response, 200, { result });
           return;
         }
         if (url.pathname === "/api/v1/admin/integrations" && request.method === "POST") {

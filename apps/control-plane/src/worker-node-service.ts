@@ -51,6 +51,7 @@ export class WorkerNodeService {
     private readonly workers: WorkerStore,
     private readonly router: RouterStore,
     private readonly enabled: () => boolean = () => true,
+    private readonly model: () => import("@spcode/shared").ModelRef | undefined = () => undefined,
   ) {}
 
   start(): void {
@@ -455,6 +456,7 @@ export class WorkerNodeService {
         attempt,
         role,
         baseSha: plan?.baseSha ?? item.baseSha,
+        model: this.model(),
         ...(this.recoveryBundle(item.id) ? { recoveryBundle: this.recoveryBundle(item.id)! } : {}),
       };
       connection.send(JSON.stringify({ type: "worker.assignment", assignment }));

@@ -1,3 +1,5 @@
+import { type ModelPricingOverrides, sanitizeModelPricing } from "./index.js";
+
 /**
  * Super Agent 控制面 wire 协议。
  *
@@ -273,6 +275,10 @@ export interface SuperAgentConfig {
   adminOperatorOpenId: string;
   repositories: SuperAgentRepositoryConfig[];
   model: { provider: string; modelId: string } | null;
+  modelCatalogAutoSync: boolean;
+  disabledProviders: string[];
+  disabledModels: string[];
+  modelPricing: ModelPricingOverrides;
   localWorkerEnabled: boolean;
   nginxRoot: string;
   deploymentRoot: string;
@@ -306,6 +312,10 @@ export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
   adminOperatorOpenId: "",
   repositories: [],
   model: null,
+  modelCatalogAutoSync: true,
+  disabledProviders: [],
+  disabledModels: [],
+  modelPricing: {},
   localWorkerEnabled: false,
   nginxRoot: "",
   deploymentRoot: "",
@@ -382,6 +392,10 @@ export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
     adminOperatorOpenId: typeof value.adminOperatorOpenId === "string" ? value.adminOperatorOpenId.trim() : "",
     repositories: repositories.slice(0, 50),
     model: provider && modelId ? { provider, modelId } : null,
+    modelCatalogAutoSync: value.modelCatalogAutoSync !== false,
+    disabledProviders: stringList(value.disabledProviders, 500),
+    disabledModels: stringList(value.disabledModels, 2000),
+    modelPricing: sanitizeModelPricing(value.modelPricing),
     localWorkerEnabled: value.localWorkerEnabled === true,
     nginxRoot: typeof value.nginxRoot === "string" ? value.nginxRoot.trim() : "",
     deploymentRoot: typeof value.deploymentRoot === "string" ? value.deploymentRoot.trim() : "",

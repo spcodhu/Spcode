@@ -310,6 +310,15 @@ export class ControlClient {
     });
   }
 
+  /** Super Agent 原生 Pi 模型管理；仅 admin 路由可用，响应不包含 API Key。 */
+  async modelCommand<T = unknown>(command: unknown): Promise<T> {
+    const envelope = await this.request<{ result: T }>("/api/v1/admin/models", {
+      method: "POST",
+      body: JSON.stringify({ command }),
+    });
+    return envelope.result;
+  }
+
   async desktopInvoke<T = unknown>(method: string, args: unknown[] = []): Promise<T> {
     const envelope = await this.request<{ result: T }>("/api/v1/desktop/invoke", {
       method: "POST",

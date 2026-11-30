@@ -14,6 +14,7 @@ import { AccountAccess } from "./AccountAccess";
 import { Icon } from "./Icon";
 import { IntegrationSettings } from "./IntegrationSettings";
 import { SuperAgentDigest } from "./SuperAgentDigest";
+import { SuperAgentModels } from "./SuperAgentModels";
 import { SuperAgentOperations } from "./SuperAgentOperations";
 import { SuperAgentSettings } from "./SuperAgentSettings";
 import { UserManagement } from "./UserManagement";
@@ -704,6 +705,7 @@ export function SuperAgentPage() {
         {tab === "settings" && isAdmin && (
           <>
             <SuperAgentSettings config={config} snapshot={snapshot} busy={busy} execute={execute} />
+            <SuperAgentModels config={config} execute={execute} />
             <IntegrationSettings client={client} config={config} onChanged={refresh} />
           </>
         )}

@@ -102,6 +102,12 @@ describe("公网内置账号 / TLS / Origin / 限流", () => {
       }),
     });
     expect(denied.status).toBe(403);
+    const modelDenied = await fetch(`${app.origin}/api/v1/admin/models`, {
+      method: "POST",
+      headers: app.headers({ Cookie: viewerCookie }),
+      body: JSON.stringify({ command: { type: "models.catalog" } }),
+    });
+    expect(modelDenied.status).toBe(403);
 
     const operatorPassword = await app.createUser("operator-1", "operator");
     const operatorCookie = await app.userCookie("operator-1", operatorPassword);

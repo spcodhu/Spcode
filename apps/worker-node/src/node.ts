@@ -264,6 +264,7 @@ export class WorkerNodeApp {
           } satisfies ManagedWorkItem,
           workspace,
           plan,
+          model: assignment.model,
         },
         (eventSeq, eventType, payload) => {
           seq = Math.max(seq, eventSeq);

@@ -28,8 +28,6 @@ export function SuperAgentSettings({
   const [adminChatId, setAdminChatId] = useState("");
   const [adminOperatorOpenId, setAdminOperatorOpenId] = useState("");
   const [repositories, setRepositories] = useState("[]");
-  const [provider, setProvider] = useState("");
-  const [modelId, setModelId] = useState("");
   const [error, setError] = useState("");
   const [confirmStop, setConfirmStop] = useState(false);
   const [confirmRestart, setConfirmRestart] = useState(false);
@@ -58,8 +56,6 @@ export function SuperAgentSettings({
     setAdminChatId(config.adminChatId);
     setAdminOperatorOpenId(config.adminOperatorOpenId);
     setRepositories(JSON.stringify(config.repositories, null, 2));
-    setProvider(config.model?.provider ?? "");
-    setModelId(config.model?.modelId ?? "");
   }, [config]);
 
   const save = async () => {
@@ -88,7 +84,6 @@ export function SuperAgentSettings({
           adminChatId: adminChatId.trim(),
           adminOperatorOpenId: adminOperatorOpenId.trim(),
           repositories: parsed,
-          model: provider.trim() && modelId.trim() ? { provider: provider.trim(), modelId: modelId.trim() } : null,
         },
       });
       dirty.current = false;
@@ -171,8 +166,6 @@ export function SuperAgentSettings({
           <TextField label={t("settings.digestChat")} value={digestChatId} onChange={edit(setDigestChatId)} mono />
           <TextField label={t("settings.dailyTime")} value={dailyTime} onChange={edit(setDailyTime)} mono />
           <TextField label={t("settings.timezone")} value={timezone} onChange={edit(setTimezone)} mono />
-          <TextField label={t("settings.provider")} value={provider} onChange={edit(setProvider)} mono />
-          <TextField label={t("settings.model")} value={modelId} onChange={edit(setModelId)} mono />
         </div>
 
         <div className="mt-4 grid gap-4 md:grid-cols-2">

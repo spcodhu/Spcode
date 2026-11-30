@@ -9,6 +9,7 @@ import type {
 import { validateModelInput } from "@spcode/shared";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useModelBackend } from "./model-backend";
 import { Modal } from "./ui/Modal";
 import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
@@ -31,6 +32,7 @@ export function ModelDiscoveryModal({
   onImported: () => void;
 }) {
   const { t } = useTranslation("settings");
+  const { command } = useModelBackend();
   const fieldId = useId();
   const [models, setModels] = useState<DiscoveredModel[]>([]);
   const [loading, setLoading] = useState(true);
@@ -55,7 +57,7 @@ export function ModelDiscoveryModal({
     setImportResult(null);
     setSelected(new Set());
     try {
-      const result = await window.spcode.command<ModelDiscoveryResult>({
+      const result = await command<ModelDiscoveryResult>({
         type: "models.discoverModels",
         payload: { provider: provider.provider },
       });
@@ -68,7 +70,7 @@ export function ModelDiscoveryModal({
     } finally {
       setLoading(false);
     }
-  }, [provider.provider]);
+  }, [provider.provider, command]);
 
   useEffect(() => {
     void load();
@@ -124,7 +126,7 @@ export function ModelDiscoveryModal({
       ];
     });
     try {
-      const result = await window.spcode.command<ModelImportResult>({
+      const result = await command<ModelImportResult>({
         type: "models.importModels",
         payload: { provider: provider.provider, models: payload },
       });

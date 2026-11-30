@@ -1,3 +1,4 @@
+import type { ModelRef } from "./index.js";
 import type { AttemptSnapshot, PlanRevision, WorkerRole, WorkerWorkReport, WorkItem } from "./superagent.js";
 
 export const WORKER_NODE_PROTOCOL_VERSION = 1 as const;
@@ -42,6 +43,7 @@ export interface WorkerAssignment {
   attempt: AttemptSnapshot;
   role: WorkerRole;
   baseSha: string | null;
+  model?: ModelRef;
   recoveryBundle?: RecoveryBundle;
 }
 
