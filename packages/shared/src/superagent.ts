@@ -25,6 +25,7 @@ export const WORK_ITEM_STATES = [
 export type WorkItemState = (typeof WORK_ITEM_STATES)[number];
 export type DesiredState = "ACTIVE" | "STOPPED";
 export type PlanStatus = "PENDING" | "APPROVED" | "SUPERSEDED" | "REJECTED";
+export type WorkItemKind = "TASK" | "QUESTION" | "RESEARCH";
 
 export interface WorkItem {
   id: string;
@@ -32,6 +33,8 @@ export interface WorkItem {
   repo: string;
   title: string;
   request: string;
+  /** 旧快照缺省 TASK；QUESTION/RESEARCH 走免计划审批的只读 respond 通道。 */
+  kind?: WorkItemKind;
   status: WorkItemState;
   desiredState: DesiredState;
   currentPlanId: string | null;
@@ -66,7 +69,7 @@ export interface PlanRevision {
   createdAt: number;
 }
 
-export type WorkerRole = "plan" | "execute";
+export type WorkerRole = "plan" | "execute" | "respond";
 
 export interface WorkerTestEvidence {
   command: string;

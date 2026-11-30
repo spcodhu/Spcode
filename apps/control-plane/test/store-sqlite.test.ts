@@ -95,8 +95,25 @@ describe("SQLite SuperAgent 事实库", () => {
     const reopened = new SqliteSuperAgentStore(file);
     expect(reopened.snapshot().workItems[0]?.status).toBe("AWAITING_PLAN_APPROVAL");
     expect(reopened.db.prepare("PRAGMA foreign_keys").get()!.foreign_keys).toBe(1);
-    expect(reopened.db.prepare("PRAGMA user_version").get()!.user_version).toBe(7);
+    expect(reopened.db.prepare("PRAGMA user_version").get()!.user_version).toBe(8);
     expect(String(reopened.db.prepare("PRAGMA journal_mode").get()!.journal_mode).toLowerCase()).toBe("wal");
+    reopened.close();
+  });
+
+  it("既有 v7 数据库升级后旧工作项仍必须审批", () => {
+    const db = store();
+    const file = db.file;
+    const { workItemId } = db.execute(create("req_v7"), "local-device");
+    db.db.exec("ALTER TABLE work_items DROP COLUMN kind");
+    db.db.exec("PRAGMA user_version = 7");
+    db.close();
+
+    const reopened = new SqliteSuperAgentStore(file);
+    expect(reopened.db.prepare("PRAGMA user_version").get()!.user_version).toBe(8);
+    expect(reopened.snapshot().workItems.find((item) => item.id === workItemId)).toMatchObject({
+      kind: "TASK",
+      status: "PLANNING",
+    });
     reopened.close();
   });
 

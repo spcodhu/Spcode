@@ -115,13 +115,18 @@ export class WorkerManager {
 
   async recover(): Promise<void> {
     for (const attempt of this.options.workers.listActiveAttempts()) {
-      if (attempt.role === "plan") this.options.workers.releasePlanningAfterCrash(attempt.id);
+      if (attempt.role !== "execute") this.options.workers.releasePlanningAfterCrash(attempt.id);
       else await this.recoverExecution(attempt.id);
     }
   }
 
   private async dispatch(item: ManagedWorkItem): Promise<void> {
-    const role = item.status === "PLANNING" ? "plan" : "execute";
+    const role =
+      item.kind === "QUESTION" || item.kind === "RESEARCH"
+        ? "respond"
+        : item.status === "PLANNING"
+          ? "plan"
+          : "execute";
     const budget = this.options.budgetUsd?.() ?? Number.POSITIVE_INFINITY;
     if (this.options.workers.costForWorkItem(item.id) >= budget) {
       this.options.workers.blockWithoutAttempt(item.id, `WorkItem 已达到模型预算上限 $${budget}`);
@@ -190,6 +195,22 @@ export class WorkerManager {
         return;
       }
 
+      if (role === "respond") {
+        const response = outcome.report;
+        if (!response) throw new Error("只读 Worker 未调用 ReportWork");
+        this.options.workers.recordReport(attempt.id, attempt.fence, response);
+        if (response.status === "ready") this.options.workers.completeResponse(attempt.id, attempt.fence, response);
+        else {
+          this.options.workers.setStatus(
+            attempt.id,
+            attempt.fence,
+            response.status === "failed" ? "FAILED" : "BLOCKED",
+            response.summary,
+          );
+          this.options.workers.finishAttempt(attempt.id, attempt.fence, "FAILED");
+        }
+        return;
+      }
       const report = outcome.report;
       if (!report) throw new Error("执行 Worker 未调用 ReportWork");
       this.options.workers.recordReport(attempt.id, attempt.fence, report);
@@ -242,10 +263,10 @@ export class WorkerManager {
       const current = this.options.workers.getItem(item.id);
       if (current.activeAttemptId !== attempt.id) return;
       if (error instanceof GitWorkspaceError && error.code === "UNEXPECTED_HEAD") {
-        if (role === "plan") this.options.workers.releasePlanningAfterCrash(attempt.id);
+        if (role !== "execute") this.options.workers.releasePlanningAfterCrash(attempt.id);
         else await this.recoverExecution(attempt.id);
       } else if (/Worker 异常退出|Worker ready 超时|Worker 已停止/.test(String(error))) {
-        if (role === "plan") this.options.workers.releasePlanningAfterCrash(attempt.id);
+        if (role !== "execute") this.options.workers.releasePlanningAfterCrash(attempt.id);
         else await this.recoverExecution(attempt.id);
       } else if (current.status === "COMMITTING" || current.status === "RECOVERING") {
         await this.recoverExecution(attempt.id);

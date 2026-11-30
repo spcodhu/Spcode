@@ -1,4 +1,4 @@
-import type { AttemptSnapshot, PlanRevision, WorkerWorkReport, WorkItem } from "./superagent.js";
+import type { AttemptSnapshot, PlanRevision, WorkerRole, WorkerWorkReport, WorkItem } from "./superagent.js";
 
 export const WORKER_NODE_PROTOCOL_VERSION = 1 as const;
 
@@ -40,7 +40,7 @@ export interface WorkerAssignment {
   workItem: WorkItem;
   plan: PlanRevision | null;
   attempt: AttemptSnapshot;
-  role: "plan" | "execute";
+  role: WorkerRole;
   baseSha: string | null;
   recoveryBundle?: RecoveryBundle;
 }

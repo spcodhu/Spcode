@@ -285,6 +285,17 @@ export class WorkerNodeApp {
         });
         return;
       }
+      if (assignment.role === "respond") {
+        if (!outcome.report) throw new Error("只读 Worker 未返回结构化报告");
+        this.send({
+          type: "worker.complete",
+          attemptId: attempt.id,
+          fence: attempt.fence,
+          report: outcome.report,
+          logArtifactId,
+        });
+        return;
+      }
       if (!outcome.report || !plan) throw new Error("执行 Worker 未返回结构化报告");
       if (outcome.report.status !== "ready") {
         this.send({

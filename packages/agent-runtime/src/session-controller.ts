@@ -272,6 +272,7 @@ export interface SessionControllerOptions {
 
 export class SessionController {
   private running = false;
+  private workerRole: import("@spcode/shared/superagent").WorkerRole | null = null;
   private distiller: MemoryDistiller | null = null;
   /** 每次用户 prompt 一棵子任务树；steering/续跑不重置 */
   taskRuntime!: TaskRuntime;
@@ -338,7 +339,9 @@ export class SessionController {
 You are executing inside an isolated worktree under an approved control-plane workflow. Do not run any Git write command, do not modify branches/refs/index, and do not push. Task, MCP, automatic memory, and title automation are unavailable. ${
           opts.worker.role === "execute"
             ? "Implement only the approved plan, run its verification commands, then call ReportWork exactly once with structured test evidence and a suggested local commit message. Never claim success from prose alone."
-            : "Perform read-only research and finish with WritePlan. Include explicit baseSha, change scope, verification commands, commit/publish/effect intent, and risks in the plan."
+            : opts.worker.role === "respond"
+              ? "Answer the question or perform read-only research. Never modify files, Git state, or external systems. Call ReportWork exactly once with status=ready, the complete answer in summary, tests=[], and no commitMessage."
+              : "Perform read-only research and finish with WritePlan. Include explicit baseSha, change scope, verification commands, commit/publish/effect intent, and risks in the plan."
         }`
       : "";
     // RenameSession 触发探针：模型主动改名后置位，兜底生成器据此让位
@@ -434,7 +437,7 @@ You are executing inside an isolated worktree under an approved control-plane wo
       ...new Set([
         ...baseTools.filter((name) => !opts.worker || !["Task", "RenameSession", "GenerateImage"].includes(name)),
         ...(imageGenReady && !opts.worker ? ["GenerateImage"] : []),
-        ...(opts.worker?.role === "execute" ? ["ReportWork"] : []),
+        ...(opts.worker?.role === "execute" || opts.worker?.role === "respond" ? ["ReportWork"] : []),
         ...mcpTools.map((tool) => tool.name),
       ]),
     ];
@@ -508,7 +511,9 @@ You are executing inside an isolated worktree under an approved control-plane wo
         // 生图：始终注册，是否活跃由 normalModeTools 门控（未配置时模型看不到它）
         createImageGenTool({ cwd, getConfig: () => opts.getImageGenConfig?.() ?? null }),
         createTodoWriteTool(opts.emitTodo),
-        ...(opts.worker?.role === "execute" ? [createReportWorkTool(opts.worker.onReport)] : []),
+        ...(opts.worker?.role === "execute" || opts.worker?.role === "respond"
+          ? [createReportWorkTool(opts.worker.onReport)]
+          : []),
         createAskUserQuestionTool(opts.sessionId, opts.askQuestion),
         createWritePlanTool({
           plansDir: join(opts.agentDir, "..", "plans"),
@@ -561,6 +566,7 @@ You are executing inside an isolated worktree under an approved control-plane wo
       }),
     );
     ctl.taskRuntime = taskRuntime;
+    ctl.workerRole = opts.worker?.role ?? null;
     ctl.taskTool = taskTool;
     ctl.planModeRef = planModeRef;
 
@@ -598,13 +604,18 @@ You are executing inside an isolated worktree under an approved control-plane wo
     planModeRef.current = initialPlanMode;
     session.setActiveToolsByName(
       initialPlanMode
-        ? PLAN_MODE_TOOLS.filter((name) => !opts.worker || name !== "RenameSession")
+        ? opts.worker?.role === "respond"
+          ? [...PLAN_MODE_TOOLS.filter((name) => !["RenameSession", "WritePlan"].includes(name)), "ReportWork"]
+          : PLAN_MODE_TOOLS.filter((name) => !opts.worker || name !== "RenameSession")
         : ctl.normalModeTools,
     );
     if (initialPlanMode) {
       await session.sendCustomMessage({
         customType: PLAN_MODE_CUSTOM_TYPE,
-        content: PLAN_MODE_ON_MESSAGE,
+        content:
+          opts.worker?.role === "respond"
+            ? "Read-only response mode: research and answer without modifications. Finish by calling ReportWork with the complete answer in summary; do not call WritePlan."
+            : PLAN_MODE_ON_MESSAGE,
         display: false,
       });
     }
@@ -717,10 +728,21 @@ You are executing inside an isolated worktree under an approved control-plane wo
     if (this.planMode === enabled) return;
     this.planMode = enabled;
     this.planModeRef.current = enabled;
-    this.session.setActiveToolsByName(enabled ? PLAN_MODE_TOOLS : this.normalModeTools);
+    this.session.setActiveToolsByName(
+      enabled
+        ? this.workerRole === "respond"
+          ? [...PLAN_MODE_TOOLS.filter((name) => !["RenameSession", "WritePlan"].includes(name)), "ReportWork"]
+          : PLAN_MODE_TOOLS
+        : this.normalModeTools,
+    );
     await this.session.sendCustomMessage({
       customType: PLAN_MODE_CUSTOM_TYPE,
-      content: enabled ? PLAN_MODE_ON_MESSAGE : PLAN_MODE_OFF_MESSAGE,
+      content:
+        this.workerRole === "respond" && enabled
+          ? "Read-only response mode: research and answer without modifications. Finish by calling ReportWork with the complete answer in summary; do not call WritePlan."
+          : enabled
+            ? PLAN_MODE_ON_MESSAGE
+            : PLAN_MODE_OFF_MESSAGE,
       display: false,
     });
     this.emitPlanMode(enabled);

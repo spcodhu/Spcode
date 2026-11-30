@@ -30,7 +30,17 @@ async function prompt(command: Extract<HostCommand, { type: "session.prompt" }>)
     );
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
-  if (role === "plan") {
+  if (role === "respond") {
+    process.send?.({
+      type: "session.workReport",
+      sessionId: workItemId,
+      report: {
+        status: "ready",
+        summary: "Fake Worker 只读回答已完成",
+        tests: [],
+      },
+    });
+  } else if (role === "plan") {
     const planPath = join(home, "plans", `${workItemId}.md`);
     mkdirSync(join(home, "plans"), { recursive: true });
     writeFileSync(

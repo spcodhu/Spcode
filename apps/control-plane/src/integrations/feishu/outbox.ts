@@ -92,11 +92,15 @@ export class OutboxDispatcher {
     switch (record.kind) {
       case "digest.card":
         return this.api.sendCard(record.conversationId, this.digestCard(payload));
-      case "group.accepted":
+      case "group.accepted": {
+        const automatic = payload.kind === "QUESTION" || payload.kind === "RESEARCH";
         return this.api.replyText(
           payload.replyToMessageId,
-          `已受理，WorkItem ${payload.workItemId}。将先只读生成计划，批准后才执行。`,
+          automatic
+            ? `已识别为${payload.kind === "RESEARCH" ? "只读调研" : "简单问答"}，WorkItem ${payload.workItemId} 无需计划批准，Worker 已开始处理。`
+            : `已受理，WorkItem ${payload.workItemId}。将先只读生成计划，批准后才执行。`,
         );
+      }
       case "workitem.accepted":
         return this.api.sendText(
           record.conversationId,
@@ -133,6 +137,12 @@ export class OutboxDispatcher {
         return row.message_id;
       }
       case "workitem.completed":
+        if (payload.kind === "QUESTION" || payload.kind === "RESEARCH") {
+          return this.api.sendText(
+            record.conversationId,
+            `${payload.kind === "RESEARCH" ? "调研" : "问答"}已完成：${payload.title}\n\n${payload.summary || "请在工作台查看结果。"}`,
+          );
+        }
         return this.api.sendText(
           record.conversationId,
           `WorkItem ${payload.workItemId} 已完成。\n本地 commit：${payload.commitSha}\n验证：${payload.tests ?? "见工作台"}\n不会自动 push 或 merge。`,

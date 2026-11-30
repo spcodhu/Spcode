@@ -93,8 +93,10 @@ function respond(id: string, success: boolean, data?: unknown, error?: string): 
 
 const SPCODE_HOME = resolveSpcodeHome();
 const AGENT_DIR = join(SPCODE_HOME, "agent");
-const WORKER_ROLE: "plan" | "execute" | null =
-  process.env.SPCODE_WORKER_ROLE === "plan" || process.env.SPCODE_WORKER_ROLE === "execute"
+const WORKER_ROLE: "plan" | "execute" | "respond" | null =
+  process.env.SPCODE_WORKER_ROLE === "plan" ||
+  process.env.SPCODE_WORKER_ROLE === "execute" ||
+  process.env.SPCODE_WORKER_ROLE === "respond"
     ? process.env.SPCODE_WORKER_ROLE
     : null;
 

@@ -1,6 +1,13 @@
 import type { PlanRevision, WorkItem } from "@spcode/shared/superagent";
 import { describe, expect, it } from "vitest";
-import { assertPlanApproval, assertTransition, canTransition, holdsExecutionLease, isAuthorizedSource } from "../src/index.js";
+import {
+  assertPlanApproval,
+  assertTransition,
+  canTransition,
+  classifyFeishuIntent,
+  holdsExecutionLease,
+  isAuthorizedSource,
+} from "../src/index.js";
 
 const workItem: WorkItem = {
   id: "wi_1",
@@ -65,6 +72,20 @@ describe("计划审批 Gate", () => {
         presentedPlanHash: "abc",
       }),
     ).toThrow(/current/);
+  });
+});
+
+describe("飞书意图分桶", () => {
+  it("问候、简单问题和只读调研免审批，修改与外向动作仍走 TASK", () => {
+    expect(classifyFeishuIntent("你好")).toBe("GREETING");
+    expect(classifyFeishuIntent("Hello!")).toBe("GREETING");
+    expect(classifyFeishuIntent("什么是 Worker Node？")).toBe("QUESTION");
+    expect(classifyFeishuIntent("1 + 1 = ?")).toBe("QUESTION");
+    expect(classifyFeishuIntent("只读调研一下当前的 Worker 调度链")).toBe("RESEARCH");
+    expect(classifyFeishuIntent("Compare the two routers")).toBe("RESEARCH");
+    expect(classifyFeishuIntent("修复 Worker 状态")).toBe("TASK");
+    expect(classifyFeishuIntent("调研后修改并部署")).toBe("TASK");
+    expect(classifyFeishuIntent("push this branch")).toBe("TASK");
   });
 });
 

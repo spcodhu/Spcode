@@ -186,7 +186,7 @@ export class NodeWorkerRunner implements WorkerRunner {
             sessionId: input.item.id,
             sessionFile: input.item.workerSessionFile,
             cwd: input.workspace.worktreePath,
-            planMode: input.attempt.role === "plan",
+            planMode: input.attempt.role !== "execute",
             permissionMode: "auto",
           },
         });
@@ -202,7 +202,7 @@ export class NodeWorkerRunner implements WorkerRunner {
           },
         });
       }
-      if (input.attempt.role === "plan") {
+      if (input.attempt.role !== "execute") {
         await call({ type: "session.setPlanMode", payload: { sessionId: input.item.id, enabled: true } });
       }
       if (info.sessionFile && info.sessionFile !== input.item.workerSessionFile) {
@@ -214,6 +214,14 @@ export class NodeWorkerRunner implements WorkerRunner {
           payload: {
             sessionId: input.item.id,
             text: `请为以下授权工作生成只读计划。仓库：${input.item.repo}\nbaseSha：${input.workspace.baseSha}\n需求：${input.item.request}\n\n计划必须包含 Markdown 二级标题“验证命令”和“拟改范围”，验证命令每行一条、必须真实可执行；同时说明 commit/publish/effect 意图与风险。只读调研结束后调用 WritePlan，禁止修改仓库。`,
+          },
+        });
+      } else if (input.attempt.role === "respond") {
+        await call({
+          type: "session.prompt",
+          payload: {
+            sessionId: input.item.id,
+            text: `请直接回答以下${input.item.kind === "RESEARCH" ? "只读调研" : "问题"}。仓库：${input.item.repo}\n\n${input.item.request}\n\n可以阅读代码、检索资料和进行只读命令，但禁止修改任何文件、Git 状态或外部系统。完成后必须调用一次 ReportWork：status=ready，summary 写完整中文答案，tests=[]，不要提供 commitMessage。`,
           },
         });
       } else {

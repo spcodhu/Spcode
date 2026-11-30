@@ -154,6 +154,46 @@ describe("飞书授权群 @ Gate", () => {
   });
 });
 
+describe("飞书 Gate 免审批通道", () => {
+  it("问候直接回复，不创建 WorkItem 或审批", async () => {
+    const { base, gateway, api, store } = fixture();
+    const result = await gateway.handleMessage({ ...groupMessage("hello"), text: "@_user_1 你好" });
+    expect(result).toMatchObject({ created: false, intent: "GREETING" });
+    expect(base.snapshot().workItems).toHaveLength(0);
+    expect(store.listOutbox()).toHaveLength(0);
+    expect(api.messages).toHaveLength(1);
+    expect(String(api.messages[0]!.content)).toContain("可以直接提问");
+  });
+
+  it("简单问题和只读调研直接进入 QUEUED，代码任务仍先计划审批", async () => {
+    const { base, gateway } = fixture();
+    const question = await gateway.handleMessage({
+      ...groupMessage("question"),
+      text: "@_user_1 owner/repo 什么是 Worker Node？",
+    });
+    const research = await gateway.handleMessage({
+      ...groupMessage("research"),
+      text: "@_user_1 owner/repo 请只读调研 Worker 调度链",
+    });
+    const task = await gateway.handleMessage(groupMessage("task"));
+    expect(question).toMatchObject({ created: true, intent: "QUESTION" });
+    expect(research).toMatchObject({ created: true, intent: "RESEARCH" });
+    expect(task).toMatchObject({ created: true, intent: "TASK" });
+    const items = base.snapshot().workItems;
+    expect(items.find((item) => item.id === question.workItemId)).toMatchObject({
+      kind: "QUESTION",
+      status: "QUEUED",
+      currentPlanId: null,
+    });
+    expect(items.find((item) => item.id === research.workItemId)).toMatchObject({
+      kind: "RESEARCH",
+      status: "QUEUED",
+    });
+    expect(items.find((item) => item.id === task.workItemId)).toMatchObject({ kind: "TASK", status: "PLANNING" });
+    expect(base.snapshot().plans).toHaveLength(0);
+  });
+});
+
 describe("飞书可配置性与 headless 回执", () => {
   it("授权配置为空时明确回执，并在日志显示 chatId/operatorOpenId", async () => {
     const { base, store, api, approvePlan } = fixture();

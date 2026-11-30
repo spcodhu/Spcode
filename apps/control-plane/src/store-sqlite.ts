@@ -9,6 +9,7 @@ import type {
   SuperAgentCommand,
   SuperAgentSnapshot,
   WorkItem,
+  WorkItemKind,
   WorkItemState,
 } from "@spcode/shared/superagent";
 import { assertPlanApproval, assertTransition } from "@spcode/superagent";
@@ -18,7 +19,7 @@ import type { ObjectArtifactBackend } from "./object-artifact-backend.js";
 import { migratePhase2Schema } from "./phase2-schema.js";
 import { migrateSourceSchema } from "./source-store.js";
 import { migrateWatchdogSchema } from "./watchdog-store.js";
-import { migrateWorkerSchema } from "./worker-store.js";
+import { migrateRespondSchema, migrateWorkerSchema } from "./worker-store.js";
 
 export const SQLITE_BASE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS metadata (
@@ -246,6 +247,7 @@ interface WorkItemRow {
   diff_artifact_id?: string | null;
   report_json?: string | null;
   last_error?: string | null;
+  kind?: WorkItemKind | null;
 }
 
 interface PlanRow {
@@ -281,6 +283,7 @@ function workItemFromRow(row: WorkItemRow): WorkItem {
     repo: row.repo,
     title: row.title,
     request: row.request_text,
+    kind: row.kind ?? "TASK",
     status: row.status,
     desiredState: row.desired_state,
     currentPlanId: row.current_plan_id,
@@ -342,6 +345,7 @@ export interface SourceWorkItemInput {
   repo: string;
   title: string;
   request: string;
+  kind?: WorkItemKind;
   threadExternalId?: string;
 }
 
@@ -362,7 +366,7 @@ export class SqliteSuperAgentStore {
 
   private migrate(): void {
     const version = this.db.prepare("PRAGMA user_version").get() as { user_version: number };
-    if (version.user_version > 7) throw new Error(`控制面数据库版本 ${version.user_version} 高于当前程序支持的版本 7`);
+    if (version.user_version > 8) throw new Error(`控制面数据库版本 ${version.user_version} 高于当前程序支持的版本 8`);
     if (version.user_version === 0) {
       this.db.exec(SQLITE_BASE_SCHEMA);
       this.db.exec("PRAGMA user_version = 1");
@@ -373,6 +377,7 @@ export class SqliteSuperAgentStore {
     migrateWatchdogSchema(this.db);
     migratePhase2Schema(this.db);
     migrateAccountSchema(this.db);
+    migrateRespondSchema(this.db);
   }
 
   close(): void {
@@ -494,11 +499,13 @@ export class SqliteSuperAgentStore {
           input.request,
           now,
         );
+      const kind = input.kind ?? "TASK";
+      const initialStatus = kind === "TASK" ? "PLANNING" : "QUEUED";
       this.db
         .prepare(
-          "INSERT INTO work_items(id, trigger_id, repo, title, request_text, status, desired_state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'PLANNING', 'ACTIVE', ?, ?)",
+          "INSERT INTO work_items(id, trigger_id, repo, title, request_text, status, desired_state, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?)",
         )
-        .run(workItemId, triggerId, input.repo, input.title, input.request, now, now);
+        .run(workItemId, triggerId, input.repo, input.title, input.request, initialStatus, kind, now, now);
       this.db
         .prepare("INSERT INTO threads(id, source, external_id, work_item_id, created_at) VALUES (?, ?, ?, ?, ?)")
         .run(`th_${randomUUID()}`, input.source, input.threadExternalId ?? input.containerId, workItemId, now);
@@ -509,7 +516,11 @@ export class SqliteSuperAgentStore {
         .run(`ap_${randomUUID()}`, triggerId, input.payloadHash, input.actorId, now);
       beforeCommit?.(workItemId, triggerId);
       const eventId = this.recordEvent(workItemId, "source.trigger");
-      this.recordAudit(workItemId, input.actorId, "source.trigger", input.payloadHash, { source: input.source });
+      this.recordAudit(workItemId, input.actorId, "source.trigger", input.payloadHash, {
+        source: input.source,
+        kind,
+        approvalRequired: kind === "TASK",
+      });
       return { eventId, workItemId, triggerId, created: true };
     });
   }

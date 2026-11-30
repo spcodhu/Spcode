@@ -432,7 +432,12 @@ export class WorkerNodeService {
       .filter((item) => configuration.repos.length === 0 || configuration.repos.includes(item.repo))
       .slice(0, capacity);
     for (const item of items) {
-      const role = item.status === "PLANNING" ? "plan" : "execute";
+      const role =
+        item.kind === "QUESTION" || item.kind === "RESEARCH"
+          ? "respond"
+          : item.status === "PLANNING"
+            ? "plan"
+            : "execute";
       let attempt: import("@spcode/shared/superagent").AttemptSnapshot;
       try {
         attempt = this.workers.startAttempt(item.id, role);
@@ -483,6 +488,11 @@ export class WorkerNodeService {
       this.router.finish(attempt.id, nodeId, message.fence);
       return;
     }
+    if (attempt.role === "respond" && message.report.status === "ready") {
+      this.workers.completeResponse(attempt.id, attempt.fence, message.report);
+      this.router.finish(attempt.id, nodeId, message.fence);
+      return;
+    }
     if (message.report.status !== "ready") {
       this.workers.setStatus(
         attempt.id,
@@ -526,7 +536,7 @@ export class WorkerNodeService {
 
   private recoverAttempt(attemptId: string): void {
     const attempt = this.workers.getAttempt(attemptId);
-    if (attempt.role === "plan") {
+    if (attempt.role !== "execute") {
       this.workers.releasePlanningAfterCrash(attemptId);
       return;
     }

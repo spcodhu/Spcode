@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { AttemptSnapshot, PlanRevision } from "@spcode/shared/superagent";
+import type { AttemptSnapshot, PlanRevision, WorkerRole } from "@spcode/shared/superagent";
 import { afterEach, describe, expect, it } from "vitest";
 import { NodeWorkerRunner, type WorkerRunInput } from "../src/worker-runner.js";
 import type { ManagedWorkItem } from "../src/worker-store.js";
@@ -13,7 +13,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-function input(home: string, role: "plan" | "execute"): WorkerRunInput {
+function input(home: string, role: WorkerRole): WorkerRunInput {
   const worktreePath = join(home, `worktree-${role}`);
   mkdirSync(worktreePath, { recursive: true });
   const item = {
@@ -24,7 +24,8 @@ function input(home: string, role: "plan" | "execute"): WorkerRunInput {
     request: "验证 Node IPC",
     status: role === "plan" ? "PLANNING" : "RUNNING",
     desiredState: "ACTIVE",
-    currentPlanId: role === "plan" ? null : "pl_test",
+    kind: role === "respond" ? "QUESTION" : "TASK",
+    currentPlanId: role === "execute" ? "pl_test" : null,
     activeAttemptId: `at_${role}`,
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -39,7 +40,7 @@ function input(home: string, role: "plan" | "execute"): WorkerRunInput {
   } as ManagedWorkItem;
   const attempt = {
     id: `at_${role}`,
-    runId: role === "plan" ? null : "run_test",
+    runId: role === "execute" ? "run_test" : null,
     workItemId: item.id,
     fence: 1,
     role,
@@ -92,6 +93,12 @@ describe("NodeWorkerRunner 独立进程 IPC", () => {
     expect(readFileSync(join(home, "worktree-execute", "superagent-result.md"), "utf8")).toContain("wi_execute");
     await execution.stop();
     expect(existsSync(join(home, "fake-sessions", "wi_execute.jsonl"))).toBe(true);
+
+    const responding = await runner.start(input(home, "respond"), () => {});
+    const answer = await responding.done;
+    expect(answer.report).toMatchObject({ status: "ready", summary: "Fake Worker 只读回答已完成", tests: [] });
+    expect(existsSync(join(home, "worktree-respond", "superagent-result.md"))).toBe(false);
+    await responding.stop();
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
   });
 

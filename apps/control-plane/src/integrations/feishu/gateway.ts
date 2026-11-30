@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isAuthorizedSource } from "@spcode/superagent";
+import { classifyFeishuIntent, isAuthorizedSource, isAutoApprovedIntent } from "@spcode/superagent";
 import type { SourceStore } from "../../source-store.js";
 import type { FeishuApi, FeishuCardAction, FeishuInboundMessage } from "./api.js";
 
@@ -41,7 +41,9 @@ export class FeishuGateway {
     await this.api.stop();
   }
 
-  async handleMessage(message: FeishuInboundMessage): Promise<{ workItemId?: string; created: boolean }> {
+  async handleMessage(
+    message: FeishuInboundMessage,
+  ): Promise<{ workItemId?: string; created: boolean; intent?: ReturnType<typeof classifyFeishuIntent> }> {
     if (message.chatType === "p2p") {
       await this.privateMessage?.(message);
       return { created: false };
@@ -89,6 +91,15 @@ export class FeishuGateway {
       .replace(/\s+/g, " ")
       .trim();
     if (!text) return { created: false };
+    const intent = classifyFeishuIntent(text);
+    console.info(`[feishu] 意图分类 intent=${intent} autoApproved=${isAutoApprovedIntent(intent)}`);
+    if (intent === "GREETING") {
+      await this.api.replyText(
+        message.messageId,
+        "你好！我是 Spcode Super Agent。可以直接提问或让我做只读调研；涉及代码修改时，我会先生成计划并等待批准。",
+      );
+      return { created: false, intent };
+    }
     const explicitRepo = text.match(/(?:^|\s)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:\s|$)/)?.[1];
     const repo = explicitRepo ?? config.repoForChat?.(message.chatId) ?? config.defaultRepo;
     try {
@@ -99,6 +110,7 @@ export class FeishuGateway {
         operatorId: message.operatorOpenId,
         text,
         repo,
+        kind: isAutoApprovedIntent(intent) ? intent : "TASK",
         ...(message.createTime === undefined ? {} : { createTime: message.createTime }),
         ...(message.rootId ? { rootId: message.rootId } : {}),
         ...(message.threadId ? { threadId: message.threadId } : {}),
@@ -107,7 +119,7 @@ export class FeishuGateway {
       console.info(
         `[feishu] Gate 通过 workItemId=${result.workItemId ?? "-"} created=${result.created} chatId=${message.chatId}`,
       );
-      return result;
+      return { ...result, intent };
     } catch (error) {
       console.error(`[feishu] 创建 WorkItem 失败 chatId=${message.chatId}`, error);
       throw error;

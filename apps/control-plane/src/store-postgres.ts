@@ -116,6 +116,7 @@ function postgresSchema(): string {
     ALTER TABLE work_items ADD COLUMN IF NOT EXISTS report_json TEXT;
     ALTER TABLE work_items ADD COLUMN IF NOT EXISTS last_error TEXT;
     ALTER TABLE work_items ADD COLUMN IF NOT EXISTS diff_artifact_id TEXT;
+    ALTER TABLE work_items ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'TASK';
     ALTER TABLE digest_runs ADD COLUMN IF NOT EXISTS repo TEXT;
     ALTER TABLE digest_runs ADD COLUMN IF NOT EXISTS digest_hash TEXT;
     ALTER TABLE digest_runs ADD COLUMN IF NOT EXISTS item_count BIGINT NOT NULL DEFAULT 0;

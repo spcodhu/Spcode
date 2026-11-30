@@ -137,7 +137,7 @@ function userFromRow(row: UserRow): AccountUser {
 
 export function migrateAccountSchema(db: DatabaseSync): void {
   const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  if (version > 7) throw new Error(`控制面数据库版本 ${version} 高于当前程序支持的版本 7`);
+  if (version > 8) throw new Error(`控制面数据库版本 ${version} 高于当前程序支持的版本 8`);
   if (version >= 7) return;
   if (version !== 6) throw new Error("账号认证 schema 需要从 v6 迁移");
   db.exec("BEGIN IMMEDIATE");

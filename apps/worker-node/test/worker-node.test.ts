@@ -117,6 +117,35 @@ describe("三个真实 Worker Node", () => {
     const db = new SqliteSuperAgentStore(join(home, "control.sqlite"));
     expect(db.db.prepare("SELECT COUNT(DISTINCT node_id) AS n FROM worker_leases").get()!.n).toBe(3);
     expect(db.db.prepare("SELECT COUNT(*) AS n FROM worker_nodes WHERE status = 'ACTIVE'").get()!.n).toBe(3);
+    const response = db.createSourceWorkItem({
+      source: "feishu-group",
+      externalEventId: "event-remote-response",
+      triggerExternalId: "event-remote-response",
+      actorId: "user-1",
+      containerId: "chat-1",
+      payloadHash: "hash-remote-response",
+      payload: { text: "什么是 Worker Node？" },
+      repo: "owner/repo",
+      title: "远程只读问答",
+      request: "什么是 Worker Node？",
+      kind: "QUESTION",
+    });
     db.close();
+    for (;;) {
+      state = await snapshot();
+      if (state.workItems.find((item: { id: string }) => item.id === response.workItemId)?.status === "COMPLETED")
+        break;
+      if (Date.now() > deadline) throw new Error(`远程只读问答超时 ${JSON.stringify(state.workItems)}`);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    const answered = state.workItems.find((item: { id: string }) => item.id === response.workItemId);
+    expect(answered).toMatchObject({ kind: "QUESTION", commitSha: null, currentPlanId: null });
+    expect(answered.report.summary).toBe("Fake Worker 只读回答已完成");
+    expect(
+      state.attempts.find(
+        (attempt: { workItemId: string; role: string }) =>
+          attempt.workItemId === response.workItemId && attempt.role === "respond",
+      ),
+    ).toMatchObject({ runId: null, status: "COMPLETED" });
   }, 30_000);
 });

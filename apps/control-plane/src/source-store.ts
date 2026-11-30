@@ -351,6 +351,7 @@ export class SourceStore {
     operatorId: string;
     text: string;
     repo: string;
+    kind?: import("@spcode/shared/superagent").WorkItemKind;
     createTime?: number;
     rootId?: string;
     threadId?: string;
@@ -371,13 +372,19 @@ export class SourceStore {
         repo: input.repo,
         title: input.text.trim().slice(0, 100),
         request: input.text,
+        kind: input.kind ?? "TASK",
         threadExternalId: input.rootId ?? input.threadId ?? input.messageId,
       },
       (workItemId) => {
         this.insertOutbox({
           conversationId: input.chatId,
           kind: "group.accepted",
-          payload: { workItemId, replyToMessageId: input.messageId, text: input.text },
+          payload: {
+            workItemId,
+            replyToMessageId: input.messageId,
+            text: input.text,
+            kind: input.kind ?? "TASK",
+          },
         });
         if (input.createTime !== undefined) this.recordGroupMessageTime(input.chatId, input.createTime);
       },
@@ -443,9 +450,12 @@ export class SourceStore {
         payload = { ...payload, status: "APPROVED" };
       } else if (event.type === "workitem.completed") {
         kind = "workitem.completed";
-        const report = item.report_json ? parse<{ tests?: unknown[] }>(item.report_json) : {};
+        const report = item.report_json ? parse<{ tests?: unknown[]; summary?: string }>(item.report_json) : {};
         payload = {
           ...payload,
+          kind: item.kind ?? "TASK",
+          title: item.title,
+          summary: report.summary ?? "",
           commitSha: item.commit_sha,
           tests: report.tests?.map((test) => String(test)).join(", "),
         };

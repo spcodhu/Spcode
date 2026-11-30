@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SuperAgentEngine } from "@spcode/superagent";
@@ -27,6 +27,12 @@ class TestRunner implements WorkerRunner {
       if (input.attempt.role === "plan") {
         return {
           planContent: `# 计划\n\n${input.item.request}\n\n## 验证命令\n${this.verificationCommand}\n\n## 拟改范围\n- superagent-result.md\n`,
+          logPath: "test.log",
+        };
+      }
+      if (input.attempt.role === "respond") {
+        return {
+          report: { status: "ready" as const, summary: "这是只读调研结论", tests: [] },
           logPath: "test.log",
         };
       }
@@ -205,6 +211,34 @@ describe("WorkerManager 单机可信闭环", () => {
     const item = workers.getItem(workItemId);
     expect(item.commitSha).toBeNull();
     expect(item.report?.tests[0]).toMatchObject({ status: "failed", exitCode: 7 });
+  });
+
+  it("只读问答无需计划和批准，完成后不产生文件或 commit", async () => {
+    const { repo, store, workers, manager } = await fixture();
+    const source = store.createSourceWorkItem({
+      source: "feishu-group",
+      externalEventId: "event-readonly",
+      triggerExternalId: "event-readonly",
+      actorId: "user-1",
+      containerId: "chat-1",
+      payloadHash: "hash-readonly",
+      payload: { text: "调研 Worker" },
+      repo: "owner/repo",
+      title: "readonly",
+      request: "只读调研 Worker 调度链",
+      kind: "RESEARCH",
+    });
+    await manager.start();
+    await waitFor(() => workers.getItem(source.workItemId).status === "COMPLETED");
+    const item = workers.getItem(source.workItemId);
+    expect(item.kind).toBe("RESEARCH");
+    expect(item.report?.summary).toBe("这是只读调研结论");
+    expect(item.commitSha).toBeNull();
+    expect(store.snapshot().plans).toHaveLength(0);
+    expect(store.snapshot().attempts[0]).toMatchObject({ role: "respond", runId: null, status: "COMPLETED" });
+    expect(Number(store.db.prepare("SELECT COUNT(*) AS n FROM runs").get()!.n)).toBe(0);
+    expect(existsSync(join(item.worktreePath!, "readonly.md"))).toBe(false);
+    expect(execFileSync("git", ["status", "--porcelain"], { cwd: repo, encoding: "utf8" })).toBe("");
   });
 
   it("usage 达到预算后不再签发新 Attempt", async () => {

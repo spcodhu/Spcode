@@ -35,6 +35,7 @@ interface ItemRow {
   diff_json: string | null;
   report_json: string | null;
   last_error: string | null;
+  kind?: import("@spcode/shared/superagent").WorkItemKind | null;
 }
 
 interface AttemptRow {
@@ -72,6 +73,7 @@ export function itemFromRow(row: ItemRow): ManagedWorkItem {
     repo: row.repo,
     title: row.title,
     request: row.request_text,
+    kind: row.kind ?? "TASK",
     status: row.status,
     desiredState: row.desired_state,
     currentPlanId: row.current_plan_id,
@@ -179,6 +181,22 @@ export function migrateWorkerSchema(db: DatabaseSync): void {
   }
 }
 
+/** v8 增加免审批只读问答/调研类型；旧行一律保持 TASK，不改变既有审批语义。 */
+export function migrateRespondSchema(db: DatabaseSync): void {
+  const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+  if (version >= 8) return;
+  if (version !== 7) throw new Error("Respond schema 需要从 v7 迁移");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec("ALTER TABLE work_items ADD COLUMN kind TEXT NOT NULL DEFAULT 'TASK'");
+    db.exec("PRAGMA user_version = 8");
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 export class WorkerStore {
   constructor(
     readonly db: DatabaseSync,
@@ -268,6 +286,8 @@ export class WorkerStore {
         throw new Error("当前不需要计划 Attempt");
       if (role === "execute" && (item.status !== "QUEUED" || !item.currentPlanId))
         throw new Error("当前不需要执行 Attempt");
+      if (role === "respond" && (item.status !== "QUEUED" || item.kind === "TASK" || item.currentPlanId))
+        throw new Error("当前不需要只读回答 Attempt");
       const run =
         role === "execute"
           ? (this.db
@@ -297,7 +317,7 @@ export class WorkerStore {
         .prepare(
           "UPDATE work_items SET active_attempt_id = ?, status = ?, updated_at = ?, last_error = NULL WHERE id = ?",
         )
-        .run(id, role === "execute" ? "RUNNING" : item.status, now, item.id);
+        .run(id, role === "execute" || role === "respond" ? "RUNNING" : item.status, now, item.id);
       return id;
     });
     return this.getAttempt(id);
@@ -443,11 +463,34 @@ export class WorkerStore {
   releasePlanningAfterCrash(attemptId: string): void {
     const attempt = this.getAttempt(attemptId);
     this.changed(attempt.workItemId, "attempt.recoverPlanning", (now) => {
+      const status = attempt.role === "respond" ? "QUEUED" : "PLANNING";
       this.db.prepare("UPDATE attempts SET status = 'CANCELLED', updated_at = ? WHERE id = ?").run(now, attemptId);
       this.db
-        .prepare("UPDATE work_items SET active_attempt_id = NULL, status = 'PLANNING', updated_at = ? WHERE id = ?")
-        .run(now, attempt.workItemId);
+        .prepare("UPDATE work_items SET active_attempt_id = NULL, status = ?, updated_at = ? WHERE id = ?")
+        .run(status, now, attempt.workItemId);
       this.db.prepare("DELETE FROM leases WHERE owner_id = ?").run(attempt.workItemId);
+    });
+  }
+
+  /** 只读问答/调研没有 commit、验证或 Run；真实 ReportWork 是唯一完成依据。 */
+  completeResponse(attemptId: string, fence: number, report: WorkerWorkReport): void {
+    const attempt = this.getAttempt(attemptId);
+    this.changed(attempt.workItemId, "workitem.completed", (now) => {
+      this.assertFence(attemptId, fence);
+      const item = this.getItem(attempt.workItemId);
+      if (attempt.role !== "respond" || item.kind === "TASK" || item.status !== "RUNNING") {
+        throw new Error("当前 WorkItem 不能走只读回答完成通道");
+      }
+      this.db
+        .prepare(
+          `UPDATE work_items SET status = 'COMPLETED', report_json = ?, active_attempt_id = NULL,
+            last_error = NULL, updated_at = ? WHERE id = ?`,
+        )
+        .run(JSON.stringify(report), now, item.id);
+      this.db
+        .prepare("UPDATE attempts SET status = 'COMPLETED', report_json = ?, updated_at = ? WHERE id = ?")
+        .run(JSON.stringify(report), now, attemptId);
+      this.db.prepare("DELETE FROM leases WHERE owner_id = ? AND fence = ?").run(item.id, fence);
     });
   }
 
