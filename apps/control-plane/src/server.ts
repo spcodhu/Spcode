@@ -978,6 +978,8 @@ export class ControlPlane {
           nodeId: workerConfigMatch[1],
           version: configuration.version,
         });
+        // 白名单/并发/排水变更可能解除排队卡点，主动补派一轮，不必等节点下次 pull。
+        this.workerNodes.kick();
         this.json(response, 200, { configuration });
         return;
       }

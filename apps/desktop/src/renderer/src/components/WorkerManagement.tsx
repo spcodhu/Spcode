@@ -330,18 +330,25 @@ function WorkerNodeCard({
   const [capacity, setCapacity] = useState(node.configuration.capacity);
   const [name, setName] = useState(node.name);
   const [owner, setOwner] = useState(node.owner);
+  const [allowedRepos, setAllowedRepos] = useState(node.configuration.repos.join(", "));
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const applied = node.configuration.appliedVersion === node.configuration.version;
   const revoked = node.status === "REVOKED";
+  const parsedRepos = allowedRepos
+    .split(",")
+    .map((repo) => repo.trim())
+    .filter(Boolean);
+  const reposDirty = parsedRepos.join(",") !== node.configuration.repos.join(",");
 
   useEffect(() => {
     if (editing) return;
     setName(node.name);
     setOwner(node.owner);
     setCapacity(node.configuration.capacity);
-  }, [editing, node.name, node.owner, node.configuration.capacity]);
+    setAllowedRepos(node.configuration.repos.join(", "));
+  }, [editing, node.name, node.owner, node.configuration.capacity, node.configuration.repos]);
 
   const saveMetadata = async () => {
     setSaving(true);
@@ -448,6 +455,29 @@ function WorkerNodeCard({
         </div>
       )}
 
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <input
+          value={allowedRepos}
+          disabled={revoked}
+          onChange={(event) => setAllowedRepos(event.target.value)}
+          placeholder={t("workers.reposPlaceholder")}
+          aria-label={t("workers.reposFor", { name: node.name })}
+          className="form-control min-w-52 flex-1 rounded-md border border-border bg-bg-main px-2 py-1 text-[11px]"
+          data-testid={`worker-repos-${node.name}`}
+        />
+        <button
+          type="button"
+          disabled={busy || revoked || !reposDirty}
+          onClick={async () => {
+            await client.updateWorkerNode(node.id, { repos: parsedRepos });
+            await onChanged();
+          }}
+          className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary disabled:opacity-40"
+          data-testid={`save-worker-repos-${node.name}`}
+        >
+          {t("workers.saveRepos")}
+        </button>
+      </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <input
           type="number"
