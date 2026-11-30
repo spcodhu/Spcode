@@ -121,11 +121,12 @@ describe("活跃会话模型快照刷新", () => {
     await ctl.dispose();
   }, 60000);
 
-  it("无可用模型会话（unknown 占位）刷新为空操作", async () => {
+  it("未指定模型会话回退运行时内置默认模型，刷新为空操作", async () => {
+    // pi 1.5.x 契约：无 modelRef 时 AgentSession 回退内置默认模型（如 kimi-coding），不再是 unknown 占位。
     const { agentDir, runtime } = await setup();
     const ctl = await createController(agentDir, runtime, "s-no-model");
     const before = ctl.session.model;
-    expect(before?.provider).toBe("unknown");
+    expect(before).toBeDefined();
     expect(() => ctl.refreshModelFromRegistry()).not.toThrow();
     expect(ctl.session.model).toBe(before);
     await ctl.dispose();
