@@ -7,7 +7,16 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { gitBaseline, gitDiff, gitStashPush, gitStatusPorcelain, hasChanges } from "../src/main/session-git.js";
+import {
+  gitBaseline,
+  gitDiff,
+  gitProjectInfo,
+  gitProjectSwitch,
+  gitStashPush,
+  gitStatusPorcelain,
+  hasChanges,
+  ProjectGitGuard,
+} from "../src/main/session-git.js";
 
 let dir = "";
 let repo = "";
@@ -39,8 +48,9 @@ afterAll(() => {
 });
 
 describe("session-git", () => {
-  it("非 git 目录：baseline 返回 null", async () => {
+  it("非 git 目录：baseline 与项目分支信息均返回 null", async () => {
     expect(await gitBaseline(join(dir, "not-a-repo"))).toBeNull();
+    expect(await gitProjectInfo(join(dir, "not-a-repo"))).toBeNull();
   });
 
   it("基线 → 改动判定 → diff 内容 → stash 还原后工作区干净", async () => {
@@ -73,5 +83,56 @@ describe("session-git", () => {
     // stash 可找回（可恢复性验证）
     const stashList = execFileSync("git", ["-C", repo, "stash", "list"], { encoding: "utf-8" });
     expect(stashList).toContain("spcode rewind");
+  });
+
+  it("枚举本地分支并真实切换，拒绝不在本地列表中的目标", async () => {
+    const initial = await gitProjectInfo(repo);
+    expect(initial).not.toBeNull();
+    expect(initial!.currentBranch).toBeTruthy();
+    expect(initial!.detached).toBe(false);
+
+    execFileSync("git", ["-C", repo, "branch", "feature/project-bar"], { stdio: "pipe" });
+    execFileSync("git", ["-C", repo, "branch", "release/project-bar"], { stdio: "pipe" });
+    const listed = await gitProjectInfo(repo);
+    expect(listed!.branches).toEqual(
+      expect.arrayContaining([initial!.currentBranch, "feature/project-bar", "release/project-bar"]),
+    );
+
+    const switched = await gitProjectSwitch(repo, "feature/project-bar");
+    expect(switched.currentBranch).toBe("feature/project-bar");
+    expect(execFileSync("git", ["-C", repo, "branch", "--show-current"], { encoding: "utf-8" }).trim()).toBe(
+      "feature/project-bar",
+    );
+
+    await expect(gitProjectSwitch(repo, "origin/not-local")).rejects.toThrow("Unknown local Git branch");
+    expect((await gitProjectInfo(repo))!.currentBranch).toBe("feature/project-bar");
+    await gitProjectSwitch(repo, initial!.currentBranch);
+  });
+
+  it("prompt 启动与项目分支切换在主进程门禁内互斥", async () => {
+    const guard = new ProjectGitGuard();
+    let finishSwitch!: (value: string) => void;
+    const pendingSwitch = new Promise<string>((resolve) => {
+      finishSwitch = resolve;
+    });
+    const switching = guard.switchProject(repo, [], () => pendingSwitch);
+    expect(() => guard.beginPrompt("s1", repo)).toThrow(/切换/);
+    finishSwitch("switched");
+    await expect(switching).resolves.toBe("switched");
+
+    guard.beginPrompt("s1", repo);
+    let switchCalls = 0;
+    const action = async () => {
+      switchCalls++;
+      return "switched";
+    };
+    await expect(guard.switchProject(repo, [{ id: "s1", cwd: repo }], action)).rejects.toThrow(/运行/);
+    expect(switchCalls).toBe(0);
+
+    guard.noteAgentStart("s1");
+    guard.endPrompt("s1");
+    await expect(guard.switchProject(repo, [{ id: "s1", cwd: repo }], action)).rejects.toThrow(/运行/);
+    guard.noteAgentSettled("s1");
+    await expect(guard.switchProject(repo, [{ id: "s1", cwd: repo }], action)).resolves.toBe("switched");
   });
 });

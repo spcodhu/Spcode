@@ -2,13 +2,88 @@
  * 输入框（Composer）E2E：草稿保存 / 长文本（Markdown）输入模式 / 高度自适应与列表对齐。
  * 断言锚 data-testid / placeholder / role，不锚展示文案（AGENTS.md 纪律）。
  */
-import { mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { launchApp } from "./helpers";
 
+function seedProjectSession(home: string, id: string, cwd: string, title: string) {
+  const sessionsDir = join(home, "agent", "sessions", id);
+  mkdirSync(sessionsDir, { recursive: true });
+  const sessionFile = join(sessionsDir, "session.jsonl");
+  const lines = [
+    JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-02-01T00:00:00.000Z", cwd }),
+    JSON.stringify({
+      type: "message",
+      id: `${id}-user`,
+      parentId: null,
+      timestamp: "2026-02-01T00:00:01.000Z",
+      message: { role: "user", content: [{ type: "text", text: title }], timestamp: 1769904001000 },
+    }),
+  ];
+  writeFileSync(sessionFile, `${lines.join("\n")}\n`, "utf-8");
+  return {
+    id,
+    mode: "project",
+    cwd,
+    title,
+    model: null,
+    thinkingLevel: "off",
+    sessionFile,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
 test.describe("输入框（Composer）", () => {
+  test("项目栏：真实读取并切换 Git 分支，非 Git 目录只显示项目名", async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), "spcode-e2e-project-bar-"));
+    const gitCwd = join(rootDir, "git-project");
+    const plainCwd = join(rootDir, "plain-project");
+    mkdirSync(plainCwd, { recursive: true });
+    execFileSync("git", ["init", "--template=/dev/null", "-b", "main", gitCwd], { stdio: "pipe" });
+    execFileSync("git", ["-C", gitCwd, "config", "user.email", "t@t.t"], { stdio: "pipe" });
+    execFileSync("git", ["-C", gitCwd, "config", "user.name", "t"], { stdio: "pipe" });
+    writeFileSync(join(gitCwd, "README.md"), "project bar\n", "utf-8");
+    execFileSync("git", ["-C", gitCwd, "add", "README.md"], { stdio: "pipe" });
+    execFileSync("git", ["-C", gitCwd, "commit", "-m", "init"], { stdio: "pipe" });
+    execFileSync("git", ["-C", gitCwd, "branch", "feature/from-ui"], { stdio: "pipe" });
+
+    let app: Awaited<ReturnType<typeof launchApp>> | null = null;
+    try {
+      app = await launchApp({
+        seed: (home) => {
+          const entries = [
+            seedProjectSession(home, "e2e-project-git", gitCwd, "E2E Git 项目"),
+            seedProjectSession(home, "e2e-project-plain", plainCwd, "E2E 普通目录"),
+          ];
+          writeFileSync(join(home, "sessions.json"), JSON.stringify(entries), "utf-8");
+        },
+      });
+      const window = await app.firstWindow();
+      await window.locator("aside").getByTitle("E2E Git 项目", { exact: true }).click();
+      await expect(window.getByTestId("composer-project-name")).toHaveText("git-project");
+      await expect(window.getByTestId("composer-branch-trigger")).toContainText("main", { timeout: 15000 });
+
+      await window.getByTestId("composer-branch-trigger").click();
+      await expect(window.getByTestId("composer-branch-option")).toHaveCount(2);
+      await window.getByRole("menuitemradio", { name: "feature/from-ui", exact: true }).click();
+      await expect(window.getByTestId("composer-branch-trigger")).toContainText("feature/from-ui");
+      expect(execFileSync("git", ["-C", gitCwd, "branch", "--show-current"], { encoding: "utf-8" }).trim()).toBe(
+        "feature/from-ui",
+      );
+
+      await window.locator("aside").getByTitle("E2E 普通目录", { exact: true }).click();
+      await expect(window.getByTestId("composer-project-name")).toHaveText("plain-project");
+      await expect(window.getByTestId("composer-branch-trigger")).toHaveCount(0);
+    } finally {
+      await app?.close();
+      rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
   test("草稿：发送后清空、切走带回、跨重启恢复", async () => {
     // 合并后本用例含三段启动（其中两段跨重启），放宽整体超时；断言自身 timeout 未改动
     test.setTimeout(180_000);

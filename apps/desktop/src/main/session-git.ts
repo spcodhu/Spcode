@@ -9,6 +9,7 @@
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import type { ProjectGitInfo } from "@spcode/shared";
 
 const execFileP = promisify(execFile);
 const GIT_TIMEOUT_MS = 10_000;
@@ -82,5 +83,97 @@ export async function gitStatusPorcelain(cwd: string): Promise<string | null> {
     return await git(cwd, ["status", "--porcelain"]);
   } catch {
     return null;
+  }
+}
+
+/** 输入框项目上下文：只枚举本地分支；普通目录、Git 不可用等情况统一按非 Git 隐藏分支入口。 */
+export async function gitProjectInfo(cwd: string): Promise<ProjectGitInfo | null> {
+  if (!cwd.trim()) return null;
+  try {
+    const insideWorkTree = (await git(cwd, ["rev-parse", "--is-inside-work-tree"])).trim();
+    if (insideWorkTree !== "true") return null;
+    const branches = (await git(cwd, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]))
+      .split("\n")
+      .map((branch) => branch.trim())
+      .filter(Boolean);
+    // --show-current 在正常分支与未出生的空仓库分支上都能给出名字，detached HEAD 则返回空。
+    const currentBranch = (await git(cwd, ["branch", "--show-current"])).trim();
+    if (currentBranch) return { currentBranch, branches, detached: false };
+    const head = (await git(cwd, ["rev-parse", "--short", "HEAD"])).trim();
+    return { currentBranch: head, branches, detached: true };
+  } catch {
+    return null;
+  }
+}
+
+/** 切换前重新核对目标确实来自本地分支，避免把渲染层输入当成任意 Git 参数。 */
+export async function gitProjectSwitch(cwd: string, branch: string): Promise<ProjectGitInfo> {
+  const before = await gitProjectInfo(cwd);
+  if (!before) throw new Error("Not a Git working tree");
+  if (!before.branches.includes(branch)) throw new Error(`Unknown local Git branch: ${branch}`);
+  if (!before.detached && before.currentBranch === branch) return before;
+  try {
+    await git(cwd, ["switch", "--no-guess", branch]);
+  } catch (error) {
+    // 保留 Git 的真实原因（未提交改动冲突、其他 worktree 占用等），交给 UI 展示。
+    const stderr =
+      typeof error === "object" && error !== null && "stderr" in error
+        ? String((error as { stderr?: unknown }).stderr ?? "").trim()
+        : "";
+    throw new Error(stderr || (error instanceof Error ? error.message : String(error)));
+  }
+  const after = await gitProjectInfo(cwd);
+  if (!after) throw new Error("Git branch changed, but the refreshed state is unavailable");
+  return after;
+}
+
+export interface ProjectGitSession {
+  id: string;
+  cwd: string;
+}
+
+/** 主进程权威互斥：prompt 启动/运行期间不得切分支，分支切换期间也不得启动 prompt。 */
+export class ProjectGitGuard {
+  private readonly starting = new Set<string>();
+  private readonly running = new Set<string>();
+  private readonly switching = new Set<string>();
+
+  beginPrompt(sessionId: string, cwd: string): void {
+    if (this.switching.has(cwd)) throw new Error("Git 分支切换进行中，请等待切换完成后再发送");
+    this.starting.add(sessionId);
+  }
+
+  endPrompt(sessionId: string): void {
+    this.starting.delete(sessionId);
+  }
+
+  noteAgentStart(sessionId: string): void {
+    this.starting.delete(sessionId);
+    this.running.add(sessionId);
+  }
+
+  noteAgentSettled(sessionId: string): void {
+    this.starting.delete(sessionId);
+    this.running.delete(sessionId);
+  }
+
+  reset(): void {
+    this.starting.clear();
+    this.running.clear();
+    this.switching.clear();
+  }
+
+  async switchProject<T>(cwd: string, sessions: ProjectGitSession[], action: () => Promise<T>): Promise<T> {
+    if (this.switching.has(cwd)) throw new Error("Git 分支切换已在进行中");
+    const busy = sessions.some(
+      (session) => session.cwd === cwd && (this.starting.has(session.id) || this.running.has(session.id)),
+    );
+    if (busy) throw new Error("会话运行结束后才能切换分支");
+    this.switching.add(cwd);
+    try {
+      return await action();
+    } finally {
+      this.switching.delete(cwd);
+    }
   }
 }

@@ -1,17 +1,17 @@
 {
   "schema": 1,
   "status": "pass",
-  "reviewedCommit": "65b3284be91f3925c57e05ee20b5858ad9879666",
-  "baseline": "v0.1.0-beta.44",
-  "date": "2026-11-22",
+  "reviewedCommit": "2ff45253a677a8d1098faf3b78b00d623d93726c",
+  "baseline": "v1.0.1",
+  "date": "2026-11-28",
   "reviewer": "agent",
-  "report": "docs/code-review/R9-2026-11-22.md",
+  "report": "docs/code-review/R10-2026-11-29.md",
   "findings": {
     "p0": 0,
     "p1": 0,
-    "p2": 7
+    "p2": 0
   },
   "openP0Accepted": null,
   "openP1Accepted": null,
-  "note": "v1.0.1 复发：v1.0.0 tag 的 macOS CI 因测试 helper 未捕获 ECONNRESET 失败（产品代码无关，144 文件/1112 用例全绿）；按失败 tag 不移动规则修复 helper（56b3cf9，仅测试，门禁+抽查口径）后另起 v1.0.1。初审 P1 两项与 P2-1 已修复终审通过，剩余 7 项 P2 排期。"
+  "note": "v1.1.0 稳定版：初审 2 项 P1 与 1 项 P2 经用户确认后全部整改；修复前 4 项回归测试变红，修复后 27/27 转绿。完整 lint/typecheck/桌面与移动单测/移动构建校验/桌面构建/30 条 E2E 全通过；增量终审无新增 P0/P1/P2。"
 }
