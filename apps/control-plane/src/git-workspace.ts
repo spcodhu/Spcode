@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export interface GitWorkspace {
   workItemId: string;
@@ -62,11 +62,22 @@ function cleanEnv(): NodeJS.ProcessEnv {
     "LANG",
     "LC_ALL",
     "TERM",
+    // Kimi 桌面宿主把 node/npm 等注入为 shim 脚本，依赖这两个变量 exec 真实运行时；
+    // 仅是运行时与 runner 的路径（非密钥），不透传会导致验证命令、git 钩子里的 node 全部 exit 127。
+    "KIMI_DESKTOP_RUNTIME_NODE",
+    "KIMI_DESKTOP_PROCESS_RUNNER",
   ]);
   const env: NodeJS.ProcessEnv = { CI: "1", GIT_TERMINAL_PROMPT: "0" };
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && (allowed.has(key) || /^(?:npm_config_cache|XDG_CACHE_HOME)$/.test(key)))
       env[key] = value;
+  }
+  // 宿主注入的 node shim 即使拿到透传变量，runner 仍可能因缺少 launcher 上下文而失败；
+  // 直接把真实运行时目录前置 PATH，让子进程的 node 命中真实二进制，彻底绕开 shim。
+  const runtimeNode = process.env.KIMI_DESKTOP_RUNTIME_NODE;
+  if (runtimeNode) {
+    const separator = process.platform === "win32" ? ";" : ":";
+    env.PATH = `${dirname(runtimeNode)}${separator}${env.PATH ?? ""}`;
   }
   return env;
 }
