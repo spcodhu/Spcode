@@ -15,6 +15,8 @@ export function Select({
   className,
   label,
   testId,
+  disabled = false,
+  placeholder,
 }: {
   value: string;
   options: SelectOption[];
@@ -22,6 +24,8 @@ export function Select({
   className?: string;
   label?: string;
   testId?: string;
+  disabled?: boolean;
+  placeholder?: string;
 }) {
   const { t } = useTranslation("chat");
   const [open, setOpen] = useState(false);
@@ -32,6 +36,7 @@ export function Select({
   const listboxId = useId();
 
   const openMenu = (position: "current" | "first" | "last" = "current") => {
+    if (disabled) return;
     const target =
       position === "first"
         ? options[0]
@@ -95,7 +100,7 @@ export function Select({
 
   const current = options.find((o) => o.value === value);
   const onTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (open) return;
+    if (disabled || open) return;
     if (e.key === "Enter" || e.key === " ") {
       // button 的原生 click 在 jsdom 不会由 keydown 合成；阻止默认也避免真实浏览器重复开关。
       e.preventDefault();
@@ -138,6 +143,7 @@ export function Select({
       <button
         ref={triggerRef}
         type="button"
+        disabled={disabled}
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={onTriggerKeyDown}
         aria-label={label}
@@ -146,9 +152,11 @@ export function Select({
         aria-controls={listboxId}
         data-testid={testId}
         data-value={value}
-        className="form-control flex w-full items-center justify-between gap-2 bg-bg-elevated text-left hover:border-border-strong"
+        className="form-control flex w-full items-center justify-between gap-2 bg-bg-elevated text-left hover:border-border-strong disabled:cursor-not-allowed disabled:opacity-50"
       >
-        <span className="min-w-0 flex-1 truncate">{current?.label ?? current?.value ?? t("common.select")}</span>
+        <span className="min-w-0 flex-1 truncate">
+          {current?.label ?? current?.value ?? placeholder ?? t("common.select")}
+        </span>
         <Icon
           name="chevronDown"
           size={13}

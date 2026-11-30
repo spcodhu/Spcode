@@ -197,6 +197,23 @@ export function migrateRespondSchema(db: DatabaseSync): void {
   }
 }
 
+export function migrateManagementSchema(db: DatabaseSync): void {
+  const { user_version: version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
+  if (version >= 9) return;
+  if (version !== 8) throw new Error("Management schema 需要从 v8 迁移");
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec("ALTER TABLE work_items ADD COLUMN deleted_at INTEGER");
+    db.exec("ALTER TABLE worker_nodes ADD COLUMN owner TEXT NOT NULL DEFAULT ''");
+    db.exec("ALTER TABLE worker_nodes ADD COLUMN deleted_at INTEGER");
+    db.exec("PRAGMA user_version = 9");
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 export class WorkerStore {
   constructor(
     readonly db: DatabaseSync,
@@ -235,7 +252,7 @@ export class WorkerStore {
     return (
       this.db
         .prepare(
-          `SELECT * FROM work_items WHERE desired_state = 'ACTIVE' AND active_attempt_id IS NULL AND (
+          `SELECT * FROM work_items WHERE desired_state = 'ACTIVE' AND active_attempt_id IS NULL AND deleted_at IS NULL AND (
             (status = 'PLANNING' AND current_plan_id IS NULL) OR status = 'QUEUED'
           ) ORDER BY created_at LIMIT 20`,
         )

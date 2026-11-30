@@ -59,7 +59,7 @@ export function SuperAgentModels({
   const options = useMemo(() => {
     const disabledProviders = new Set(settings.disabledProviders);
     const disabledModels = new Set(settings.disabledModels);
-    const available = catalog
+    return catalog
       .filter((provider) => provider.configured && !disabledProviders.has(provider.provider))
       .flatMap((provider) =>
         provider.models
@@ -69,18 +69,19 @@ export function SuperAgentModels({
             label: `${provider.name} / ${model.displayName}`,
           })),
       );
-    if (
-      config?.model &&
-      !available.some((option) => option.value === `${config.model?.provider}/${config.model?.modelId}`)
-    ) {
-      available.push({
-        value: `${config.model.provider}/${config.model.modelId}`,
-        label: `${config.model.provider} / ${config.model.modelId}`,
-      });
-    }
-    return [{ value: "", label: t("models.followWorker") }, ...available];
-  }, [catalog, config?.model, settings.disabledModels, settings.disabledProviders, t]);
-  const selected = config?.model ? `${config.model.provider}/${config.model.modelId}` : "";
+  }, [catalog, settings.disabledModels, settings.disabledProviders]);
+  const configuredProviderCount = catalog.filter((provider) => provider.configured).length;
+  const selectedKey = config?.model ? `${config.model.provider}/${config.model.modelId}` : "";
+  const selected = options.some((option) => option.value === selectedKey) ? selectedKey : "";
+  const disabled = options.length === 0;
+  const hint =
+    configuredProviderCount === 0
+      ? t("models.configureKeyFirst")
+      : options.length === 0
+        ? t("models.addModelFirst")
+        : !selected
+          ? t("models.chooseHint")
+          : "";
 
   return (
     <ModelBackendProvider value={backend}>
@@ -88,15 +89,6 @@ export function SuperAgentModels({
         className="mt-5 rounded-xl border border-border bg-bg-elevated p-5"
         data-testid="superagent-model-settings"
       >
-        <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-[15px] font-medium text-text-primary">{t("models.title")}</h2>
-            <p className="mt-1 text-[11px] leading-5 text-text-tertiary">{t("models.subtitle")}</p>
-          </div>
-          <span className="rounded-full bg-accent-soft px-2.5 py-1 text-[10px] text-text-secondary">
-            {t("models.engine")}
-          </span>
-        </div>
         <div className="mb-5 max-w-xl rounded-xl border border-border bg-bg-main p-4">
           <div className="mb-2 text-[12px] font-medium text-text-secondary">{t("models.default")}</div>
           <Select
@@ -111,8 +103,10 @@ export function SuperAgentModels({
             }}
             label={t("models.default")}
             testId="superagent-default-model"
+            disabled={disabled}
+            placeholder={t("models.selectPlaceholder")}
           />
-          <p className="mt-2 text-[11px] leading-5 text-text-tertiary">{t("models.credentialBoundary")}</p>
+          {hint && <p className="mt-2 text-[11px] leading-5 text-text-tertiary">{hint}</p>}
         </div>
         <ModelsPage onCatalogChange={setCatalog} embedded />
       </section>

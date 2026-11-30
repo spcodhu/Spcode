@@ -4,7 +4,7 @@ import type { SqliteSuperAgentStore } from "./store-sqlite.js";
 
 export interface StoreBackup {
   version: 1;
-  schemaVersion: 7 | 8;
+  schemaVersion: 7 | 8 | 9;
   exportedAt: number;
   tables: Record<string, Array<Record<string, unknown>>>;
 }
@@ -51,7 +51,7 @@ function validateBackup(value: unknown): StoreBackup | null {
   const backup = value as Partial<StoreBackup>;
   if (
     backup.version !== 1 ||
-    (backup.schemaVersion !== 7 && backup.schemaVersion !== 8) ||
+    (backup.schemaVersion !== 7 && backup.schemaVersion !== 8 && backup.schemaVersion !== 9) ||
     typeof backup.exportedAt !== "number" ||
     !backup.tables ||
     typeof backup.tables !== "object"
@@ -71,7 +71,7 @@ export function exportStoreBackup(store: SqliteSuperAgentStore, file: string): S
       tables[table] = store.db.prepare(`SELECT * FROM ${table}`).all() as unknown as Array<Record<string, unknown>>;
     }
   }
-  const backup: StoreBackup = { version: 1, schemaVersion: 8, exportedAt: Date.now(), tables };
+  const backup: StoreBackup = { version: 1, schemaVersion: 9, exportedAt: Date.now(), tables };
   writeFileAtomic(file, `${JSON.stringify(backup, null, 2)}\n`, { mode: 0o600 });
   return backup;
 }

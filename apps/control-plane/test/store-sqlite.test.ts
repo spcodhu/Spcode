@@ -95,7 +95,7 @@ describe("SQLite SuperAgent 事实库", () => {
     const reopened = new SqliteSuperAgentStore(file);
     expect(reopened.snapshot().workItems[0]?.status).toBe("AWAITING_PLAN_APPROVAL");
     expect(reopened.db.prepare("PRAGMA foreign_keys").get()!.foreign_keys).toBe(1);
-    expect(reopened.db.prepare("PRAGMA user_version").get()!.user_version).toBe(8);
+    expect(reopened.db.prepare("PRAGMA user_version").get()!.user_version).toBe(9);
     expect(String(reopened.db.prepare("PRAGMA journal_mode").get()!.journal_mode).toLowerCase()).toBe("wal");
     reopened.close();
   });
@@ -105,16 +105,51 @@ describe("SQLite SuperAgent 事实库", () => {
     const file = db.file;
     const { workItemId } = db.execute(create("req_v7"), "local-device");
     db.db.exec("ALTER TABLE work_items DROP COLUMN kind");
+    db.db.exec("ALTER TABLE work_items DROP COLUMN deleted_at");
+    db.db.exec("ALTER TABLE worker_nodes DROP COLUMN owner");
+    db.db.exec("ALTER TABLE worker_nodes DROP COLUMN deleted_at");
     db.db.exec("PRAGMA user_version = 7");
     db.close();
 
     const reopened = new SqliteSuperAgentStore(file);
-    expect(reopened.db.prepare("PRAGMA user_version").get()!.user_version).toBe(8);
+    expect(reopened.db.prepare("PRAGMA user_version").get()!.user_version).toBe(9);
     expect(reopened.snapshot().workItems.find((item) => item.id === workItemId)).toMatchObject({
       kind: "TASK",
       status: "PLANNING",
     });
     reopened.close();
+  });
+
+  it("手动计划可在同一事务提交并批准", () => {
+    const db = store();
+    const { workItemId } = db.execute(create("req_submit_approve"), "local-device");
+    db.execute({ ...submit(workItemId!), approve: true }, "local-device");
+    const state = db.snapshot();
+    expect(state.workItems[0]!.status).toBe("QUEUED");
+    expect(state.plans[0]!.status).toBe("APPROVED");
+    expect(Number(db.db.prepare("SELECT COUNT(*) AS n FROM runs").get()!.n)).toBe(1);
+    db.close();
+  });
+
+  it("计划和已取消任务可软删除，列表隐藏但审计证据保留", () => {
+    const db = store();
+    const first = db.execute(create("req_delete_planning"), "local-device").workItemId!;
+    db.execute({ type: "workitem.delete", workItemId: first }, "local-device");
+    expect(db.snapshot().workItems).toHaveLength(0);
+    expect(db.db.prepare("SELECT deleted_at, desired_state FROM work_items WHERE id = ?").get(first)).toMatchObject({
+      desired_state: "STOPPED",
+    });
+    expect(db.snapshot().audit.some((entry) => entry.action === "workitem.delete")).toBe(true);
+
+    const second = db.execute(create("req_delete_pending"), "local-device").workItemId!;
+    db.execute(submit(second), "local-device");
+    db.execute({ type: "workitem.delete", workItemId: second }, "local-device");
+    expect(db.snapshot().workItems).toHaveLength(0);
+    expect(db.snapshot().plans).toHaveLength(0);
+    expect(db.db.prepare("SELECT status FROM plan_revisions WHERE work_item_id = ?").get(second)!.status).toBe(
+      "REJECTED",
+    );
+    db.close();
   });
 
   it("取消持久化 STOPPED，不允许取消后重新派工", () => {

@@ -117,6 +117,7 @@ function postgresSchema(): string {
     ALTER TABLE work_items ADD COLUMN IF NOT EXISTS last_error TEXT;
     ALTER TABLE work_items ADD COLUMN IF NOT EXISTS diff_artifact_id TEXT;
     ALTER TABLE work_items ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'TASK';
+    ALTER TABLE work_items ADD COLUMN IF NOT EXISTS deleted_at BIGINT;
     ALTER TABLE digest_runs ADD COLUMN IF NOT EXISTS repo TEXT;
     ALTER TABLE digest_runs ADD COLUMN IF NOT EXISTS digest_hash TEXT;
     ALTER TABLE digest_runs ADD COLUMN IF NOT EXISTS item_count BIGINT NOT NULL DEFAULT 0;
@@ -183,6 +184,8 @@ function postgresSchema(): string {
       protocol_version BIGINT NOT NULL, capabilities_json TEXT NOT NULL, status TEXT NOT NULL,
       last_heartbeat_at BIGINT, revoked_at BIGINT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL
     );
+    ALTER TABLE worker_nodes ADD COLUMN IF NOT EXISTS owner TEXT NOT NULL DEFAULT '';
+    ALTER TABLE worker_nodes ADD COLUMN IF NOT EXISTS deleted_at BIGINT;
     CREATE TABLE IF NOT EXISTS worker_leases (
       id TEXT PRIMARY KEY, work_item_id TEXT NOT NULL REFERENCES work_items(id),
       attempt_id TEXT REFERENCES attempts(id), node_id TEXT NOT NULL REFERENCES worker_nodes(id),

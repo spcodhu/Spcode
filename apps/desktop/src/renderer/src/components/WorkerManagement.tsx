@@ -19,6 +19,7 @@ export function WorkerManagement({
   const { t } = useTranslation("superagent");
   const [topology, setTopology] = useState<WorkerTopology>("remote-single");
   const [name, setName] = useState("worker-local-1");
+  const [owner, setOwner] = useState("");
   const [capacity, setCapacity] = useState(1);
   const [repos, setRepos] = useState("");
   const [pairToken, setPairToken] = useState("");
@@ -56,6 +57,7 @@ export function WorkerManagement({
     try {
       const result = await client.createWorkerPairing({
         name: name.trim(),
+        owner: owner.trim(),
         capacity,
         repos: repos
           .split(",")
@@ -125,6 +127,21 @@ export function WorkerManagement({
     }
   };
 
+  const deleteWorker = async (node: ControlWorkerNode) => {
+    if (!window.confirm(t("workers.deleteConfirm", { name: node.name }))) return;
+    setBusy(true);
+    setError("");
+    try {
+      await client.deleteWorkerNode(node.id);
+      setNotice(t("workers.deleted", { name: node.name }));
+      await onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section className="sa-card sa-card-padded" data-testid="worker-management">
       <div>
@@ -170,13 +187,21 @@ export function WorkerManagement({
       {
         <div className="mt-5 rounded-xl border border-border p-5">
           <h3 className="text-[12px] font-medium text-text-primary">{t("workers.addNode")}</h3>
-          <div className="mt-3 grid gap-3 md:grid-cols-[1fr_120px_1fr_auto]">
+          <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-[minmax(140px,1fr)_minmax(140px,1fr)_90px_minmax(220px,1.2fr)_auto]">
             <input
               value={name}
               onChange={(event) => setName(event.target.value)}
               aria-label={t("workers.nodeName")}
               className="form-control rounded-lg border border-border bg-bg-main px-3 py-2 text-[12px]"
               data-testid="worker-node-name"
+            />
+            <input
+              value={owner}
+              onChange={(event) => setOwner(event.target.value)}
+              placeholder={t("workers.ownerPlaceholder")}
+              aria-label={t("workers.owner")}
+              className="form-control rounded-lg border border-border bg-bg-main px-3 py-2 text-[12px]"
+              data-testid="worker-node-owner"
             />
             <input
               type="number"
@@ -275,6 +300,7 @@ export function WorkerManagement({
               onChanged={onChanged}
               onRestart={() => void restart(node)}
               onRevoke={() => void revoke(node)}
+              onDelete={() => void deleteWorker(node)}
             />
           ))
         )}
@@ -290,6 +316,7 @@ function WorkerNodeCard({
   onChanged,
   onRestart,
   onRevoke,
+  onDelete,
 }: {
   client: ControlClient;
   node: ControlWorkerNode;
@@ -297,41 +324,144 @@ function WorkerNodeCard({
   onChanged: () => Promise<void>;
   onRestart: () => void;
   onRevoke: () => void;
+  onDelete: () => void;
 }) {
   const { t } = useTranslation("superagent");
   const [capacity, setCapacity] = useState(node.configuration.capacity);
+  const [name, setName] = useState(node.name);
+  const [owner, setOwner] = useState(node.owner);
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
   const applied = node.configuration.appliedVersion === node.configuration.version;
+  const revoked = node.status === "REVOKED";
+
+  useEffect(() => {
+    if (editing) return;
+    setName(node.name);
+    setOwner(node.owner);
+    setCapacity(node.configuration.capacity);
+  }, [editing, node.name, node.owner, node.configuration.capacity]);
+
+  const saveMetadata = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      await client.updateWorkerNode(node.id, { name: name.trim(), owner: owner.trim() });
+      setEditing(false);
+      await onChanged();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <div className="rounded-xl border border-border bg-bg-main p-4" data-testid={`worker-node-${node.name}`}>
+    <div
+      className="rounded-xl border border-border bg-bg-main p-4"
+      data-testid={`worker-node-${node.name}`}
+      data-worker-id={node.id}
+    >
       <div className="flex flex-wrap items-center gap-2">
         <span
-          className={`h-2 w-2 rounded-full ${node.status === "ACTIVE" ? "bg-success" : node.status === "REVOKED" ? "bg-danger" : "bg-warning"}`}
+          className={`h-2 w-2 rounded-full ${node.status === "ACTIVE" ? "bg-success" : revoked ? "bg-danger" : "bg-warning"}`}
         />
         <span className="font-medium text-text-primary">{node.name}</span>
-        <span className="text-[10px] text-text-tertiary">{node.status}</span>
+        <span className="sa-badge sa-badge-muted">{node.status}</span>
         <span className={`ml-auto text-[10px] ${applied ? "text-success" : "text-warning"}`}>
           {applied ? t("workers.configApplied") : t("workers.configPending")}
         </span>
+        <button
+          type="button"
+          disabled={busy || saving}
+          onClick={() => setEditing((current) => !current)}
+          className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary"
+          data-testid={`edit-worker-${node.name}`}
+        >
+          {editing ? t("workers.cancelEdit") : t("workers.edit")}
+        </button>
+        {revoked && (
+          <button
+            type="button"
+            disabled={busy || saving}
+            onClick={onDelete}
+            className="rounded-md border border-danger/30 px-2 py-1 text-[11px] text-danger"
+            data-testid={`delete-worker-${node.name}`}
+          >
+            {t("workers.delete")}
+          </button>
+        )}
       </div>
+      {node.owner.trim() && (
+        <div className="mt-2 text-[11px] text-text-secondary" data-testid={`worker-owner-${node.id}`}>
+          {t("workers.ownerDisplay", { owner: node.owner })}
+        </div>
+      )}
       <div className="mt-1 break-all font-mono text-[10px] text-text-tertiary">{node.id}</div>
       <div className="mt-2 text-[10px] text-text-tertiary">
         {t("operations.heartbeat", {
           time: node.last_heartbeat_at ? new Date(node.last_heartbeat_at).toLocaleString() : "-",
         })}
       </div>
+
+      {editing && (
+        <div className="mt-4 rounded-lg border border-border bg-bg-elevated p-4" data-testid="worker-metadata-editor">
+          <div className="sa-form-grid">
+            <label className="sa-field">
+              <span className="sa-field-label">{t("workers.nodeName")}</span>
+              <input
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                aria-label={t("workers.nameFor", { name: node.name })}
+                className="form-control sa-input"
+                data-testid="worker-edit-name"
+              />
+            </label>
+            <label className="sa-field">
+              <span className="sa-field-label">{t("workers.owner")}</span>
+              <input
+                value={owner}
+                onChange={(event) => setOwner(event.target.value)}
+                aria-label={t("workers.ownerFor", { name: node.name })}
+                className="form-control sa-input"
+                data-testid="worker-edit-owner"
+              />
+            </label>
+          </div>
+          <div className="mt-3 flex justify-end">
+            <button
+              type="button"
+              disabled={saving || !name.trim()}
+              onClick={() => void saveMetadata()}
+              className="rounded-md bg-accent px-3 py-1.5 text-[11px] text-on-accent disabled:opacity-40"
+              data-testid="save-worker-metadata"
+            >
+              {t("workers.saveMetadata")}
+            </button>
+          </div>
+        </div>
+      )}
+      {error && (
+        <div className="sa-error mt-3" role="alert">
+          {error}
+        </div>
+      )}
+
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <input
           type="number"
           min={1}
           max={4}
           value={capacity}
+          disabled={revoked}
           onChange={(event) => setCapacity(Number(event.target.value))}
           aria-label={t("workers.capacityFor", { name: node.name })}
           className="form-control w-20 rounded-md border border-border bg-bg-main px-2 py-1 text-[11px]"
         />
         <button
           type="button"
-          disabled={busy || capacity === node.configuration.capacity || capacity < 1 || capacity > 4}
+          disabled={busy || revoked || capacity === node.configuration.capacity || capacity < 1 || capacity > 4}
           onClick={async () => {
             await client.updateWorkerNode(node.id, { capacity });
             await onChanged();
@@ -343,12 +473,12 @@ function WorkerNodeCard({
         </button>
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || revoked}
           onClick={async () => {
             await client.updateWorkerNode(node.id, { drain: !node.configuration.drain });
             await onChanged();
           }}
-          className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary"
+          className="rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary disabled:opacity-40"
           data-testid={`drain-worker-${node.name}`}
         >
           {node.configuration.drain ? t("workers.resume") : t("workers.drain")}
@@ -362,14 +492,16 @@ function WorkerNodeCard({
         >
           {t("workers.restart")}
         </button>
-        <button
-          type="button"
-          disabled={busy || node.status === "REVOKED"}
-          onClick={onRevoke}
-          className="rounded-md border border-danger/30 px-2 py-1 text-[11px] text-danger disabled:opacity-40"
-        >
-          {t("workers.revoke")}
-        </button>
+        {!revoked && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onRevoke}
+            className="rounded-md border border-danger/30 px-2 py-1 text-[11px] text-danger disabled:opacity-40"
+          >
+            {t("workers.revoke")}
+          </button>
+        )}
       </div>
     </div>
   );

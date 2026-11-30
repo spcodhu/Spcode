@@ -19,7 +19,7 @@ import type { ObjectArtifactBackend } from "./object-artifact-backend.js";
 import { migratePhase2Schema } from "./phase2-schema.js";
 import { migrateSourceSchema } from "./source-store.js";
 import { migrateWatchdogSchema } from "./watchdog-store.js";
-import { migrateRespondSchema, migrateWorkerSchema } from "./worker-store.js";
+import { migrateManagementSchema, migrateRespondSchema, migrateWorkerSchema } from "./worker-store.js";
 
 export const SQLITE_BASE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS metadata (
@@ -366,7 +366,7 @@ export class SqliteSuperAgentStore {
 
   private migrate(): void {
     const version = this.db.prepare("PRAGMA user_version").get() as { user_version: number };
-    if (version.user_version > 8) throw new Error(`控制面数据库版本 ${version.user_version} 高于当前程序支持的版本 8`);
+    if (version.user_version > 9) throw new Error(`控制面数据库版本 ${version.user_version} 高于当前程序支持的版本 9`);
     if (version.user_version === 0) {
       this.db.exec(SQLITE_BASE_SCHEMA);
       this.db.exec("PRAGMA user_version = 1");
@@ -378,6 +378,7 @@ export class SqliteSuperAgentStore {
     migratePhase2Schema(this.db);
     migrateAccountSchema(this.db);
     migrateRespondSchema(this.db);
+    migrateManagementSchema(this.db);
   }
 
   close(): void {
@@ -388,7 +389,7 @@ export class SqliteSuperAgentStore {
     const workItems = (
       this.db
         .prepare(
-          `SELECT * FROM work_items ORDER BY CASE status
+          `SELECT * FROM work_items WHERE deleted_at IS NULL ORDER BY CASE status
             WHEN 'AWAITING_PLAN_APPROVAL' THEN 0 WHEN 'AWAITING_RECONCILIATION' THEN 1
             WHEN 'BLOCKED' THEN 2 WHEN 'RUNNING' THEN 3 WHEN 'QUEUED' THEN 4
             ELSE 5 END, updated_at DESC LIMIT 500`,
@@ -396,7 +397,11 @@ export class SqliteSuperAgentStore {
         .all() as unknown as WorkItemRow[]
     ).map(workItemFromRow);
     const plans = (
-      this.db.prepare("SELECT * FROM plan_revisions ORDER BY created_at DESC LIMIT 500").all() as unknown as PlanRow[]
+      this.db
+        .prepare(
+          "SELECT p.* FROM plan_revisions p JOIN work_items w ON w.id = p.work_item_id WHERE w.deleted_at IS NULL ORDER BY p.created_at DESC LIMIT 500",
+        )
+        .all() as unknown as PlanRow[]
     ).map(planFromRow);
     const auditRows = this.db.prepare("SELECT * FROM audit_log ORDER BY id DESC LIMIT 300").all() as unknown as Array<{
       id: number;
@@ -417,7 +422,9 @@ export class SqliteSuperAgentStore {
       createdAt: row.created_at,
     }));
     const attempts = this.db
-      .prepare("SELECT * FROM attempts ORDER BY created_at DESC LIMIT 200")
+      .prepare(
+        "SELECT a.* FROM attempts a JOIN work_items w ON w.id = a.work_item_id WHERE w.deleted_at IS NULL ORDER BY a.created_at DESC LIMIT 200",
+      )
       .all() as unknown as Array<Record<string, any>>;
     return {
       revision: this.revision(),
@@ -545,6 +552,8 @@ export class SqliteSuperAgentStore {
           return this.rejectPlan(command, actorId);
         case "workitem.cancel":
           return this.cancelWorkItem(command.workItemId, actorId);
+        case "workitem.delete":
+          return this.deleteWorkItem(command.workItemId, actorId);
         case "workitem.retry":
           return this.retryWorkItem(command.workItemId, actorId);
         case "digest.run":
@@ -672,6 +681,9 @@ export class SqliteSuperAgentStore {
       .run(item.id, JSON.stringify({ planId, planHash }), now);
     const eventId = this.recordEvent(item.id, command.type);
     this.recordAudit(item.id, actorId, command.type, planHash, { planId, revision, baseSha: command.baseSha });
+    if (command.approve) {
+      return this.approvePlan({ type: "plan.approve", workItemId: item.id, planId, planHash }, actorId);
+    }
     return { eventId, workItemId: item.id };
   }
 
@@ -789,6 +801,24 @@ export class SqliteSuperAgentStore {
       .run(now, workItemId);
     const eventId = this.recordEvent(workItemId, "workitem.cancel");
     this.recordAudit(workItemId, actorId, "workitem.cancel", null, { previousStatus: item.status });
+    return { eventId, workItemId };
+  }
+
+  private deleteWorkItem(workItemId: string, actorId: string): { eventId: number; workItemId: string } {
+    const item = this.getWorkItem(workItemId);
+    const allowed = ["PLANNING", "AWAITING_PLAN_APPROVAL", "QUEUED", "CANCELLED", "COMPLETED", "FAILED", "BLOCKED"];
+    if (item.activeAttemptId || !allowed.includes(item.status)) {
+      throw new Error("运行中或待对账任务不能直接删除；请先停止并完成恢复");
+    }
+    const now = Date.now();
+    this.db
+      .prepare("UPDATE work_items SET deleted_at = ?, desired_state = 'STOPPED', updated_at = ? WHERE id = ?")
+      .run(now, now, workItemId);
+    this.db
+      .prepare("UPDATE plan_revisions SET status = 'REJECTED' WHERE work_item_id = ? AND status = 'PENDING'")
+      .run(workItemId);
+    const eventId = this.recordEvent(workItemId, "workitem.delete");
+    this.recordAudit(workItemId, actorId, "workitem.delete", null, { previousStatus: item.status, retained: true });
     return { eventId, workItemId };
   }
 

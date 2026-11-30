@@ -75,27 +75,31 @@ export class WorkerNodeService {
     name: string,
     protocolVersion: number,
     capabilities: WorkerNodeCapabilities,
+    owner = "",
   ): { nodeId: string; nodeToken: string } {
     if (protocolVersion !== WORKER_NODE_PROTOCOL_VERSION) throw new Error("不兼容 Worker 协议版本");
     if (!name.trim() || name.length > 100) throw new Error("节点名称无效");
+    if (owner.trim().length > 100) throw new Error("Owner 长度无效");
     const nodeId = `wn_${randomUUID()}`;
     const nodeToken = randomBytes(32).toString("base64url");
     const now = Date.now();
     this.store.db
       .prepare(
-        "INSERT INTO worker_nodes(id, name, token_hash, protocol_version, capabilities_json, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?)",
+        "INSERT INTO worker_nodes(id, name, owner, token_hash, protocol_version, capabilities_json, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)",
       )
-      .run(nodeId, name, hash(nodeToken), protocolVersion, JSON.stringify(capabilities), now, now);
+      .run(nodeId, name, owner.trim(), hash(nodeToken), protocolVersion, JSON.stringify(capabilities), now, now);
     this.ensureConfiguration(nodeId, capabilities);
     return { nodeId, nodeToken };
   }
 
   createPairing(
-    input: { name: string; capacity: number; repos: string[] },
+    input: { name: string; owner?: string; capacity: number; repos: string[] },
     ttlMs = 10 * 60_000,
-  ): { pairToken: string; expiresAt: number; name: string; capacity: number; repos: string[] } {
+  ): { pairToken: string; expiresAt: number; name: string; owner: string; capacity: number; repos: string[] } {
     const name = input.name.trim();
+    const owner = input.owner?.trim() ?? "";
     if (!name || name.length > 100) throw new Error("节点名称无效");
+    if (owner.length > 100) throw new Error("Owner 长度无效");
     const capacity =
       Number.isSafeInteger(input.capacity) && input.capacity >= 1 && input.capacity <= 4 ? input.capacity : 1;
     const repos = [...new Set(input.repos.map((repo) => repo.trim()).filter(Boolean))].slice(0, 50);
@@ -106,11 +110,12 @@ export class WorkerNodeService {
     this.writeMetadata(`worker.pairing:${id}`, {
       tokenHash: hash(secret),
       name,
+      owner,
       capacity,
       repos,
       expiresAt,
     });
-    return { pairToken, expiresAt, name, capacity, repos };
+    return { pairToken, expiresAt, name, owner, capacity, repos };
   }
 
   pairWithToken(
@@ -127,6 +132,7 @@ export class WorkerNodeService {
     const current = this.readMetadata<{
       tokenHash: string;
       name: string;
+      owner?: string;
       capacity: number;
       repos: string[];
       expiresAt: number;
@@ -137,22 +143,29 @@ export class WorkerNodeService {
     const raw = this.store.db.prepare("SELECT value FROM metadata WHERE key = ?").get(key) as { value: string };
     const consumed = this.store.db.prepare("DELETE FROM metadata WHERE key = ? AND value = ?").run(key, raw.value);
     if (consumed.changes !== 1) throw new Error("一次性配对码已被使用");
-    const paired = this.pair(current.name, protocolVersion, {
-      ...capabilities,
-      capacity: Math.min(capabilities.capacity, current.capacity),
-      repos: current.repos,
-    });
+    const paired = this.pair(
+      current.name,
+      protocolVersion,
+      {
+        ...capabilities,
+        capacity: Math.min(capabilities.capacity, current.capacity),
+        repos: current.repos,
+      },
+      current.owner,
+    );
     return paired;
   }
 
   updateNode(
     nodeId: string,
-    patch: { name?: string; capacity?: number; repos?: string[]; drain?: boolean },
+    patch: { name?: string; owner?: string; capacity?: number; repos?: string[]; drain?: boolean },
   ): WorkerNodeRuntimeConfig & { appliedVersion: number } {
-    const node = this.store.db.prepare("SELECT revoked_at FROM worker_nodes WHERE id = ?").get(nodeId) as
-      | { revoked_at: number | null }
+    const node = this.store.db.prepare("SELECT revoked_at, deleted_at FROM worker_nodes WHERE id = ?").get(nodeId) as
+      | { revoked_at: number | null; deleted_at: number | null }
       | undefined;
-    if (!node || node.revoked_at !== null) throw new Error("Worker 节点不存在或已吊销");
+    if (!node || node.deleted_at !== null) throw new Error("Worker 节点不存在或已删除");
+    const operational = patch.capacity !== undefined || patch.repos !== undefined || patch.drain !== undefined;
+    if (node.revoked_at !== null && operational) throw new Error("已吊销 Worker 只能编辑名称和 Owner");
     if (patch.name !== undefined) {
       const name = patch.name.trim();
       if (!name || name.length > 100) throw new Error("节点名称无效");
@@ -160,7 +173,15 @@ export class WorkerNodeService {
         .prepare("UPDATE worker_nodes SET name = ?, updated_at = ? WHERE id = ?")
         .run(name, Date.now(), nodeId);
     }
+    if (patch.owner !== undefined) {
+      const owner = patch.owner.trim();
+      if (owner.length > 100) throw new Error("Owner 长度无效");
+      this.store.db
+        .prepare("UPDATE worker_nodes SET owner = ?, updated_at = ? WHERE id = ?")
+        .run(owner, Date.now(), nodeId);
+    }
     const current = this.configuration(nodeId);
+    if (!operational) return current;
     const next = {
       version: current.version + 1,
       capacity:
@@ -210,21 +231,35 @@ export class WorkerNodeService {
     this.connections.delete(nodeId);
   }
 
+  delete(nodeId: string): void {
+    const node = this.store.db.prepare("SELECT revoked_at, deleted_at FROM worker_nodes WHERE id = ?").get(nodeId) as
+      | { revoked_at: number | null; deleted_at: number | null }
+      | undefined;
+    if (!node || node.deleted_at !== null || node.revoked_at === null) {
+      throw new Error("只有已吊销且尚未删除的 Worker 可以删除");
+    }
+    this.connections.get(nodeId)?.terminate();
+    this.connections.delete(nodeId);
+    this.store.db
+      .prepare("UPDATE worker_nodes SET status = 'DELETED', deleted_at = ?, updated_at = ? WHERE id = ?")
+      .run(Date.now(), Date.now(), nodeId);
+  }
+
   onlineCount(): number {
     return [...this.connections.values()].filter((socket) => socket.readyState === WebSocket.OPEN).length;
   }
 
   totalCount(): number {
-    const row = this.store.db.prepare("SELECT COUNT(*) AS count FROM worker_nodes WHERE revoked_at IS NULL").get() as {
-      count: number;
-    };
+    const row = this.store.db
+      .prepare("SELECT COUNT(*) AS count FROM worker_nodes WHERE revoked_at IS NULL AND deleted_at IS NULL")
+      .get() as { count: number };
     return Number(row.count);
   }
 
   nodes(): Array<Record<string, unknown>> {
     const rows = this.store.db
       .prepare(
-        "SELECT id, name, protocol_version, capabilities_json, status, last_heartbeat_at, revoked_at, created_at, updated_at FROM worker_nodes ORDER BY created_at",
+        "SELECT id, name, owner, protocol_version, capabilities_json, status, last_heartbeat_at, revoked_at, created_at, updated_at FROM worker_nodes WHERE deleted_at IS NULL ORDER BY created_at",
       )
       .all() as unknown as Array<Record<string, unknown>>;
     return rows.map((row) => {
@@ -332,11 +367,22 @@ export class WorkerNodeService {
     const [nodeId, token] = authorization.slice(7).split(":");
     if (!nodeId || !token) return null;
     const row = this.store.db
-      .prepare("SELECT token_hash, status, revoked_at, protocol_version FROM worker_nodes WHERE id = ?")
+      .prepare("SELECT token_hash, status, revoked_at, deleted_at, protocol_version FROM worker_nodes WHERE id = ?")
       .get(nodeId) as
-      | { token_hash: string; status: string; revoked_at: number | null; protocol_version: number }
+      | {
+          token_hash: string;
+          status: string;
+          revoked_at: number | null;
+          deleted_at: number | null;
+          protocol_version: number;
+        }
       | undefined;
-    if (row?.status !== "ACTIVE" || row.revoked_at !== null || row.protocol_version !== WORKER_NODE_PROTOCOL_VERSION)
+    if (
+      row?.status !== "ACTIVE" ||
+      row.revoked_at !== null ||
+      row.deleted_at !== null ||
+      row.protocol_version !== WORKER_NODE_PROTOCOL_VERSION
+    )
       return null;
     return tokensEqual(hash(token), row.token_hash) ? nodeId : null;
   }

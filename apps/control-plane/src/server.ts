@@ -880,9 +880,15 @@ export class ControlPlane {
           return;
         }
         if (!this.validMutation(request, response)) return;
-        const input = (await this.readJson(request)) as { name?: unknown; capacity?: unknown; repos?: unknown };
+        const input = (await this.readJson(request)) as {
+          name?: unknown;
+          owner?: unknown;
+          capacity?: unknown;
+          repos?: unknown;
+        };
         const pairing = this.workerNodes.createPairing({
           name: String(input.name ?? ""),
+          owner: typeof input.owner === "string" ? input.owner : "",
           capacity: Number(input.capacity ?? 1),
           repos: Array.isArray(input.repos)
             ? input.repos.filter((repo): repo is string => typeof repo === "string")
@@ -906,6 +912,18 @@ export class ControlPlane {
         return;
       }
       const workerConfigMatch = url.pathname.match(/^\/api\/v1\/worker-nodes\/(wn_[A-Za-z0-9_-]+)$/);
+      if (workerConfigMatch && request.method === "DELETE") {
+        const principal = this.principal(request);
+        if (!principal?.roles.includes("admin")) {
+          this.json(response, 403, { error: { code: "FORBIDDEN", message: "只有 admin 可以删除 Worker" } });
+          return;
+        }
+        if (!this.validMutation(request, response)) return;
+        this.workerNodes.delete(workerConfigMatch[1]!);
+        this.auditAdmin(this.commandActor(principal), "worker.deleted", { nodeId: workerConfigMatch[1] });
+        this.json(response, 200, { ok: true });
+        return;
+      }
       if (workerConfigMatch && request.method === "PATCH") {
         const principal = this.principal(request);
         if (!principal?.roles.includes("admin")) {
@@ -915,12 +933,14 @@ export class ControlPlane {
         if (!this.validMutation(request, response)) return;
         const input = (await this.readJson(request)) as {
           name?: unknown;
+          owner?: unknown;
           capacity?: unknown;
           repos?: unknown;
           drain?: unknown;
         };
         const configuration = this.workerNodes.updateNode(workerConfigMatch[1]!, {
           name: typeof input.name === "string" ? input.name : undefined,
+          owner: typeof input.owner === "string" ? input.owner : undefined,
           capacity: input.capacity === undefined ? undefined : Number(input.capacity),
           repos: Array.isArray(input.repos)
             ? input.repos.filter((repo): repo is string => typeof repo === "string")

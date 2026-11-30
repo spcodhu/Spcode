@@ -429,7 +429,7 @@ export class SourceStore {
            JOIN source_events se ON se.id = t.source_event_id WHERE w.id = ?`,
         )
         .get(event.work_item_id) as Record<string, any> | undefined;
-      if (!item) continue;
+      if (!item || item.deleted_at) continue;
       let kind = "";
       let payload: Record<string, unknown> = { workItemId: item.id, title: item.title, repo: item.repo };
       if (event.type === "plan.submit") {

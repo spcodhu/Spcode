@@ -217,6 +217,7 @@ export type SuperAgentCommand =
       verification: string[];
       changeScope: string[];
       publishIntent?: boolean;
+      approve?: boolean;
       effectIntent?: string[];
       risk?: string;
     }
@@ -233,6 +234,7 @@ export type SuperAgentCommand =
       planHash: string;
     }
   | { type: "workitem.cancel"; workItemId: string }
+  | { type: "workitem.delete"; workItemId: string }
   | { type: "workitem.retry"; workItemId: string }
   | { type: "digest.run"; repo: string; requestId: string }
   | {
@@ -448,6 +450,7 @@ export function parseSuperAgentCommand(input: unknown): SuperAgentCommand {
         verification: optionalStringList(input.verification, "verification"),
         changeScope: optionalStringList(input.changeScope, "changeScope"),
         ...(input.publishIntent === undefined ? {} : { publishIntent: input.publishIntent === true }),
+        ...(input.approve === undefined ? {} : { approve: input.approve === true }),
         ...(input.effectIntent === undefined
           ? {}
           : { effectIntent: optionalStringList(input.effectIntent, "effectIntent") }),
@@ -462,6 +465,7 @@ export function parseSuperAgentCommand(input: unknown): SuperAgentCommand {
         planHash: requiredString(input.planHash, "planHash", 128),
       };
     case "workitem.cancel":
+    case "workitem.delete":
     case "workitem.retry":
       return { type: input.type, workItemId: requiredId(input.workItemId, "workItemId") };
     case "digest.run":

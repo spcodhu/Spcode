@@ -31,6 +31,7 @@ export type ControlIntegrationSecretPatch = Partial<
 export interface ControlWorkerNode {
   id: string;
   name: string;
+  owner: string;
   status: string;
   protocol_version: number;
   capabilities: WorkerNodeCapabilities;
@@ -276,10 +277,11 @@ export class ControlClient {
     await this.request("/api/v1/worker-nodes/recover", { method: "POST", body: JSON.stringify({}) });
   }
 
-  async createWorkerPairing(input: { name: string; capacity: number; repos: string[] }): Promise<{
+  async createWorkerPairing(input: { name: string; owner?: string; capacity: number; repos: string[] }): Promise<{
     pairToken: string;
     expiresAt: number;
     name: string;
+    owner: string;
     capacity: number;
     repos: string[];
   }> {
@@ -288,7 +290,7 @@ export class ControlClient {
 
   async updateWorkerNode(
     id: string,
-    patch: { name?: string; capacity?: number; repos?: string[]; drain?: boolean },
+    patch: { name?: string; owner?: string; capacity?: number; repos?: string[]; drain?: boolean },
   ): Promise<{ configuration: WorkerNodeRuntimeConfig & { appliedVersion: number } }> {
     return this.request(`/api/v1/worker-nodes/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -301,6 +303,10 @@ export class ControlClient {
       method: "POST",
       body: "{}",
     });
+  }
+
+  async deleteWorkerNode(id: string): Promise<void> {
+    await this.request(`/api/v1/worker-nodes/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
 
   async revokeWorkerNode(id: string): Promise<void> {

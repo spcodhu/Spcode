@@ -1,10 +1,19 @@
 import { createRequestId } from "@spcode/shared";
-import type { SuperAgentCommand, SuperAgentSnapshot, WorkItem } from "@spcode/shared/superagent";
+import type { PlanRevision, SuperAgentCommand, SuperAgentSnapshot, WorkItem } from "@spcode/shared/superagent";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getControlClient } from "../control";
 import { Icon } from "./Icon";
 import { SAButton, SACard, SAEmpty, SAField, SAKindBadge, SASectionHeader, SAStatusBadge } from "./SuperAgentUI";
+
+function canDeleteWorkItem(item: WorkItem): boolean {
+  return (
+    !item.activeAttemptId &&
+    ["PLANNING", "AWAITING_PLAN_APPROVAL", "QUEUED", "CANCELLED", "COMPLETED", "FAILED", "BLOCKED"].includes(
+      item.status,
+    )
+  );
+}
 
 interface WorkProps {
   snapshot: SuperAgentSnapshot | null;
@@ -86,6 +95,9 @@ export function SuperAgentWork(props: WorkProps) {
                   item={item}
                   active={props.selectedId === item.id}
                   onClick={() => props.onSelect(item.id)}
+                  plan={props.snapshot?.plans.find((plan) => plan.id === item.currentPlanId) ?? null}
+                  busy={props.busy}
+                  execute={props.execute}
                 />
               ))
             ) : (
@@ -99,18 +111,91 @@ export function SuperAgentWork(props: WorkProps) {
   );
 }
 
-function WorkItemRow({ item, active, onClick }: { item: WorkItem; active: boolean; onClick: () => void }) {
+function WorkItemRow({
+  item,
+  plan,
+  active,
+  busy,
+  onClick,
+  execute,
+}: {
+  item: WorkItem;
+  plan: PlanRevision | null;
+  active: boolean;
+  busy: boolean;
+  onClick: () => void;
+  execute: (command: SuperAgentCommand) => Promise<void>;
+}) {
+  const { t } = useTranslation("superagent");
+  const pending = item.status === "AWAITING_PLAN_APPROVAL" && plan?.status === "PENDING";
+  const planning = item.status === "PLANNING";
+  const reject = () => {
+    if (pending && plan) {
+      void execute({
+        type: "plan.reject",
+        workItemId: item.id,
+        planId: plan.id,
+        planHash: plan.planHash,
+      });
+    } else if (planning) {
+      void execute({ type: "workitem.cancel", workItemId: item.id });
+    }
+  };
   return (
-    <button type="button" onClick={onClick} className={`sa-workitem ${active ? "sa-workitem-active" : ""}`}>
-      <div className="sa-workitem-top">
-        <span className="sa-workitem-title">{item.title}</span>
-        <SAStatusBadge state={item.status} />
-      </div>
-      <div className="sa-workitem-meta">
-        <SAKindBadge kind={item.kind} />
-        <span className="min-w-0 truncate">{item.repo}</span>
-      </div>
-    </button>
+    <div className={`sa-workitem ${active ? "sa-workitem-active" : ""}`}>
+      <button type="button" onClick={onClick} className="sa-workitem-main">
+        <div className="sa-workitem-top">
+          <span className="sa-workitem-title">{item.title}</span>
+          <SAStatusBadge state={item.status} />
+        </div>
+        <div className="sa-workitem-meta">
+          <SAKindBadge kind={item.kind} />
+          <span className="min-w-0 truncate">{item.repo}</span>
+        </div>
+      </button>
+      {(pending || planning || canDeleteWorkItem(item)) && (
+        <div className="sa-workitem-actions">
+          {pending && plan && (
+            <SAButton
+              variant="primary"
+              disabled={busy}
+              onClick={() =>
+                void execute({
+                  type: "plan.approve",
+                  workItemId: item.id,
+                  planId: plan.id,
+                  planHash: plan.planHash,
+                })
+              }
+              data-testid={`approve-workitem-${item.id}`}
+            >
+              {t("approve")}
+            </SAButton>
+          )}
+          {(pending || planning) && (
+            <SAButton variant="secondary" disabled={busy} onClick={reject} data-testid={`reject-workitem-${item.id}`}>
+              {t("rejectTask")}
+            </SAButton>
+          )}
+          {canDeleteWorkItem(item) && (
+            <SAButton
+              variant="ghost"
+              icon="trash"
+              disabled={busy}
+              onClick={() => {
+                if (window.confirm(t("deleteConfirm", { title: item.title }))) {
+                  void execute({ type: "workitem.delete", workItemId: item.id });
+                }
+              }}
+              data-testid={`delete-workitem-${item.id}`}
+              aria-label={t("deleteNamed", { title: item.title })}
+            >
+              {t("delete")}
+            </SAButton>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -168,6 +253,24 @@ function WorkItemDetail(props: WorkProps & { selected: WorkItem | null }) {
     }
   };
 
+  const submitPlan = (approve = false) => {
+    void props.execute({
+      type: "plan.submit",
+      workItemId: selected.id,
+      content: planContent.trim(),
+      baseSha: baseSha.trim(),
+      verification: verification
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean),
+      changeScope: changeScope
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean),
+      ...(approve ? { approve: true } : {}),
+    });
+  };
+
   return (
     <SACard className="sa-detail">
       <header className="sa-detail-header">
@@ -179,6 +282,35 @@ function WorkItemDetail(props: WorkProps & { selected: WorkItem | null }) {
         </div>
         <h2 className="sa-detail-title">{selected.title}</h2>
         <p className="sa-detail-request">{selected.request}</p>
+        {(selected.status === "PLANNING" || canDeleteWorkItem(selected)) && (
+          <div className="mt-4 flex flex-wrap gap-2">
+            {selected.status === "PLANNING" && (
+              <SAButton
+                variant="secondary"
+                disabled={props.busy}
+                onClick={() => void props.execute({ type: "workitem.cancel", workItemId: selected.id })}
+                data-testid="reject-planning-workitem"
+              >
+                {t("rejectTask")}
+              </SAButton>
+            )}
+            {canDeleteWorkItem(selected) && (
+              <SAButton
+                variant="danger"
+                icon="trash"
+                disabled={props.busy}
+                onClick={() => {
+                  if (window.confirm(t("deleteConfirm", { title: selected.title }))) {
+                    void props.execute({ type: "workitem.delete", workItemId: selected.id });
+                  }
+                }}
+                data-testid="delete-workitem"
+              >
+                {t("delete")}
+              </SAButton>
+            )}
+          </div>
+        )}
       </header>
 
       <div className="sa-detail-body">
@@ -231,30 +363,23 @@ function WorkItemDetail(props: WorkProps & { selected: WorkItem | null }) {
                     className="form-control sa-textarea min-h-20 font-mono"
                   />
                 </label>
-                <div>
+                <div className="flex flex-wrap gap-2">
+                  <SAButton
+                    variant="secondary"
+                    disabled={props.busy || !planContent.trim() || !baseSha.trim()}
+                    onClick={() => submitPlan()}
+                    data-testid="submit-plan"
+                  >
+                    {t("savePlan")}
+                  </SAButton>
                   <SAButton
                     variant="primary"
                     icon="check"
                     disabled={props.busy || !planContent.trim() || !baseSha.trim()}
-                    onClick={() =>
-                      void props.execute({
-                        type: "plan.submit",
-                        workItemId: selected.id,
-                        content: planContent.trim(),
-                        baseSha: baseSha.trim(),
-                        verification: verification
-                          .split("\n")
-                          .map((line) => line.trim())
-                          .filter(Boolean),
-                        changeScope: changeScope
-                          .split(",")
-                          .map((part) => part.trim())
-                          .filter(Boolean),
-                      })
-                    }
-                    data-testid="submit-plan"
+                    onClick={() => submitPlan(true)}
+                    data-testid="submit-and-approve-plan"
                   >
-                    {t("savePlan")}
+                    {t("submitAndApprove")}
                   </SAButton>
                 </div>
               </div>
@@ -443,7 +568,7 @@ function WorkItemDetail(props: WorkProps & { selected: WorkItem | null }) {
           >
             {props.snapshot?.service.processingPaused ? t("resume") : t("pause")}
           </SAButton>
-          {selected.status !== "CANCELLED" && selected.status !== "COMPLETED" && (
+          {!["CANCELLED", "COMPLETED", "PLANNING", "AWAITING_PLAN_APPROVAL"].includes(selected.status) && (
             <SAButton
               variant="danger"
               onClick={() => void props.execute({ type: "workitem.cancel", workItemId: selected.id })}
