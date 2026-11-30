@@ -209,17 +209,34 @@ export class WorkerNodeService {
     this.connections.delete(nodeId);
   }
 
+  onlineCount(): number {
+    return [...this.connections.values()].filter((socket) => socket.readyState === WebSocket.OPEN).length;
+  }
+
+  totalCount(): number {
+    const row = this.store.db.prepare("SELECT COUNT(*) AS count FROM worker_nodes WHERE revoked_at IS NULL").get() as {
+      count: number;
+    };
+    return Number(row.count);
+  }
+
   nodes(): Array<Record<string, unknown>> {
     const rows = this.store.db
       .prepare(
         "SELECT id, name, protocol_version, capabilities_json, status, last_heartbeat_at, revoked_at, created_at, updated_at FROM worker_nodes ORDER BY created_at",
       )
       .all() as unknown as Array<Record<string, unknown>>;
-    return rows.map((row) => ({
-      ...row,
-      capabilities: JSON.parse(String(row.capabilities_json)),
-      configuration: this.configuration(String(row.id)),
-    }));
+    return rows.map((row) => {
+      const nodeId = String(row.id);
+      const online = this.connections.get(nodeId)?.readyState === WebSocket.OPEN;
+      return {
+        ...row,
+        // 持久化 ACTIVE 表示凭据可用；展示状态必须叠加真实 socket，断线后不应继续冒充在线。
+        status: row.revoked_at !== null ? "REVOKED" : online ? "ACTIVE" : "OFFLINE",
+        capabilities: JSON.parse(String(row.capabilities_json)),
+        configuration: this.configuration(nodeId),
+      };
+    });
   }
 
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {

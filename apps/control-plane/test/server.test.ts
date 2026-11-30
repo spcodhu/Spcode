@@ -108,7 +108,10 @@ describe("Headless 控制面 HTTP / WSS", () => {
       body: JSON.stringify(createCommand),
     });
     expect(accepted.status).toBe(200);
-    expect((await accepted.json()).workItems).toHaveLength(1);
+    const acceptedBody = await accepted.json();
+    expect(acceptedBody.workItems).toHaveLength(1);
+    expect(acceptedBody.service.workerOnlineCount).toBe(0);
+    expect(acceptedBody.service.workerTotalCount).toBe(0);
   });
 
   it("认证会话跨服务重启有效，SuperAgent 快照不丢", async () => {

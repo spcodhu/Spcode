@@ -30,7 +30,17 @@ test("浏览器与 SQLite 控制面完成创建、计划审批与刷新恢复", 
   });
   const { port, deviceToken } = await plane.start();
   const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+  const desktopInvocations: string[] = [];
+  page.on("pageerror", (error) => {
+    errors.push(error.message);
+    console.error("[workbench pageerror]", error);
+  });
+  page.on("response", (response) => {
+    if (response.url().includes("/api/v1/desktop/invoke")) desktopInvocations.push(response.url());
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(window.crypto, "randomUUID", { value: undefined, configurable: true });
+  });
   try {
     await page.goto(`http://127.0.0.1:${port}/?view=superagent#bootstrap=${deviceToken}`);
     await expect(page.getByTestId("superagent-page")).toBeVisible();
@@ -54,6 +64,7 @@ test("浏览器与 SQLite 控制面完成创建、计划审批与刷新恢复", 
     await expect(page.getByText("浏览器持久化验收", { exact: true }).last()).toBeVisible();
     await expect(page.getByText("已排队", { exact: true }).first()).toBeVisible();
     expect(errors).toEqual([]);
+    expect(desktopInvocations).toEqual([]);
   } finally {
     await plane.close();
     rmSync(home, { recursive: true, force: true });

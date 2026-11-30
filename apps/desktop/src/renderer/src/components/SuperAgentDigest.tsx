@@ -1,3 +1,4 @@
+import { createRequestId } from "@spcode/shared";
 import type { SuperAgentCommand, SuperAgentSnapshot } from "@spcode/shared/superagent";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -33,7 +34,7 @@ export function SuperAgentDigest({
           <button
             type="button"
             disabled={busy || !repo.trim()}
-            onClick={() => void execute({ type: "digest.run", repo: repo.trim(), requestId: crypto.randomUUID() })}
+            onClick={() => void execute({ type: "digest.run", repo: repo.trim(), requestId: createRequestId() })}
             className="rounded-lg bg-accent px-4 py-2 text-[12px] text-on-accent disabled:opacity-40"
             data-testid="run-digest"
           >

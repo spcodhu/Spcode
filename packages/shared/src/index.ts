@@ -126,6 +126,7 @@ export interface ModelCatalogSyncStatus {
 
 export * from "./image-hints.js";
 export * from "./models-overlay.js";
+export * from "./request-id.js";
 export * from "./run-guard.js";
 
 // ---------------------------------------------------------------------------

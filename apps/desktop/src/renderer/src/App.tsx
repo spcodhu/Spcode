@@ -73,10 +73,11 @@ export default function App() {
   }, [widths]);
 
   useEffect(() => {
-    void useStore.getState().init();
+    // Web Super Agent 完全走控制面 API，不为侧栏/全局设置初始化桌面 IPC。
+    if (view === "session" || window.spcode.isDesktop) void useStore.getState().init();
     // StrictMode 会挂载→卸载→重挂载：卸载时退订，保证任意时刻只有一个事件监听器
     return () => teardownHostEvents();
-  }, []);
+  }, [view]);
 
   useEffect(() => window.spcode.onWindowCloseRequested(() => setWindowCloseOpen(true)), []);
 
@@ -90,6 +91,7 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && (e.key === "," || e.code === "Comma")) {
         e.preventDefault();
+        if (view === "superagent" && !window.spcode.isDesktop) return;
         if (!closeTopModal()) setSettingsOpen((v) => !v);
       } else if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.code === "KeyK")) {
         e.preventDefault();
@@ -105,7 +107,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [searchOpen]);
+  }, [searchOpen, view]);
 
   // 外观设置变化时即时应用（主题/字体）
   const settings = useStore((s) => s.settings);
@@ -113,8 +115,16 @@ export default function App() {
     if (settings) void applyAppearance(settings);
   }, [settings]);
 
-  if (!ready) {
+  if (!ready && (view === "session" || window.spcode.isDesktop)) {
     return <div className="flex h-full items-center justify-center text-text-secondary">{t("app.starting")}</div>;
+  }
+
+  if (view === "superagent" && !window.spcode.isDesktop) {
+    return (
+      <ErrorBoundary label={t("app.application")}>
+        <SuperAgentPage />
+      </ErrorBoundary>
+    );
   }
 
   return (

@@ -177,6 +177,8 @@ export interface SuperAgentServiceSnapshot {
   startedAt: number;
   database: "sqlite";
   desktopConnected: boolean;
+  workerOnlineCount: number;
+  workerTotalCount: number;
   processingPaused: boolean;
 }
 

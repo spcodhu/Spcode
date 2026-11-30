@@ -579,6 +579,8 @@ export class ControlPlane {
         startedAt: this.startedAt,
         database: "sqlite",
         desktopConnected: this.hub.connected,
+        workerOnlineCount: this.workerNodes.onlineCount() + (this.workerManager ? 1 : 0),
+        workerTotalCount: this.workerNodes.totalCount() + (this.workerManager ? 1 : 0),
         processingPaused: this.store.processingPaused(),
       },
     };

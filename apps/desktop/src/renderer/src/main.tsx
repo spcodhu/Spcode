@@ -15,18 +15,23 @@ function syncDocumentLanguage() {
 i18n.on("languageChanged", syncDocumentLanguage);
 
 async function boot() {
+  let control: Awaited<ReturnType<typeof initializeControlTransport>> = null;
   try {
-    const control = await initializeControlTransport();
+    control = await initializeControlTransport();
     if (!window.spcode && control) window.spcode = createBrowserSpcodeApi(control);
   } catch {
     // 控制面认证失败由 SuperAgent 页面给出恢复入口，不阻塞共享工作台启动。
   }
-  try {
-    const settings = await window.spcode.getSettings();
-    setLocale(settings.locale);
-    useStore.setState({ settings });
-  } catch {
-    // App.init retains the settings error and offers recovery without blocking startup.
+  const requestedView = new URLSearchParams(location.search).get("view");
+  const browserSuperAgent = !!control && window.spcode?.isDesktop === false && requestedView !== "session";
+  if (!browserSuperAgent) {
+    try {
+      const settings = await window.spcode.getSettings();
+      setLocale(settings.locale);
+      useStore.setState({ settings });
+    } catch {
+      // App.init retains the settings error and offers recovery without blocking startup.
+    }
   }
   syncDocumentLanguage();
   createRoot(document.getElementById("root")!).render(

@@ -1,3 +1,4 @@
+import { createRequestId } from "@spcode/shared";
 import { type ControlAccountUser, ControlApiError, type ControlHealth } from "@spcode/shared/control-client";
 import type {
   SuperAgentCommand,
@@ -265,8 +266,13 @@ export function SuperAgentPage() {
           <Metric label={t("attention")} value={counts.attention ?? 0} tone={counts.attention ? "warning" : "normal"} />
           <Metric label={t("active")} value={counts.active ?? 0} />
           <Metric
-            label={t("desktopAdapter")}
-            value={snapshot?.service.desktopConnected ? t("connected") : t("disconnected")}
+            label={t("workerStatus")}
+            value={
+              snapshot?.service.workerOnlineCount
+                ? t("workersOnline", { count: snapshot.service.workerOnlineCount })
+                : t("disconnected")
+            }
+            tone={snapshot?.service.workerOnlineCount ? "success" : "normal"}
           />
           <Metric
             label={t("dispatchState")}
@@ -330,7 +336,7 @@ export function SuperAgentPage() {
                     onClick={() =>
                       void execute({
                         type: "workitem.create",
-                        requestId: crypto.randomUUID(),
+                        requestId: createRequestId(),
                         repo: repo.trim(),
                         title: title.trim(),
                         request: request.trim(),
@@ -699,12 +705,14 @@ function Metric({
 }: {
   label: string;
   value: string | number;
-  tone?: "normal" | "warning";
+  tone?: "normal" | "warning" | "success";
 }) {
   return (
     <div className="rounded-xl border border-border bg-bg-elevated px-4 py-3">
       <div className="text-[11px] text-text-tertiary">{label}</div>
-      <div className={`mt-1 text-[18px] font-medium ${tone === "warning" ? "text-warning" : "text-text-primary"}`}>
+      <div
+        className={`mt-1 text-[18px] font-medium ${tone === "warning" ? "text-warning" : tone === "success" ? "text-success" : "text-text-primary"}`}
+      >
         {value}
       </div>
     </div>
