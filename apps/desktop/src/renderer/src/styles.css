@@ -522,6 +522,28 @@ select,
 .sa-detail-body { display: grid; gap: 18px; padding: 22px 24px; }
 .sa-detail-actions { flex-wrap: wrap; gap: 10px; padding-top: 4px; border-top: 1px solid var(--sa-border); }
 .sa-plan-editor { padding: 18px; border: 1px solid #e2e2f5; border-radius: 14px; background: #fafaff; }
+.sa-progress { display: grid; gap: 14px; padding: 16px 18px; border: 1px solid var(--sa-border); border-radius: 14px; background: #fafbfc; }
+.sa-progress-queued { border-color: #eed8ad; background: #fffaf0; }
+.sa-progress-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.sa-progress-eyebrow { color: var(--sa-muted); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.sa-progress-current { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 13px; font-weight: 650; }
+.sa-progress-dot { width: 8px; height: 8px; border-radius: 50%; background: #b7bcc9; }
+.sa-progress-dot-live { background: #4d7cfe; animation: sa-progress-pulse 1.6s ease-in-out infinite; }
+@keyframes sa-progress-pulse { 50% { opacity: 0.35; } }
+.sa-progress-elapsed { color: var(--sa-muted); font-family: var(--mono-font); font-size: 11px; font-weight: 500; }
+.sa-progress-heartbeat { color: var(--sa-muted); font-size: 10px; white-space: nowrap; }
+.sa-progress-steps { display: flex; flex-wrap: wrap; gap: 8px; }
+.sa-progress-step { display: flex; align-items: center; gap: 6px; padding: 5px 10px; color: var(--sa-muted); font-size: 11px; border: 1px solid var(--sa-border); border-radius: 999px; background: #fff; }
+.sa-progress-step-marker { display: grid; width: 16px; height: 16px; place-items: center; font-size: 9px; border-radius: 50%; background: #eef0f5; }
+.sa-progress-step-active { color: #3d5ac9; border-color: #c9d6fb; background: #f2f6ff; }
+.sa-progress-step-active .sa-progress-step-marker { color: #fff; background: #4d7cfe; }
+.sa-progress-step-done { color: #3d745c; border-color: #cde7da; }
+.sa-progress-step-done .sa-progress-step-marker { color: #fff; background: #3d9b6c; }
+.sa-queue-diagnostic { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid #eed8ad; border-radius: 12px; background: #fff; }
+.sa-queue-reason { color: #866a39; font-size: 12px; line-height: 1.7; }
+.sa-queue-detail { margin-top: 4px; color: var(--sa-muted); font-size: 10px; }
+.sa-progress-activity { display: flex; align-items: center; gap: 10px; color: #62677a; font-size: 11px; }
+.sa-progress-activity > span:first-child { flex-shrink: 0; color: var(--sa-muted); font-size: 10px; }
 .sa-plan-content { padding: 18px; overflow: auto; color: #555b70; font-family: var(--mono-font); font-size: 11px; line-height: 1.8; white-space: pre-wrap; border: 1px solid var(--sa-border); border-radius: 12px; background: #fafbfc; }
 .sa-approval { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 16px; border: 1px solid #eed8ad; border-radius: 13px; background: #fffaf0; }
 .sa-approval-text { color: #866a39; font-size: 11px; line-height: 1.7; }

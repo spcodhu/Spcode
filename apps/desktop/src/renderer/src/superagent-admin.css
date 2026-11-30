@@ -114,6 +114,18 @@
 .sa-disclosure,
 .sa-repo-card { border-radius: 4px; }
 .sa-plan-editor { border-color: #e5e6eb; background: #f7f8fa; }
+.sa-progress,
+.sa-queue-diagnostic { border-radius: 4px; }
+.sa-progress { border-color: #e5e6eb; background: #f7f8fa; }
+.sa-progress-queued { border-color: #ffe4ba; background: #fff7e8; }
+.sa-queue-diagnostic { border-color: #ffe4ba; }
+.sa-queue-reason { color: #8d5b12; }
+.sa-progress-step { border-radius: 4px; }
+.sa-progress-step-active { color: #165dff; border-color: #bedaff; background: #f2f7ff; }
+.sa-progress-step-active .sa-progress-step-marker { background: #165dff; }
+.sa-progress-step-done { color: #009a29; border-color: #aff0b5; }
+.sa-progress-step-done .sa-progress-step-marker { background: #00b42a; }
+.sa-progress-dot-live { background: #165dff; }
 .sa-error,
 .sa-notice { border-radius: 4px; }
 .sa-empty-icon { border-radius: 6px; }

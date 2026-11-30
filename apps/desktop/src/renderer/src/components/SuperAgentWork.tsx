@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getControlClient } from "../control";
 import { Icon } from "./Icon";
+import { SuperAgentProgress, type WorkerEventView } from "./SuperAgentProgress";
 import { SAButton, SACard, SAEmpty, SAField, SAKindBadge, SASectionHeader, SAStatusBadge } from "./SuperAgentUI";
 
 function canDeleteWorkItem(item: WorkItem): boolean {
@@ -27,6 +28,7 @@ interface WorkProps {
   onSelect: (id: string) => void;
   busy: boolean;
   execute: (command: SuperAgentCommand) => Promise<void>;
+  onRefresh: () => Promise<void>;
 }
 
 export function SuperAgentWork(props: WorkProps) {
@@ -207,33 +209,49 @@ function WorkItemDetail(props: WorkProps & { selected: WorkItem | null }) {
   const [baseSha, setBaseSha] = useState("");
   const [verification, setVerification] = useState("pnpm lint && pnpm typecheck && pnpm test");
   const [changeScope, setChangeScope] = useState("");
-  const [events, setEvents] = useState<
-    Array<{ id: number; seq: number; type: string; payload: unknown; createdAt: number }>
-  >([]);
+  const [events, setEvents] = useState<WorkerEventView[]>([]);
   const [shareUrl, setShareUrl] = useState("");
   const [localError, setLocalError] = useState("");
+  const [dispatching, setDispatching] = useState(false);
   const selectedId = selected?.id ?? null;
+  const selectedStatus = selected?.status ?? null;
+  const revision = props.snapshot?.revision ?? 0;
   const selectedPlan = props.snapshot?.plans.find((plan) => plan.id === selected?.currentPlanId) ?? null;
   const attempts = props.snapshot?.attempts.filter((attempt) => attempt.workItemId === selectedId) ?? [];
   const audit = props.snapshot?.audit.filter((entry) => entry.workItemId === selectedId) ?? [];
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换选中工作项时重置详情局部状态
   useEffect(() => {
     setPlanContent("");
     setShareUrl("");
     setLocalError("");
-    let alive = true;
     setEvents([]);
+    setDispatching(false);
+  }, [selectedId]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: revision 变化代表快照刷新，立即补拉一次事件
+  useEffect(() => {
+    let alive = true;
     if (!selectedId) return;
-    void client
-      .workItemEvents(selectedId)
-      .then((next) => {
-        if (alive) setEvents(next);
-      })
-      .catch(() => {});
+    const load = () =>
+      client
+        .workItemEvents(selectedId)
+        .then((next) => {
+          if (alive) setEvents(next);
+        })
+        .catch(() => {});
+    void load();
+    if (!selectedStatus || ["COMPLETED", "CANCELLED"].includes(selectedStatus)) {
+      return () => {
+        alive = false;
+      };
+    }
+    const timer = setInterval(() => void load(), 2000);
     return () => {
       alive = false;
+      clearInterval(timer);
     };
-  }, [client, selectedId]);
+  }, [client, selectedId, selectedStatus, revision]);
 
   if (!selected) {
     return (
@@ -250,6 +268,19 @@ function WorkItemDetail(props: WorkProps & { selected: WorkItem | null }) {
       setLocalError("");
     } catch (cause) {
       setLocalError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  const dispatchNow = async () => {
+    setDispatching(true);
+    setLocalError("");
+    try {
+      await client.dispatchWorkers();
+      await props.onRefresh();
+    } catch (cause) {
+      setLocalError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setDispatching(false);
     }
   };
 
@@ -318,6 +349,17 @@ function WorkItemDetail(props: WorkProps & { selected: WorkItem | null }) {
           <div className="sa-error" role="alert">
             {localError}
           </div>
+        )}
+        {!["COMPLETED", "CANCELLED"].includes(selected.status) && (
+          <SuperAgentProgress
+            item={selected}
+            attempts={attempts}
+            events={events}
+            enabled={props.snapshot?.enabled === true}
+            paused={props.snapshot?.service.processingPaused === true}
+            dispatching={dispatching}
+            onDispatch={() => void dispatchNow()}
+          />
         )}
         {(selected.kind ?? "TASK") === "TASK" &&
           (selected.status === "PLANNING" || selected.status === "AWAITING_PLAN_APPROVAL") && (

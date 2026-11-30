@@ -273,6 +273,10 @@ export class ControlClient {
     });
   }
 
+  async dispatchWorkers(): Promise<{ dispatched: number }> {
+    return this.request("/api/v1/worker-nodes/dispatch", { method: "POST", body: "{}" });
+  }
+
   async recoverWorkers(): Promise<void> {
     await this.request("/api/v1/worker-nodes/recover", { method: "POST", body: JSON.stringify({}) });
   }

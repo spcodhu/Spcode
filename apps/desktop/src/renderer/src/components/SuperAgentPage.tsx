@@ -407,6 +407,7 @@ export function SuperAgentPage() {
                 onSelect={setSelectedId}
                 busy={busy}
                 execute={execute}
+                onRefresh={refresh}
               />
             )}
             {tab === "digest" && (

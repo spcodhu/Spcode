@@ -45,6 +45,8 @@ export class WorkerNodeService {
   private readonly connections = new Map<string, WebSocket>();
   private timer: NodeJS.Timeout | null = null;
   private engine?: SuperAgentEngine;
+  private kickQueued = false;
+  private kicking = false;
 
   constructor(
     private readonly store: SqliteSuperAgentStore,
@@ -61,6 +63,64 @@ export class WorkerNodeService {
 
   attachEngine(engine: SuperAgentEngine): void {
     this.engine = engine;
+  }
+
+  /** 新事实落库后主动唤醒节点；startAttempt 的再入事件由 kicking 去重。 */
+  kick(): void {
+    if (this.kickQueued) return;
+    this.kickQueued = true;
+    queueMicrotask(() => {
+      this.kickQueued = false;
+      if (this.kicking || this.connections.size === 0) return;
+      this.kicking = true;
+      void this.dispatchAll()
+        .catch((error) => console.warn("[worker] 主动派工失败", error))
+        .finally(() => {
+          this.kicking = false;
+        });
+    });
+  }
+
+  async dispatchAll(): Promise<number> {
+    let dispatched = 0;
+    for (const [nodeId, socket] of this.connections) {
+      if (socket.readyState !== WebSocket.OPEN) continue;
+      dispatched += await this.dispatch(nodeId, this.configuration(nodeId).capacity);
+    }
+    return dispatched;
+  }
+
+  diagnostics(repo: string, builtInAvailable: boolean): import("@spcode/shared/superagent").WorkItemDispatchSnapshot {
+    const result = {
+      onlineNodes: 0,
+      matchingNodes: 0,
+      idleCapacity: 0,
+      matchingIdleCapacity: 0,
+      drainingNodes: 0,
+      repoFilteredNodes: 0,
+      builtInAvailable,
+    };
+    for (const [nodeId, socket] of this.connections) {
+      if (socket.readyState !== WebSocket.OPEN) continue;
+      result.onlineNodes++;
+      const configuration = this.configuration(nodeId);
+      const active = this.router
+        .leases()
+        .filter((lease) => lease.nodeId === nodeId && lease.status === "ACTIVE").length;
+      const idle = Math.max(0, configuration.capacity - active);
+      result.idleCapacity += idle;
+      if (configuration.drain) {
+        result.drainingNodes++;
+        continue;
+      }
+      if (configuration.repos.length > 0 && !configuration.repos.includes(repo)) {
+        result.repoFilteredNodes++;
+        continue;
+      }
+      result.matchingNodes++;
+      result.matchingIdleCapacity += idle;
+    }
+    return result;
   }
 
   close(): void {
@@ -463,21 +523,22 @@ export class WorkerNodeService {
     }
   }
 
-  private async dispatch(nodeId: string, maxItems: number): Promise<void> {
-    if (!this.enabled()) return;
+  private async dispatch(nodeId: string, maxItems: number): Promise<number> {
+    if (!this.enabled()) return 0;
     const connection = this.connections.get(nodeId);
-    if (!connection || connection.readyState !== WebSocket.OPEN) return;
+    if (!connection || connection.readyState !== WebSocket.OPEN) return 0;
     const configuration = this.configuration(nodeId);
-    if (configuration.drain) return;
+    if (configuration.drain) return 0;
     const activeForNode = this.router
       .leases()
       .filter((lease) => lease.nodeId === nodeId && lease.status === "ACTIVE").length;
     const capacity = Math.max(0, Math.min(maxItems, configuration.capacity, 4) - activeForNode);
-    if (capacity <= 0) return;
+    if (capacity <= 0) return 0;
     const items = this.workers
       .listDispatchable()
       .filter((item) => configuration.repos.length === 0 || configuration.repos.includes(item.repo))
       .slice(0, capacity);
+    let dispatched = 0;
     for (const item of items) {
       const role =
         item.kind === "QUESTION" || item.kind === "RESEARCH"
@@ -506,7 +567,9 @@ export class WorkerNodeService {
         ...(this.recoveryBundle(item.id) ? { recoveryBundle: this.recoveryBundle(item.id)! } : {}),
       };
       connection.send(JSON.stringify({ type: "worker.assignment", assignment }));
+      dispatched++;
     }
+    return dispatched;
   }
 
   private async complete(

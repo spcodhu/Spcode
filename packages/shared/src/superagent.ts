@@ -29,6 +29,16 @@ export type DesiredState = "ACTIVE" | "STOPPED";
 export type PlanStatus = "PENDING" | "APPROVED" | "SUPERSEDED" | "REJECTED";
 export type WorkItemKind = "TASK" | "QUESTION" | "RESEARCH";
 
+export interface WorkItemDispatchSnapshot {
+  onlineNodes: number;
+  matchingNodes: number;
+  idleCapacity: number;
+  matchingIdleCapacity: number;
+  drainingNodes: number;
+  repoFilteredNodes: number;
+  builtInAvailable: boolean;
+}
+
 export interface WorkItem {
   id: string;
   triggerId: string;
@@ -50,6 +60,8 @@ export interface WorkItem {
   diffArtifactId?: string | null;
   report?: WorkerWorkReport | null;
   lastError?: string | null;
+  /** QUEUED 时由控制面计算，解释为何尚未被领取。 */
+  dispatch?: WorkItemDispatchSnapshot;
   createdAt: number;
   updatedAt: number;
 }

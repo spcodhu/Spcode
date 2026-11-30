@@ -608,8 +608,14 @@ export class ControlPlane {
   }
 
   private snapshot(): SuperAgentSnapshot {
+    const base = this.store.snapshot();
     return {
-      ...this.store.snapshot(),
+      ...base,
+      workItems: base.workItems.map((item) =>
+        item.status === "QUEUED"
+          ? { ...item, dispatch: this.workerNodes.diagnostics(item.repo, !!this.workerManager) }
+          : item,
+      ),
       findings: this.watchdog.list(),
       enabled: this.enabled,
       digests: this.sources.listDigests(),
@@ -639,6 +645,7 @@ export class ControlPlane {
   private publishEvent(sequence: number, workItemId?: string): void {
     this.hub?.publish(sequence, workItemId);
     this.sources?.projectNotifications();
+    if (workItemId) this.workerNodes?.kick();
   }
 
   private digestChatId(repo: string): string {
@@ -858,6 +865,19 @@ export class ControlPlane {
         const workItemId = url.searchParams.get("workItemId");
         if (!workItemId) throw new Error("workItemId 必填");
         this.json(response, 200, { events: this.threads.list(workItemId) });
+        return;
+      }
+      if (url.pathname === "/api/v1/worker-nodes/dispatch" && request.method === "POST") {
+        const principal = this.principal(request);
+        if (!principal?.roles.some((role) => role === "operator" || role === "admin")) {
+          this.json(response, 403, { error: { code: "FORBIDDEN", message: "只有 operator/admin 可以立即派工" } });
+          return;
+        }
+        if (!this.validMutation(request, response)) return;
+        const dispatched = await this.workerNodes.dispatchAll();
+        await this.workerManager?.tick();
+        this.auditAdmin(this.commandActor(principal), "worker.dispatch_requested", { dispatched });
+        this.json(response, 200, { dispatched });
         return;
       }
       if (url.pathname === "/api/v1/worker-nodes/recover" && request.method === "POST") {
