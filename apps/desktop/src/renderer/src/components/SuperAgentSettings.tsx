@@ -25,6 +25,8 @@ export function SuperAgentSettings({
   const [budget, setBudget] = useState("20");
   const [operators, setOperators] = useState("");
   const [chats, setChats] = useState("");
+  const [adminChatId, setAdminChatId] = useState("");
+  const [adminOperatorOpenId, setAdminOperatorOpenId] = useState("");
   const [repositories, setRepositories] = useState("[]");
   const [provider, setProvider] = useState("");
   const [modelId, setModelId] = useState("");
@@ -53,6 +55,8 @@ export function SuperAgentSettings({
     setBudget(String(config.budgetUsd));
     setOperators(config.authorizedOperators.join(", "));
     setChats(config.allowedChats.join(", "));
+    setAdminChatId(config.adminChatId);
+    setAdminOperatorOpenId(config.adminOperatorOpenId);
     setRepositories(JSON.stringify(config.repositories, null, 2));
     setProvider(config.model?.provider ?? "");
     setModelId(config.model?.modelId ?? "");
@@ -81,6 +85,8 @@ export function SuperAgentSettings({
             .split(",")
             .map((value) => value.trim())
             .filter(Boolean),
+          adminChatId: adminChatId.trim(),
+          adminOperatorOpenId: adminOperatorOpenId.trim(),
           repositories: parsed,
           model: provider.trim() && modelId.trim() ? { provider: provider.trim(), modelId: modelId.trim() } : null,
         },
@@ -173,6 +179,16 @@ export function SuperAgentSettings({
           <TextAreaField label={t("settings.operators")} value={operators} onChange={edit(setOperators)} rows={3} />
           <TextAreaField label={t("settings.chats")} value={chats} onChange={edit(setChats)} rows={3} />
         </div>
+        <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <TextField label={t("settings.adminChatId")} value={adminChatId} onChange={edit(setAdminChatId)} mono />
+          <TextField
+            label={t("settings.adminOperatorOpenId")}
+            value={adminOperatorOpenId}
+            onChange={edit(setAdminOperatorOpenId)}
+            mono
+          />
+        </div>
+        <p className="mt-2 text-[11px] leading-5 text-text-tertiary">{t("settings.adminHint")}</p>
         <TextAreaField
           label={t("settings.repositories")}
           value={repositories}

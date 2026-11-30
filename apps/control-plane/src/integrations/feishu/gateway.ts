@@ -9,6 +9,8 @@ export interface FeishuGateConfig {
   authorizedOperators: string[];
   defaultRepo: string;
   botOpenId: string;
+  adminChatId?: string;
+  adminOperatorOpenId?: string;
   repoForChat?: (chatId: string) => string | undefined;
 }
 
@@ -25,6 +27,12 @@ export class FeishuGateway {
     }) => void,
     private readonly privateMessage?: (message: FeishuInboundMessage) => Promise<void>,
     private readonly privateCard?: (action: FeishuCardAction) => Promise<void>,
+    private readonly rejectPlan?: (input: {
+      workItemId: string;
+      planId: string;
+      planHash: string;
+      actorId: string;
+    }) => void,
   ) {}
 
   async start(): Promise<void> {
@@ -133,13 +141,14 @@ export class FeishuGateway {
       return { created: false };
     }
     const config = this.config();
-    if (
-      !config.enabled ||
-      !config.allowedChats.includes(action.chatId) ||
-      !config.authorizedOperators.includes(action.operatorOpenId)
-    ) {
-      return { created: false };
-    }
+    const groupAuthorized =
+      config.allowedChats.includes(action.chatId) && config.authorizedOperators.includes(action.operatorOpenId);
+    const adminAuthorized =
+      !!config.adminChatId &&
+      !!config.adminOperatorOpenId &&
+      action.chatId === config.adminChatId &&
+      action.operatorOpenId === config.adminOperatorOpenId;
+    if (!config.enabled || (!groupAuthorized && !adminAuthorized)) return { created: false };
     if (value.action === "digest.trigger" || value.action === "digest.ignore") {
       const card = this.store.card(action.messageId);
       if (
@@ -160,7 +169,7 @@ export class FeishuGateway {
         chatId: action.chatId,
       });
     }
-    if (value.action === "plan.approve") {
+    if (value.action === "plan.approve" || value.action === "plan.reject") {
       const card = this.store.card(action.messageId);
       if (
         !card?.workItemId ||
@@ -171,12 +180,17 @@ export class FeishuGateway {
       ) {
         return { created: false };
       }
-      this.approvePlan({
+      const input = {
         workItemId: value.workItemId,
         planId: value.planId,
         planHash: value.planHash,
         actorId: action.operatorOpenId,
-      });
+      };
+      if (value.action === "plan.approve") this.approvePlan(input);
+      else {
+        if (!this.rejectPlan) return { created: false };
+        this.rejectPlan(input);
+      }
       return { workItemId: value.workItemId, created: true };
     }
     return { created: false };

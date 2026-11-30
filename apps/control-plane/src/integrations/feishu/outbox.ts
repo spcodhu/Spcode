@@ -89,6 +89,7 @@ export class OutboxDispatcher {
 
   private async send(record: OutboxRecord): Promise<string> {
     const payload = record.payload;
+    if (record.kind.startsWith("admin.")) return this.sendAdmin(record);
     switch (record.kind) {
       case "digest.card":
         return this.api.sendCard(record.conversationId, this.digestCard(payload));
@@ -109,14 +110,9 @@ export class OutboxDispatcher {
       case "plan.pending":
         return this.api.sendCard(record.conversationId, this.planCard(payload));
       case "plan.resolved": {
-        const row = this.store.db
-          .prepare("SELECT message_id FROM feishu_cards WHERE work_item_id = ? ORDER BY updated_at DESC LIMIT 1")
-          .get(payload.workItemId) as { message_id: string } | undefined;
-        if (!row) return this.api.sendText(record.conversationId, `计划审批已结清：${payload.workItemId}`);
-        await this.api.updateCard(
-          row.message_id,
-          card("Spcode 计划审批", "grey", [markdown(`已处理 ${payload.workItemId}\n${payload.status}`)]),
-        );
+        const row = this.planCardRow(payload.workItemId, record.conversationId);
+        if (!row) return this.api.sendText(record.conversationId, this.planResolutionText(payload));
+        await this.api.updateCard(row.message_id, this.planResolvedCard(payload));
         return row.message_id;
       }
       case "digest.resolved": {
@@ -192,22 +188,94 @@ export class OutboxDispatcher {
     return card(`Spcode ${payload.repo} Issue 摘要`, "blue", elements);
   }
 
-  private planCard(payload: any): Record<string, unknown> {
-    return card("Spcode 计划等待批准", "orange", [
-      markdown(
-        `**${payload.title}**\n仓库：${payload.repo}\nbaseSha：${payload.baseSha}\n范围：${payload.changeScope}\n验证：${payload.verification}\n风险：${payload.risk || "见完整计划"}\nplanHash：${payload.planHash}`,
-      ),
+  private planCard(payload: any, administrator = false): Record<string, unknown> {
+    const content =
+      `**${payload.title}**\n仓库：${payload.repo}\n需求：${String(payload.request ?? "").slice(0, 1200)}\n` +
+      `baseSha：${payload.baseSha}\n范围：${payload.changeScope}\n验证：${payload.verification}\n` +
+      `风险：${payload.risk || "见完整计划"}\nplanHash：${payload.planHash}` +
+      (payload.content ? `\n\n**计划摘要**\n${String(payload.content).slice(0, 3000)}` : "");
+    return card(administrator ? "超管审批 · 等待处理" : "Spcode 计划等待批准", "orange", [
+      markdown(content),
       {
         tag: "action",
         actions: [
-          button("批准当前计划", "primary", {
+          button("同意并开始执行", "primary", {
             action: "plan.approve",
+            workItemId: payload.workItemId,
+            planId: payload.planId,
+            planHash: payload.planHash,
+          }),
+          button("拒绝并终止", "danger", {
+            action: "plan.reject",
             workItemId: payload.workItemId,
             planId: payload.planId,
             planHash: payload.planHash,
           }),
         ],
       },
+    ]);
+  }
+
+  private async sendAdmin(record: OutboxRecord): Promise<string> {
+    if (!this.api.sendPrivateCard) throw new FeishuApiError("当前飞书 Provider 不支持超管私聊卡片");
+    const payload = record.payload;
+    if (typeof payload.openId !== "string" || !payload.openId) throw new FeishuApiError("超管 openId 缺失");
+    if (record.kind === "admin.plan.pending") {
+      return this.api.sendPrivateCard(payload.openId, this.planCard(payload, true));
+    }
+    if (record.kind === "admin.plan.resolved") {
+      const row = this.planCardRow(payload.workItemId, record.conversationId);
+      if (row) {
+        await this.api.updateCard(row.message_id, this.planResolvedCard(payload));
+        return row.message_id;
+      }
+      return this.api.sendPrivateCard(payload.openId, this.planResolvedCard(payload));
+    }
+    if (record.kind === "admin.management") {
+      return this.api.sendPrivateCard(
+        payload.openId,
+        card("Super Agent 管理端动态", "blue", [
+          markdown(
+            `**${payload.action}**\n时间：${new Date(payload.at).toLocaleString()}\n\n${JSON.stringify(payload.detail, null, 2).slice(0, 2500)}`,
+          ),
+        ]),
+      );
+    }
+    const failed = record.kind === "admin.workitem.failed";
+    return this.api.sendPrivateCard(
+      payload.openId,
+      card(failed ? "WorkItem 需要人工处理" : "WorkItem 已完成", failed ? "red" : "green", [
+        markdown(
+          `**${payload.title ?? payload.workItemId}**\n仓库：${payload.repo ?? "-"}\nWorkItem：${payload.workItemId}\n` +
+            (failed
+              ? `原因：${payload.error ?? "见工作台"}`
+              : `${payload.kind === "QUESTION" || payload.kind === "RESEARCH" ? "回答" : "结果"}：${payload.summary ?? "见工作台"}\n本地 commit：${payload.commitSha ?? "无（只读任务）"}`),
+        ),
+      ]),
+    );
+  }
+
+  private planCardRow(workItemId: string, conversationId: string): { message_id: string } | undefined {
+    return this.store.db
+      .prepare(
+        `SELECT fc.message_id FROM feishu_cards fc JOIN outbox o ON o.id = fc.outbox_id
+         WHERE fc.work_item_id = ? AND o.conversation_id = ? ORDER BY fc.updated_at DESC LIMIT 1`,
+      )
+      .get(workItemId, conversationId) as { message_id: string } | undefined;
+  }
+
+  private planResolutionText(payload: any): string {
+    return payload.status === "APPROVED"
+      ? `计划已批准，任务 ${payload.workItemId} 已开始执行。操作人：${payload.actorId ?? "unknown"}`
+      : `计划已拒绝，任务 ${payload.workItemId} 已终止，不会执行。操作人：${payload.actorId ?? "unknown"}`;
+  }
+
+  private planResolvedCard(payload: any): Record<string, unknown> {
+    const approved = payload.status === "APPROVED";
+    return card(approved ? "计划已批准 · 开始执行" : "计划已拒绝 · 任务终止", approved ? "green" : "red", [
+      markdown(
+        `**${payload.title ?? payload.workItemId}**\n${this.planResolutionText(payload)}\n\n后续状态仍会同步到此会话。`,
+      ),
     ]);
   }
 

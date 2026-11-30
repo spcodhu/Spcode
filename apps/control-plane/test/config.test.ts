@@ -27,6 +27,8 @@ describe("SuperAgent 配置与生命周期", () => {
       timezone: "Not/A_Real_Timezone",
       defaultRepo: "spcodhu/Spcode",
       digestChatId: "chat-1",
+      adminChatId: " admin-chat ",
+      adminOperatorOpenId: " ou_admin ",
       repositories: [
         { repo: "owner/repo", localPath: "/repo", chatId: "chat-1", defaultBranch: "main", labels: ["agent"] },
       ],
@@ -40,6 +42,8 @@ describe("SuperAgent 配置与生命周期", () => {
     expect(reopened.timezone).toBe("Asia/Shanghai");
     expect(reopened.repositories[0]?.labels).toEqual(["agent"]);
     expect(reopened.model).toEqual({ provider: "moonshot", modelId: "kimi" });
+    expect(reopened.adminChatId).toBe("admin-chat");
+    expect(reopened.adminOperatorOpenId).toBe("ou_admin");
     delete process.env.SPCODE_GITHUB_TOKEN;
     delete process.env.SPCODE_FEISHU_APP_SECRET;
   });

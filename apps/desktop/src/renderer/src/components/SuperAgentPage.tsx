@@ -482,22 +482,40 @@ export function SuperAgentPage() {
                             <div className="min-w-0 flex-1 text-[11px] leading-5 text-text-secondary">
                               {t("approvalDescription")}
                             </div>
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() =>
-                                void execute({
-                                  type: "plan.approve",
-                                  workItemId: selected.id,
-                                  planId: selectedPlan.id,
-                                  planHash: selectedPlan.planHash,
-                                })
-                              }
-                              className="shrink-0 rounded-lg bg-accent px-4 py-2 text-[12px] text-on-accent"
-                              data-testid="approve-plan"
-                            >
-                              {t("approve")}
-                            </button>
+                            <div className="flex shrink-0 gap-2">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void execute({
+                                    type: "plan.reject",
+                                    workItemId: selected.id,
+                                    planId: selectedPlan.id,
+                                    planHash: selectedPlan.planHash,
+                                  })
+                                }
+                                className="rounded-lg border border-danger/30 px-4 py-2 text-[12px] text-danger"
+                                data-testid="reject-plan"
+                              >
+                                {t("reject")}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void execute({
+                                    type: "plan.approve",
+                                    workItemId: selected.id,
+                                    planId: selectedPlan.id,
+                                    planHash: selectedPlan.planHash,
+                                  })
+                                }
+                                className="rounded-lg bg-accent px-4 py-2 text-[12px] text-on-accent"
+                                data-testid="approve-plan"
+                              >
+                                {t("approve")}
+                              </button>
+                            </div>
                           </div>
                         )}
                       </article>

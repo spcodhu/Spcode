@@ -91,6 +91,7 @@ export const zhCN = {
   publishNo: "无，仅本地 commit",
   approvalDescription: "批准的是当前计划哈希、基线与范围。批准后只创建持久化 Run / Mailbox，不自动 push 或 merge。",
   approve: "批准计划",
+  reject: "拒绝并终止",
   persisted: "执行事实已落库。",
   resume: "恢复派工",
   pause: "暂停派工",
@@ -160,6 +161,10 @@ export const zhCN = {
   "settings.model": "模型 ID（可选）",
   "settings.operators": "授权操作人 open_id（逗号分隔）",
   "settings.chats": "授权群 chat_id（逗号分隔）",
+  "settings.adminChatId": "超管私聊 chat_id",
+  "settings.adminOperatorOpenId": "超管 operatorOpenId",
+  "settings.adminHint":
+    "两项必须同时配置。待审批任务和管理端动态会发送到该私聊；只有完全匹配的私聊与操作人可点击批准或拒绝。",
   "settings.repositories": "仓库配置（JSON 数组）",
   "settings.repositoryHint":
     "每项包含 repo、localPath、chatId、defaultBranch、labels。localPath 仅作只读来源，Worker 不修改用户 checkout。",
@@ -358,6 +363,7 @@ export const en = {
   approvalDescription:
     "Approval covers the current plan hash, baseline, and scope. It creates a persistent Run / Mailbox only; never push or merge.",
   approve: "Approve plan",
+  reject: "Reject and stop",
   persisted: "Execution facts are persisted.",
   resume: "Resume dispatch",
   pause: "Pause dispatch",
@@ -431,6 +437,10 @@ export const en = {
   "settings.model": "Model ID (optional)",
   "settings.operators": "Authorized operator open_ids (comma-separated)",
   "settings.chats": "Authorized chat_ids (comma-separated)",
+  "settings.adminChatId": "Administrator private chat_id",
+  "settings.adminOperatorOpenId": "Administrator operatorOpenId",
+  "settings.adminHint":
+    "Both values are required. Approval requests and management events are sent to this private chat; actions require an exact chat and operator match.",
   "settings.repositories": "Repositories (JSON array)",
   "settings.repositoryHint":
     "Each entry has repo, localPath, chatId, defaultBranch, labels. localPath is read-only; Workers never modify the user checkout.",

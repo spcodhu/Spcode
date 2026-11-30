@@ -44,6 +44,12 @@ export class ConfigStore {
       ...(loaded?.config?.authorizedOperators === undefined
         ? { authorizedOperators: envList(process.env.SPCODE_SUPERAGENT_AUTHORIZED_OPERATORS) }
         : {}),
+      ...(loaded?.config?.adminChatId === undefined
+        ? { adminChatId: process.env.SPCODE_SUPERAGENT_ADMIN_CHAT_ID?.trim() ?? "" }
+        : {}),
+      ...(loaded?.config?.adminOperatorOpenId === undefined
+        ? { adminOperatorOpenId: process.env.SPCODE_SUPERAGENT_ADMIN_OPERATOR_OPEN_ID?.trim() ?? "" }
+        : {}),
       ...(loaded?.config?.localWorkerEnabled === undefined && process.env.SPCODE_LOCAL_WORKER_ENABLED !== undefined
         ? { localWorkerEnabled: process.env.SPCODE_LOCAL_WORKER_ENABLED === "1" }
         : {}),

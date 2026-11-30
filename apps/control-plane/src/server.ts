@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import type { EffectRequestInput, EffectResult, EffectType } from "@spcode/shared/effect";
 import { resolveSpcodeHome } from "@spcode/shared/node";
 import {
-  DEFAULT_SUPERAGENT_CONFIG,
   parseSuperAgentCommand,
   SUPERAGENT_PROTOCOL_VERSION,
   type SuperAgentConfig,
@@ -264,8 +263,16 @@ export class ControlPlane {
     this.shareLinks = new ShareLinkStore(this.store.db);
     this.threads = new ThreadService(this.store, (sequence, workItemId) => this.publishEvent(sequence, workItemId));
     this.workers = new WorkerStore(this.store.db, (sequence, workItemId) => this.publishEvent(sequence, workItemId));
-    this.sources = new SourceStore(this.store.db, this.store, (sequence, workItemId) =>
-      this.publishEvent(sequence, workItemId),
+    this.sources = new SourceStore(
+      this.store.db,
+      this.store,
+      (sequence, workItemId) => this.publishEvent(sequence, workItemId),
+      () => {
+        const config = this.configuration.get();
+        return config.adminChatId && config.adminOperatorOpenId
+          ? { chatId: config.adminChatId, operatorOpenId: config.adminOperatorOpenId }
+          : null;
+      },
     );
     this.workerNodes = new WorkerNodeService(this.store, this.workers, this.router, () => this.enabled);
     this.effects = new EffectGateway(this.store, this.workers, (sequence, workItemId) =>
@@ -391,8 +398,12 @@ export class ControlPlane {
         enabled: this.enabled,
         allowedChats: this.configuration.get().allowedChats,
         authorizedOperators: this.configuration.get().authorizedOperators,
-        defaultRepo: DEFAULT_SUPERAGENT_CONFIG.defaultRepo,
+        defaultRepo: this.configuration.get().defaultRepo,
         botOpenId: this.configCenter.getSecret("SPCODE_FEISHU_BOT_OPEN_ID") ?? "",
+        adminChatId: this.configuration.get().adminChatId,
+        adminOperatorOpenId: this.configuration.get().adminOperatorOpenId,
+        repoForChat: (chatId) =>
+          this.configuration.get().repositories.find((repository) => repository.chatId === chatId)?.repo,
       }),
       (input) => {
         this.engine.execute(
@@ -417,6 +428,13 @@ export class ControlPlane {
       },
       async (action) => {
         await this.hub.invoke("feishu.privateCard", [action]).catch(() => {});
+      },
+      (input) => {
+        this.engine.execute(
+          { type: "plan.reject", workItemId: input.workItemId, planId: input.planId, planHash: input.planHash },
+          `feishu:${input.actorId}`,
+        );
+        this.sources.projectNotifications();
       },
     );
     this.outboxDispatcher = new OutboxDispatcher(this.sources, this.feishuApi, {
@@ -1357,6 +1375,8 @@ export class ControlPlane {
             const wasEnabled = this.enabled;
             const wasLocalWorkerEnabled = this.localWorkerEnabled;
             this.configuration.set(command.patch);
+            this.auditAdmin(this.commandActor(principal), "config.updated", { fields: Object.keys(command.patch) });
+            this.sources.projectNotifications();
             if (wasEnabled !== this.enabled) {
               if (this.enabled) await this.startSuperAgent();
               else await this.stopSuperAgent();
@@ -1523,6 +1543,7 @@ export class ControlPlane {
         "INSERT INTO audit_log(work_item_id, actor_id, action, subject_hash, detail_json, created_at) VALUES (NULL, ?, ?, NULL, ?, ?)",
       )
       .run(actor, action, JSON.stringify(detail), Date.now());
+    this.sources.notifyAdmin(action, detail);
   }
 
   private validMutation(request: IncomingMessage, response: ServerResponse): boolean {

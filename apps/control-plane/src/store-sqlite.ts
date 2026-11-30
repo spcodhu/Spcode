@@ -541,6 +541,8 @@ export class SqliteSuperAgentStore {
           return this.submitPlan(command, actorId);
         case "plan.approve":
           return this.approvePlan(command, actorId);
+        case "plan.reject":
+          return this.rejectPlan(command, actorId);
         case "workitem.cancel":
           return this.cancelWorkItem(command.workItemId, actorId);
         case "workitem.retry":
@@ -693,7 +695,11 @@ export class SqliteSuperAgentStore {
     }
     assertPlanApproval({
       actorId,
-      authorized: actorId === "local-device" || actorId.startsWith("feishu:") || actorId.startsWith("external:"),
+      authorized:
+        actorId === "local-device" ||
+        actorId.startsWith("feishu:") ||
+        actorId.startsWith("external:") ||
+        actorId.startsWith("account:"),
       workItem: item,
       plan,
       presentedPlanHash: command.planHash,
@@ -716,6 +722,54 @@ export class SqliteSuperAgentStore {
     this.db.prepare("UPDATE work_items SET status = 'QUEUED', updated_at = ? WHERE id = ?").run(now, item.id);
     const eventId = this.recordEvent(item.id, command.type);
     this.recordAudit(item.id, actorId, command.type, plan.planHash, { planId: plan.id, runCreated: true });
+    return { eventId, workItemId: item.id };
+  }
+
+  private rejectPlan(
+    command: Extract<SuperAgentCommand, { type: "plan.reject" }>,
+    actorId: string,
+  ): { eventId: number; workItemId: string } {
+    const item = this.getWorkItem(command.workItemId);
+    const row = this.db.prepare("SELECT * FROM plan_revisions WHERE id = ?").get(command.planId) as PlanRow | undefined;
+    if (!row) throw new Error("计划不存在");
+    const plan = planFromRow(row);
+    if (
+      item.currentPlanId === plan.id &&
+      item.status === "CANCELLED" &&
+      plan.status === "REJECTED" &&
+      plan.planHash === command.planHash &&
+      plan.workItemId === item.id
+    ) {
+      return { eventId: this.revision(), workItemId: item.id };
+    }
+    assertPlanApproval({
+      actorId,
+      authorized:
+        actorId === "local-device" ||
+        actorId.startsWith("feishu:") ||
+        actorId.startsWith("external:") ||
+        actorId.startsWith("account:"),
+      workItem: item,
+      plan,
+      presentedPlanHash: command.planHash,
+    });
+    const now = Date.now();
+    this.db
+      .prepare(
+        "INSERT INTO approvals(id, subject_id, subject_hash, kind, actor_id, policy_version, decision, created_at) VALUES (?, ?, ?, 'PLAN_EXECUTE', ?, 1, 'REJECTED', ?)",
+      )
+      .run(`ap_${randomUUID()}`, plan.id, plan.planHash, actorId, now);
+    this.db.prepare("UPDATE plan_revisions SET status = 'REJECTED' WHERE id = ?").run(plan.id);
+    this.db
+      .prepare(
+        "UPDATE work_items SET status = 'CANCELLED', desired_state = 'STOPPED', last_error = NULL, updated_at = ? WHERE id = ?",
+      )
+      .run(now, item.id);
+    this.db
+      .prepare("INSERT INTO mailbox(work_item_id, kind, payload_json, created_at) VALUES (?, 'plan.rejected', ?, ?)")
+      .run(item.id, JSON.stringify({ planId: plan.id, planHash: plan.planHash }), now);
+    const eventId = this.recordEvent(item.id, command.type);
+    this.recordAudit(item.id, actorId, command.type, plan.planHash, { planId: plan.id, runCreated: false });
     return { eventId, workItemId: item.id };
   }
 

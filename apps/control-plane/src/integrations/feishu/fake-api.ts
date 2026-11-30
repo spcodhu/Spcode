@@ -28,6 +28,12 @@ export class FakeFeishu implements FeishuApi {
   async sendCard(chatId: string, card: Record<string, unknown>): Promise<string> {
     return this.record("card", chatId, card);
   }
+  async sendPrivateText(openId: string, text: string): Promise<string> {
+    return this.record("privateText", openId, text);
+  }
+  async sendPrivateCard(openId: string, card: Record<string, unknown>): Promise<string> {
+    return this.record("privateCard", openId, card);
+  }
   async replyText(messageId: string, text: string): Promise<string> {
     return this.record("reply", messageId, text);
   }

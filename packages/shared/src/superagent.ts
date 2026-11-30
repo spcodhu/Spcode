@@ -224,6 +224,12 @@ export type SuperAgentCommand =
       planId: string;
       planHash: string;
     }
+  | {
+      type: "plan.reject";
+      workItemId: string;
+      planId: string;
+      planHash: string;
+    }
   | { type: "workitem.cancel"; workItemId: string }
   | { type: "workitem.retry"; workItemId: string }
   | { type: "digest.run"; repo: string; requestId: string }
@@ -263,6 +269,8 @@ export interface SuperAgentConfig {
   budgetUsd: number;
   authorizedOperators: string[];
   allowedChats: string[];
+  adminChatId: string;
+  adminOperatorOpenId: string;
   repositories: SuperAgentRepositoryConfig[];
   model: { provider: string; modelId: string } | null;
   localWorkerEnabled: boolean;
@@ -294,6 +302,8 @@ export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
   budgetUsd: 20,
   authorizedOperators: [],
   allowedChats: [],
+  adminChatId: "",
+  adminOperatorOpenId: "",
   repositories: [],
   model: null,
   localWorkerEnabled: false,
@@ -368,6 +378,8 @@ export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
     budgetUsd: boundedNumber(value.budgetUsd, DEFAULT_SUPERAGENT_CONFIG.budgetUsd, 0, 100_000),
     authorizedOperators: stringList(value.authorizedOperators),
     allowedChats: stringList(value.allowedChats),
+    adminChatId: typeof value.adminChatId === "string" ? value.adminChatId.trim() : "",
+    adminOperatorOpenId: typeof value.adminOperatorOpenId === "string" ? value.adminOperatorOpenId.trim() : "",
     repositories: repositories.slice(0, 50),
     model: provider && modelId ? { provider, modelId } : null,
     localWorkerEnabled: value.localWorkerEnabled === true,
@@ -428,6 +440,7 @@ export function parseSuperAgentCommand(input: unknown): SuperAgentCommand {
         ...(input.risk === undefined ? {} : { risk: requiredString(input.risk, "risk", 20_000) }),
       };
     case "plan.approve":
+    case "plan.reject":
       return {
         type: input.type,
         workItemId: requiredId(input.workItemId, "workItemId"),

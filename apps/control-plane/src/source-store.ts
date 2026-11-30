@@ -123,11 +123,17 @@ export function migrateSourceSchema(db: DatabaseSync): void {
   }
 }
 
+export interface FeishuAdminTarget {
+  chatId: string;
+  operatorOpenId: string;
+}
+
 export class SourceStore {
   constructor(
     readonly db: DatabaseSync,
     private readonly base: SqliteSuperAgentStore,
     private readonly publish: (sequence: number, workItemId?: string) => void,
+    private readonly adminTarget: () => FeishuAdminTarget | null = () => null,
   ) {}
 
   cursor(repo: string): { cursor: string | null; lastSuccessAt: number } {
@@ -408,26 +414,24 @@ export class SourceStore {
       .run(`group.lastMessageAt:${chatId}`, String(createTime), createTime);
   }
 
-  /** 事件日志是恢复依据；eventId 幂等投影，覆盖落库后/发卡前崩溃。 */
+  /** 事件日志是恢复依据；群聊与超管分别有幂等 Outbox，覆盖落库后/发卡前崩溃。 */
   projectNotifications(): void {
     const events = this.db
       .prepare(
         `SELECT * FROM events WHERE work_item_id IS NOT NULL
-          AND type IN ('plan.submit', 'plan.approve', 'workitem.completed', 'workitem.status') ORDER BY id LIMIT 500`,
+          AND type IN ('plan.submit', 'plan.approve', 'plan.reject', 'workitem.completed', 'workitem.status') ORDER BY id LIMIT 500`,
       )
       .all() as unknown as Array<{ id: number; work_item_id: string; type: string }>;
     for (const event of events) {
-      const outboxId = `nt_${event.id}`;
-      if (this.db.prepare("SELECT 1 FROM outbox WHERE id = ?").get(outboxId)) continue;
       const item = this.db
         .prepare(
           `SELECT w.*, se.container_id FROM work_items w JOIN triggers t ON t.id = w.trigger_id
            JOIN source_events se ON se.id = t.source_event_id WHERE w.id = ?`,
         )
         .get(event.work_item_id) as Record<string, any> | undefined;
-      if (!item?.container_id) continue;
+      if (!item) continue;
       let kind = "";
-      let payload: Record<string, unknown> = { workItemId: item.id };
+      let payload: Record<string, unknown> = { workItemId: item.id, title: item.title, repo: item.repo };
       if (event.type === "plan.submit") {
         const plan = this.db
           .prepare("SELECT * FROM plan_revisions WHERE id = ? AND status = 'PENDING'")
@@ -438,23 +442,29 @@ export class SourceStore {
           ...payload,
           planId: plan.id,
           planHash: plan.plan_hash,
-          title: item.title,
-          repo: item.repo,
+          request: item.request_text,
+          content: plan.content,
           baseSha: plan.base_sha,
           changeScope: plan.change_scope_json,
           verification: plan.verification_json,
           risk: plan.risk,
         };
-      } else if (event.type === "plan.approve") {
+      } else if (event.type === "plan.approve" || event.type === "plan.reject") {
         kind = "plan.resolved";
-        payload = { ...payload, status: "APPROVED" };
+        const audit = this.db
+          .prepare("SELECT actor_id FROM audit_log WHERE work_item_id = ? AND action = ? ORDER BY id DESC LIMIT 1")
+          .get(item.id, event.type) as { actor_id: string } | undefined;
+        payload = {
+          ...payload,
+          status: event.type === "plan.approve" ? "APPROVED" : "REJECTED",
+          actorId: audit?.actor_id ?? "unknown",
+        };
       } else if (event.type === "workitem.completed") {
         kind = "workitem.completed";
         const report = item.report_json ? parse<{ tests?: unknown[]; summary?: string }>(item.report_json) : {};
         payload = {
           ...payload,
           kind: item.kind ?? "TASK",
-          title: item.title,
           summary: report.summary ?? "",
           commitSha: item.commit_sha,
           tests: report.tests?.map((test) => String(test)).join(", "),
@@ -465,8 +475,30 @@ export class SourceStore {
       } else {
         continue;
       }
-      this.insertOutbox({ id: outboxId, conversationId: item.container_id, kind, payload });
+      if (item.container_id) {
+        this.insertOutbox({ id: `nt_${event.id}`, conversationId: item.container_id, kind, payload });
+      }
+      const admin = this.adminTarget();
+      if (admin) {
+        this.insertOutbox({
+          id: `nt_${event.id}_admin`,
+          conversationId: admin.chatId,
+          kind: `admin.${kind}`,
+          payload: { ...payload, openId: admin.operatorOpenId },
+        });
+      }
     }
+  }
+
+  /** 管理端动作也进入同一持久化通知链，未配置超管时不生成无效记录。 */
+  notifyAdmin(action: string, detail: Record<string, unknown>): void {
+    const admin = this.adminTarget();
+    if (!admin) return;
+    this.insertOutbox({
+      conversationId: admin.chatId,
+      kind: "admin.management",
+      payload: { openId: admin.operatorOpenId, action, detail, at: Date.now() },
+    });
   }
 
   insertOutbox(input: { id?: string; conversationId: string; kind: string; payload: unknown }): string {
@@ -556,7 +588,7 @@ export class SourceStore {
             "INSERT INTO feishu_cards(message_id, outbox_id, digest_id, status, updated_at) VALUES (?, ?, ?, 'SENT', ?) ON CONFLICT(message_id) DO UPDATE SET status = 'SENT', updated_at = excluded.updated_at",
           )
           .run(externalId, id, record.payload.digestId, now);
-      } else if (record.kind === "plan.pending") {
+      } else if (record.kind === "plan.pending" || record.kind === "admin.plan.pending") {
         this.db
           .prepare(
             "INSERT INTO feishu_cards(message_id, outbox_id, work_item_id, status, updated_at) VALUES (?, ?, ?, 'SENT', ?) ON CONFLICT(message_id) DO UPDATE SET status = 'SENT', updated_at = excluded.updated_at",

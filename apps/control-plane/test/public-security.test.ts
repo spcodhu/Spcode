@@ -125,6 +125,33 @@ describe("公网内置账号 / TLS / Origin / 限流", () => {
       body: JSON.stringify({ type: "config.update", patch: { concurrency: 1 } }),
     });
     expect(configDenied.status).toBe(403);
+    const submitted = await fetch(`${app.origin}/api/v1/superagent/commands`, {
+      method: "POST",
+      headers: app.headers({ Cookie: operatorCookie }),
+      body: JSON.stringify({
+        type: "plan.submit",
+        workItemId: state.workItems[0].id,
+        content: "# 计划\n\n账号审批",
+        baseSha: "a8ad263",
+        verification: ["pnpm test"],
+        changeScope: ["src/**"],
+      }),
+    });
+    const pending = await submitted.json();
+    const approved = await fetch(`${app.origin}/api/v1/superagent/commands`, {
+      method: "POST",
+      headers: app.headers({ Cookie: operatorCookie }),
+      body: JSON.stringify({
+        type: "plan.approve",
+        workItemId: state.workItems[0].id,
+        planId: pending.plans[0].id,
+        planHash: pending.plans[0].planHash,
+      }),
+    });
+    expect(approved.status).toBe(200);
+    const approvedState = await approved.json();
+    expect(approvedState.workItems[0].status).toBe("QUEUED");
+    expect(approvedState.audit[0]).toMatchObject({ actorId: "account:operator-1", action: "plan.approve" });
     const configAllowed = await fetch(`${app.origin}/api/v1/superagent/commands`, {
       method: "POST",
       headers: app.headers({ Cookie: app.adminCookie }),

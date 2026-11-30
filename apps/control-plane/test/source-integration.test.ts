@@ -291,6 +291,201 @@ describe("飞书可配置性与 headless 回执", () => {
   });
 });
 
+describe("超管私聊审批与管理端动态", () => {
+  async function drain(dispatcher: OutboxDispatcher): Promise<void> {
+    for (let count = 0; count < 20 && (await dispatcher.dispatchOne()); count++) {
+      // Fake Provider 同步成功，持续 drain 到两端 Outbox 都结清。
+    }
+  }
+
+  it("超管在私聊批准后，群卡与私聊卡都显示开始执行", async () => {
+    const home = mkdtempSync(join(tmpdir(), "spcode-admin-approve-"));
+    const base = new SqliteSuperAgentStore(join(home, "control.sqlite"));
+    const store = new SourceStore(
+      base.db,
+      base,
+      () => {},
+      () => ({
+        chatId: "admin-chat",
+        operatorOpenId: "admin-user",
+      }),
+    );
+    const api = new FakeFeishu();
+    const gateway = new FeishuGateway(
+      store,
+      api,
+      () => ({
+        enabled: true,
+        allowedChats: ["chat-1"],
+        authorizedOperators: ["user-1"],
+        defaultRepo: "owner/repo",
+        botOpenId: "bot-1",
+        adminChatId: "admin-chat",
+        adminOperatorOpenId: "admin-user",
+      }),
+      (input) => {
+        base.execute({ type: "plan.approve", ...input }, `feishu:${input.actorId}`);
+        store.projectNotifications();
+      },
+      undefined,
+      undefined,
+      (input) => {
+        base.execute({ type: "plan.reject", ...input }, `feishu:${input.actorId}`);
+        store.projectNotifications();
+      },
+    );
+    cleanups.push(() => {
+      base.close();
+      rmSync(home, { recursive: true, force: true });
+    });
+    const { workItemId } = base.createSourceWorkItem({
+      source: "feishu-group",
+      externalEventId: "admin-approve-event",
+      triggerExternalId: "admin-approve-event",
+      actorId: "user-1",
+      containerId: "chat-1",
+      payloadHash: "hash-admin-approve",
+      payload: {},
+      repo: "owner/repo",
+      title: "超管批准验收",
+      request: "批准这个代码计划",
+    });
+    base.execute(
+      {
+        type: "plan.submit",
+        workItemId,
+        content: "# 计划\n\n执行修复",
+        baseSha: "a8ad263",
+        verification: ["pnpm test"],
+        changeScope: ["src/**"],
+      },
+      "local-device",
+    );
+    store.projectNotifications();
+    const dispatcher = new OutboxDispatcher(store, api);
+    await drain(dispatcher);
+    const privateCard = api.messages.find((message) => message.kind === "privateCard")!;
+    expect(privateCard.target).toBe("admin-user");
+    const card = privateCard.content as { elements: Array<{ actions?: Array<{ value: Record<string, unknown> }> }> };
+    const approve = card.elements.flatMap((element) => element.actions ?? [])[0]!.value;
+    expect(approve.action).toBe("plan.approve");
+    expect(
+      (
+        await gateway.handleCard({
+          eventId: "attacker-admin",
+          operatorOpenId: "admin-user",
+          chatId: "wrong-chat",
+          messageId: privateCard.messageId,
+          value: approve,
+        })
+      ).created,
+    ).toBe(false);
+    expect(base.snapshot().workItems[0]!.status).toBe("AWAITING_PLAN_APPROVAL");
+    expect(
+      await gateway.handleCard({
+        eventId: "admin-approve-action",
+        operatorOpenId: "admin-user",
+        chatId: "admin-chat",
+        messageId: privateCard.messageId,
+        value: approve,
+      }),
+    ).toMatchObject({ workItemId, created: true });
+    expect(base.snapshot().workItems[0]!.status).toBe("QUEUED");
+    await drain(dispatcher);
+    const updates = api.messages.filter((message) => message.kind === "update");
+    expect(updates).toHaveLength(2);
+    expect(updates.every((message) => String(JSON.stringify(message.content)).includes("已开始执行"))).toBe(true);
+  });
+
+  it("超管拒绝后任务终止，群聊同步拒绝状态，管理动作也发卡片", async () => {
+    const home = mkdtempSync(join(tmpdir(), "spcode-admin-reject-"));
+    const base = new SqliteSuperAgentStore(join(home, "control.sqlite"));
+    const store = new SourceStore(
+      base.db,
+      base,
+      () => {},
+      () => ({
+        chatId: "admin-chat",
+        operatorOpenId: "admin-user",
+      }),
+    );
+    const api = new FakeFeishu();
+    const gateway = new FeishuGateway(
+      store,
+      api,
+      () => ({
+        enabled: true,
+        allowedChats: ["chat-1"],
+        authorizedOperators: ["user-1"],
+        defaultRepo: "owner/repo",
+        botOpenId: "bot-1",
+        adminChatId: "admin-chat",
+        adminOperatorOpenId: "admin-user",
+      }),
+      () => {},
+      undefined,
+      undefined,
+      (input) => {
+        base.execute({ type: "plan.reject", ...input }, `feishu:${input.actorId}`);
+        store.projectNotifications();
+      },
+    );
+    cleanups.push(() => {
+      base.close();
+      rmSync(home, { recursive: true, force: true });
+    });
+    const { workItemId } = base.createSourceWorkItem({
+      source: "feishu-group",
+      externalEventId: "admin-reject-event",
+      triggerExternalId: "admin-reject-event",
+      actorId: "user-1",
+      containerId: "chat-1",
+      payloadHash: "hash-admin-reject",
+      payload: {},
+      repo: "owner/repo",
+      title: "超管拒绝验收",
+      request: "拒绝这个代码计划",
+    });
+    base.execute(
+      {
+        type: "plan.submit",
+        workItemId,
+        content: "# 计划\n\n不应执行",
+        baseSha: "a8ad263",
+        verification: ["pnpm test"],
+        changeScope: ["src/**"],
+      },
+      "local-device",
+    );
+    store.projectNotifications();
+    const dispatcher = new OutboxDispatcher(store, api);
+    await drain(dispatcher);
+    const privateCard = api.messages.find((message) => message.kind === "privateCard")!;
+    const card = privateCard.content as { elements: Array<{ actions?: Array<{ value: Record<string, unknown> }> }> };
+    const reject = card.elements.flatMap((element) => element.actions ?? [])[1]!.value;
+    expect(reject.action).toBe("plan.reject");
+    await gateway.handleCard({
+      eventId: "admin-reject-action",
+      operatorOpenId: "admin-user",
+      chatId: "admin-chat",
+      messageId: privateCard.messageId,
+      value: reject,
+    });
+    expect(base.snapshot().workItems[0]).toMatchObject({ status: "CANCELLED", desiredState: "STOPPED" });
+    expect(base.snapshot().plans[0]!.status).toBe("REJECTED");
+    expect(Number(base.db.prepare("SELECT COUNT(*) AS n FROM runs").get()!.n)).toBe(0);
+    await drain(dispatcher);
+    const updates = api.messages.filter((message) => message.kind === "update");
+    expect(updates).toHaveLength(2);
+    expect(updates.every((message) => String(JSON.stringify(message.content)).includes("不会执行"))).toBe(true);
+
+    store.notifyAdmin("worker.restart_requested", { nodeId: "wn_test" });
+    await drain(dispatcher);
+    const management = api.messages.filter((message) => message.kind === "privateCard").at(-1)!;
+    expect(String(JSON.stringify(management.content))).toContain("worker.restart_requested");
+  });
+});
+
 describe("Outbox 重试与 UNKNOWN 对账", () => {
   it("429 可退避重试，成功后才 SENT", async () => {
     const { store, api, dispatcher } = fixture();
