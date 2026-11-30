@@ -45,7 +45,7 @@ export class WorkerNodeService {
   private readonly connections = new Map<string, WebSocket>();
   private timer: NodeJS.Timeout | null = null;
   private engine?: SuperAgentEngine;
-  private kickQueued = false;
+  private kickTimer: NodeJS.Timeout | null = null;
   private kicking = false;
 
   constructor(
@@ -65,12 +65,15 @@ export class WorkerNodeService {
     this.engine = engine;
   }
 
-  /** 新事实落库后主动唤醒节点；startAttempt 的再入事件由 kicking 去重。 */
+  /**
+   * 新事实落库后主动唤醒节点；startAttempt 的再入事件由 kicking 去重。
+   * 延迟 300ms 有两个目的：合并同一批事实的多次触发；
+   * 失联恢复场景下等 WS close 事件先清理半开连接，避免 assignment 发进黑洞（对端永不 ack）。
+   */
   kick(): void {
-    if (this.kickQueued) return;
-    this.kickQueued = true;
-    queueMicrotask(() => {
-      this.kickQueued = false;
+    if (this.kickTimer) return;
+    this.kickTimer = setTimeout(() => {
+      this.kickTimer = null;
       if (this.kicking || this.connections.size === 0) return;
       this.kicking = true;
       void this.dispatchAll()
@@ -78,7 +81,7 @@ export class WorkerNodeService {
         .finally(() => {
           this.kicking = false;
         });
-    });
+    }, 300);
   }
 
   async dispatchAll(): Promise<number> {
@@ -126,6 +129,8 @@ export class WorkerNodeService {
   close(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.kickTimer) clearTimeout(this.kickTimer);
+    this.kickTimer = null;
     for (const socket of this.connections.values()) socket.terminate();
     this.connections.clear();
     this.wss.close();
@@ -642,6 +647,13 @@ export class WorkerNodeService {
     for (const lease of this.router.leases()) {
       if (lease.status !== "ACTIVE" || lease.expiresAt > now) continue;
       this.recoverAttempt(lease.id);
+    }
+    // assignment 可能发往半开连接而丢失：对端永远收不到、也不会 ack。
+    // STARTING 超过确认时限的 Attempt 按失联回收重派，避免工作项永久卡在 RUNNING。
+    // 阈值取 60s：ack 前的 git prepare 在大仓库上可能较慢，不能误伤正常准备中的 Attempt。
+    for (const attempt of this.workers.listActiveAttempts()) {
+      if (attempt.status !== "STARTING" || now - attempt.updatedAt < 60_000) continue;
+      this.recoverAttempt(attempt.id);
     }
   }
 
