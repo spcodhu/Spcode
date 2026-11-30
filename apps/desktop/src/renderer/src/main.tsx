@@ -7,6 +7,7 @@ import { createBrowserSpcodeApi } from "./browser-api";
 import { initializeControlTransport } from "./control";
 import { useStore } from "./store";
 import "./styles.css";
+import "./superagent-admin.css";
 
 function syncDocumentLanguage() {
   document.documentElement.lang = getLocale();

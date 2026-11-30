@@ -17,6 +17,13 @@ import { UserManagement } from "./UserManagement";
 type Tab = "work" | "digest" | "settings" | "operations" | "accounts";
 type SettingsSection = "general" | "models" | "integrations" | "service";
 
+const SETTINGS_ITEMS: Array<{ id: SettingsSection; icon: string }> = [
+  { id: "general", icon: "clipboard" },
+  { id: "models", icon: "cpu" },
+  { id: "integrations", icon: "link" },
+  { id: "service", icon: "shieldCheck" },
+];
+
 export function SuperAgentPage() {
   const { t } = useTranslation("superagent");
   const client = getControlClient();
@@ -32,6 +39,8 @@ export function SuperAgentPage() {
   const [title, setTitle] = useState("");
   const [request, setRequest] = useState("");
   const [tab, setTab] = useState<Tab>("work");
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("general");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [config, setConfig] = useState<SuperAgentPublicConfig | null>(null);
 
   const refresh = useCallback(async () => {
@@ -89,6 +98,7 @@ export function SuperAgentPage() {
         setTitle("");
         setRequest("");
       }
+      if (command.type === "workitem.delete") setSelectedId(next.workItems[0]?.id ?? null);
       if (command.type === "config.update") await refresh();
       setError("");
     } catch (cause) {
@@ -138,37 +148,154 @@ export function SuperAgentPage() {
     return <AccountAccess client={client} onAuthenticated={accountAuthenticated} />;
   }
 
-  const tabs: Array<{ id: Tab; icon: string }> = [
+  const primaryItems: Array<{ id: Tab; icon: string }> = [
     { id: "work", icon: "clipboardCheck" },
     { id: "digest", icon: "book" },
-    ...(isAdmin ? [{ id: "settings" as const, icon: "gear" }] : []),
     { id: "operations", icon: "cpu" },
-    ...(authMode === "account" && isAdmin ? [{ id: "accounts" as const, icon: "shieldCheck" }] : []),
   ];
+  const openTab = (next: Tab) => {
+    setTab(next);
+    setSidebarOpen(false);
+  };
+  const currentTitle = tab === "settings" ? t(`settingsSections.${settingsSection}`) : t(`tabs.${tab}`);
+  const currentDescription =
+    tab === "work"
+      ? t("pageDescriptions.work")
+      : tab === "digest"
+        ? t("digest.manualHint")
+        : tab === "operations"
+          ? t("operations.subtitle")
+          : tab === "accounts"
+            ? t("users.subtitle")
+            : settingsSection === "models"
+              ? t("models.subtitle")
+              : settingsSection === "integrations"
+                ? t("integrations.subtitle")
+                : settingsSection === "service"
+                  ? t("settings.offlineHint")
+                  : t("settings.subtitle");
 
   return (
     <main className="superagent-app" data-testid="superagent-page">
-      <div className="superagent-shell">
-        <header className="sa-header">
-          <div className="sa-brand">
-            <span className="sa-logo">
-              <Icon name="sparkles" size={22} />
-            </span>
-            <div>
-              <div className="sa-eyebrow">{t("eyebrow")}</div>
-              <h1 className="sa-title">{t("title")}</h1>
-              <p className="sa-subtitle">{t("subtitle")}</p>
+      {sidebarOpen && (
+        <button
+          type="button"
+          className="sa-sidebar-scrim"
+          onClick={() => setSidebarOpen(false)}
+          aria-label={t("closeNavigation")}
+        />
+      )}
+      <aside className={`sa-sidebar ${sidebarOpen ? "sa-sidebar-open" : ""}`} data-testid="superagent-sidebar">
+        <div className="sa-sidebar-brand">
+          <span className="sa-logo">
+            <Icon name="sparkles" size={21} />
+          </span>
+          <div>
+            <h1 className="sa-sidebar-title">{t("title")}</h1>
+            <p className="sa-sidebar-eyebrow">{t("eyebrow")}</p>
+          </div>
+        </div>
+
+        <nav className="sa-sidebar-menu" aria-label={t("tabs.label")}>
+          <div className="sa-nav-caption">{t("navigation.workspace")}</div>
+          {primaryItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => openTab(item.id)}
+              className={`sa-nav-item ${tab === item.id ? "sa-nav-item-active" : ""}`}
+              data-testid={`superagent-tab-${item.id}`}
+            >
+              <Icon name={item.icon} size={16} />
+              <span>{t(`tabs.${item.id}`)}</span>
+              {item.id === "work" && counts.attention > 0 && <span className="sa-nav-count">{counts.attention}</span>}
+            </button>
+          ))}
+
+          {isAdmin && (
+            <>
+              <div className="sa-nav-caption">{t("navigation.management")}</div>
+              <button
+                type="button"
+                onClick={() => openTab("settings")}
+                className={`sa-nav-item ${tab === "settings" ? "sa-nav-item-active" : ""}`}
+                data-testid="superagent-tab-settings"
+              >
+                <Icon name="gear" size={16} />
+                <span>{t("tabs.settings")}</span>
+                <Icon
+                  name="chevronDown"
+                  size={12}
+                  className={`ml-auto transition-transform ${tab === "settings" ? "rotate-180" : ""}`}
+                />
+              </button>
+              {tab === "settings" && (
+                <div className="sa-sidebar-subnav" data-testid="superagent-settings-nav">
+                  {SETTINGS_ITEMS.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`sa-nav-subitem ${settingsSection === item.id ? "sa-nav-subitem-active" : ""}`}
+                      onClick={() => {
+                        setSettingsSection(item.id);
+                        setSidebarOpen(false);
+                      }}
+                      data-testid={`superagent-settings-${item.id}`}
+                    >
+                      <Icon name={item.icon} size={14} />
+                      {t(`settingsSections.${item.id}`)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+          {authMode === "account" && isAdmin && (
+            <button
+              type="button"
+              onClick={() => openTab("accounts")}
+              className={`sa-nav-item ${tab === "accounts" ? "sa-nav-item-active" : ""}`}
+              data-testid="superagent-tab-accounts"
+            >
+              <Icon name="shieldCheck" size={16} />
+              <span>{t("tabs.accounts")}</span>
+            </button>
+          )}
+        </nav>
+
+        <div className="sa-sidebar-footer">
+          <div className="sa-service-live">
+            <span className="sa-live-dot" />
+            <span>{t("serviceLive")}</span>
+          </div>
+          <div className="sa-sidebar-worker">
+            {t("workerStatus")} · {snapshot?.service.workerOnlineCount ?? 0}/{snapshot?.service.workerTotalCount ?? 0}
+          </div>
+        </div>
+      </aside>
+
+      <section className="sa-main">
+        <header className="sa-topbar">
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              className="sa-mobile-menu"
+              onClick={() => setSidebarOpen(true)}
+              aria-label={t("openNavigation")}
+              data-testid="superagent-sidebar-toggle"
+            >
+              <Icon name="list" size={18} />
+            </button>
+            <div className="min-w-0">
+              <h2 className="sa-page-title">{currentTitle}</h2>
+              <p className="sa-page-description">{currentDescription}</p>
             </div>
           </div>
           <div className="sa-header-actions">
-            <span className="sa-service-live">
-              <span className="sa-live-dot" />
-              {t("serviceLive")}
-            </span>
             {authMode === "account" && currentUser && (
               <span className="sa-account">
                 <span className="sa-account-avatar">{currentUser.displayName.slice(0, 1).toUpperCase()}</span>
-                {currentUser.username}
+                <span>{currentUser.username}</span>
               </span>
             )}
             <SAButton icon="refresh" onClick={() => void refresh()} data-testid="superagent-refresh">
@@ -176,7 +303,6 @@ export function SuperAgentPage() {
             </SAButton>
             {window.spcode.isDesktop && window.spcode.openWorkbench && (
               <SAButton
-                variant="primary"
                 icon="globe"
                 onClick={() => void window.spcode.openWorkbench?.()}
                 data-testid="open-workbench-browser"
@@ -186,6 +312,7 @@ export function SuperAgentPage() {
             )}
             {authMode === "account" && currentUser && (
               <SAButton
+                variant="ghost"
                 disabled={busy}
                 onClick={() => void logout()}
                 data-testid="account-logout"
@@ -198,160 +325,140 @@ export function SuperAgentPage() {
           </div>
         </header>
 
-        {authRequired && (
-          <SACard className="sa-card-padded mt-5">
-            <div role="alert">
-              <h2 className="sa-section-title">{t("authTitle")}</h2>
-              <p className="sa-section-description">{t("authDescription")}</p>
-              <div className="mt-4 flex gap-2">
-                <input
-                  value={token}
-                  onChange={(event) => setToken(event.target.value)}
-                  type="password"
-                  aria-label={t("authToken")}
-                  placeholder={t("authToken")}
-                  className="form-control sa-input min-w-0 flex-1"
-                />
-                <SAButton variant="primary" disabled={!token.trim() || busy} onClick={() => void authenticate()}>
-                  {t("authenticate")}
-                </SAButton>
+        <div className="sa-content">
+          {authRequired && (
+            <SACard className="sa-card-padded mb-5">
+              <div role="alert">
+                <h2 className="sa-section-title">{t("authTitle")}</h2>
+                <p className="sa-section-description">{t("authDescription")}</p>
+                <div className="mt-4 flex gap-2">
+                  <input
+                    value={token}
+                    onChange={(event) => setToken(event.target.value)}
+                    type="password"
+                    aria-label={t("authToken")}
+                    placeholder={t("authToken")}
+                    className="form-control sa-input min-w-0 flex-1"
+                  />
+                  <SAButton variant="primary" disabled={!token.trim() || busy} onClick={() => void authenticate()}>
+                    {t("authenticate")}
+                  </SAButton>
+                </div>
               </div>
+            </SACard>
+          )}
+          {error && !authRequired && (
+            <div className="sa-error mb-5 flex items-start justify-between gap-4" role="alert">
+              <span>{error}</span>
+              <button type="button" onClick={() => setError("")} aria-label={t("closeError")}>
+                <Icon name="x" size={14} />
+              </button>
             </div>
-          </SACard>
-        )}
-        {error && !authRequired && (
-          <div className="sa-error mt-5 flex items-start justify-between gap-4" role="alert">
-            <span>{error}</span>
-            <button type="button" onClick={() => setError("")} aria-label={t("closeError")}>
-              <Icon name="x" size={14} />
-            </button>
-          </div>
-        )}
+          )}
 
-        <section className="sa-metrics" aria-label={t("serviceStatus")}>
-          <SAMetric
-            label={t("attention")}
-            value={counts.attention}
-            tone={counts.attention ? "warning" : "neutral"}
-            icon="alert"
-            hint={t("metrics.attentionHint")}
-          />
-          <SAMetric label={t("active")} value={counts.active} tone="accent" icon="zap" hint={t("metrics.activeHint")} />
-          <SAMetric
-            label={t("workerStatus")}
-            value={
-              snapshot?.service.workerOnlineCount
-                ? t("workersOnline", { count: snapshot.service.workerOnlineCount })
-                : t("disconnected")
-            }
-            tone={snapshot?.service.workerOnlineCount ? "success" : "neutral"}
-            icon="cpu"
-            hint={t("metrics.workerHint", { count: snapshot?.service.workerTotalCount ?? 0 })}
-          />
-          <SAMetric
-            label={t("dispatchState")}
-            value={snapshot?.service.processingPaused ? t("paused") : t("runningNormally")}
-            tone={snapshot?.service.processingPaused ? "warning" : "success"}
-            icon="gauge"
-            hint={snapshot?.enabled ? t("metrics.enabled") : t("metrics.disabled")}
-          />
-        </section>
-
-        <nav className="sa-tabs" aria-label={t("tabs.label")}>
-          {tabs.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id)}
-              className={`sa-tab ${tab === item.id ? "sa-tab-active" : ""}`}
-              data-testid={`superagent-tab-${item.id}`}
-            >
-              <Icon name={item.icon} size={14} />
-              {t(`tabs.${item.id}`)}
-            </button>
-          ))}
-        </nav>
-
-        <div className="sa-view">
           {tab === "work" && (
-            <SuperAgentWork
-              snapshot={snapshot}
-              repo={repo}
-              onRepoChange={setRepo}
-              title={title}
-              onTitleChange={setTitle}
-              request={request}
-              onRequestChange={setRequest}
-              selectedId={selectedId}
-              onSelect={setSelectedId}
-              busy={busy}
-              execute={execute}
-            />
+            <section className="sa-metrics" aria-label={t("serviceStatus")}>
+              <SAMetric
+                label={t("attention")}
+                value={counts.attention}
+                tone={counts.attention ? "warning" : "neutral"}
+                icon="alert"
+                hint={t("metrics.attentionHint")}
+              />
+              <SAMetric
+                label={t("active")}
+                value={counts.active}
+                tone="accent"
+                icon="zap"
+                hint={t("metrics.activeHint")}
+              />
+              <SAMetric
+                label={t("workerStatus")}
+                value={
+                  snapshot?.service.workerOnlineCount
+                    ? t("workersOnline", { count: snapshot.service.workerOnlineCount })
+                    : t("disconnected")
+                }
+                tone={snapshot?.service.workerOnlineCount ? "success" : "neutral"}
+                icon="cpu"
+                hint={t("metrics.workerHint", { count: snapshot?.service.workerTotalCount ?? 0 })}
+              />
+              <SAMetric
+                label={t("dispatchState")}
+                value={snapshot?.service.processingPaused ? t("paused") : t("runningNormally")}
+                tone={snapshot?.service.processingPaused ? "warning" : "success"}
+                icon="gauge"
+                hint={snapshot?.enabled ? t("metrics.enabled") : t("metrics.disabled")}
+              />
+            </section>
           )}
-          {tab === "digest" && (
-            <SuperAgentDigest snapshot={snapshot} repo={repo} onRepoChange={setRepo} busy={busy} execute={execute} />
-          )}
-          {tab === "settings" && isAdmin && (
-            <SettingsCenter config={config} snapshot={snapshot} busy={busy} execute={execute} onChanged={refresh} />
-          )}
-          {tab === "operations" && <SuperAgentOperations config={config} />}
-          {tab === "accounts" && isAdmin && (
-            <UserManagement client={client} currentUser={currentUser} onChanged={() => void refresh()} />
-          )}
+
+          <div className="sa-view">
+            {tab === "work" && (
+              <SuperAgentWork
+                snapshot={snapshot}
+                repo={repo}
+                onRepoChange={setRepo}
+                title={title}
+                onTitleChange={setTitle}
+                request={request}
+                onRequestChange={setRequest}
+                selectedId={selectedId}
+                onSelect={setSelectedId}
+                busy={busy}
+                execute={execute}
+              />
+            )}
+            {tab === "digest" && (
+              <SuperAgentDigest snapshot={snapshot} repo={repo} onRepoChange={setRepo} busy={busy} execute={execute} />
+            )}
+            {tab === "settings" && isAdmin && (
+              <SettingsCenter
+                section={settingsSection}
+                config={config}
+                snapshot={snapshot}
+                busy={busy}
+                execute={execute}
+                onChanged={refresh}
+              />
+            )}
+            {tab === "operations" && <SuperAgentOperations config={config} />}
+            {tab === "accounts" && isAdmin && (
+              <UserManagement client={client} currentUser={currentUser} onChanged={() => void refresh()} />
+            )}
+          </div>
         </div>
-      </div>
+      </section>
     </main>
   );
 }
 
 function SettingsCenter({
+  section,
   config,
   snapshot,
   busy,
   execute,
   onChanged,
 }: {
+  section: SettingsSection;
   config: SuperAgentPublicConfig | null;
   snapshot: SuperAgentSnapshot | null;
   busy: boolean;
   execute: (command: SuperAgentCommand) => Promise<void>;
   onChanged: () => Promise<void>;
 }) {
-  const { t } = useTranslation("superagent");
   const client = getControlClient();
-  const [section, setSection] = useState<SettingsSection>("general");
-  const items: Array<{ id: SettingsSection; icon: string }> = [
-    { id: "general", icon: "clipboard" },
-    { id: "models", icon: "cpu" },
-    { id: "integrations", icon: "link" },
-    { id: "service", icon: "shieldCheck" },
-  ];
   return (
-    <div className="sa-settings-layout" data-testid="superagent-settings-center">
-      <SACard className="sa-settings-nav" testId="superagent-settings-nav">
-        {items.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`sa-settings-nav-button ${section === item.id ? "sa-settings-nav-active" : ""}`}
-            onClick={() => setSection(item.id)}
-            data-testid={`superagent-settings-${item.id}`}
-          >
-            <Icon name={item.icon} size={15} />
-            {t(`settingsSections.${item.id}`)}
-          </button>
-        ))}
-      </SACard>
-      <div className="sa-settings-section">
-        {section === "general" && (
-          <SuperAgentSettings config={config} snapshot={snapshot} busy={busy} execute={execute} section="general" />
-        )}
-        {section === "models" && <SuperAgentModels config={config} execute={execute} />}
-        {section === "integrations" && <IntegrationSettings client={client} config={config} onChanged={onChanged} />}
-        {section === "service" && (
-          <SuperAgentSettings config={config} snapshot={snapshot} busy={busy} execute={execute} section="service" />
-        )}
-      </div>
+    <div className="sa-settings-section" data-testid="superagent-settings-center">
+      {section === "general" && (
+        <SuperAgentSettings config={config} snapshot={snapshot} busy={busy} execute={execute} section="general" />
+      )}
+      {section === "models" && <SuperAgentModels config={config} execute={execute} />}
+      {section === "integrations" && <IntegrationSettings client={client} config={config} onChanged={onChanged} />}
+      {section === "service" && (
+        <SuperAgentSettings config={config} snapshot={snapshot} busy={busy} execute={execute} section="service" />
+      )}
     </div>
   );
 }

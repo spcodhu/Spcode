@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -62,6 +62,64 @@ test("浏览器与 SQLite 控制面完成创建、计划审批与刷新恢复", 
     await expect(page.getByText("已排队", { exact: true }).first()).toBeVisible();
     expect(errors).toEqual([]);
     expect(desktopInvocations).toEqual([]);
+  } finally {
+    await plane.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("计划任务可驳回、删除，手动计划可一步批准", async ({ page }) => {
+  const home = mkdtempSync(join(tmpdir(), "spcode-workbench-actions-"));
+  const plane = new ControlPlane({ baseDir: home, workbenchDir: resolve(root, "../dist"), port: 0 });
+  const { port, deviceToken } = await plane.start();
+  try {
+    await page.goto(`http://127.0.0.1:${port}/?view=superagent#bootstrap=${deviceToken}`);
+    await expect(page.getByTestId("superagent-sidebar")).toBeVisible();
+    await expect(page.locator(".sa-tabs")).toHaveCount(0);
+    const createTask = async (title: string) => {
+      await page.getByLabel("标题", { exact: true }).fill(title);
+      await page.getByLabel("需求", { exact: true }).fill(`${title} 的需求`);
+      await page.getByTestId("create-workitem").click();
+      await expect(page.locator(".sa-workitem").filter({ hasText: title })).toBeVisible();
+    };
+    const fillPlan = async () => {
+      await page.getByLabel("计划内容", { exact: true }).fill("# 目标\n\n验证任务操作。\n\n## 验证命令\npnpm test");
+      await page.getByLabel("baseSha", { exact: true }).fill("a8ad263");
+    };
+
+    await createTask("计划中清理");
+    await page.getByTestId("reject-planning-workitem").click();
+    await expect(page.getByText("已取消", { exact: true }).first()).toBeVisible();
+    page.once("dialog", (dialog) => void dialog.accept());
+    await page.getByTestId("delete-workitem").click();
+    await expect(page.getByText("计划中清理", { exact: true })).toHaveCount(0);
+
+    await createTask("计划中直接删除");
+    const directCard = page.locator(".sa-workitem").filter({ hasText: "计划中直接删除" });
+    page.once("dialog", (dialog) => void dialog.accept());
+    await directCard.locator('[data-testid^="delete-workitem-"]').click();
+    await expect(page.getByText("计划中直接删除", { exact: true })).toHaveCount(0);
+
+    await createTask("一步批准");
+    await fillPlan();
+    await page.getByTestId("submit-and-approve-plan").click();
+    await expect(
+      page.locator(".sa-workitem").filter({ hasText: "一步批准" }).getByText("已排队", { exact: true }),
+    ).toBeVisible();
+
+    await createTask("快捷驳回");
+    await fillPlan();
+    await page.getByTestId("submit-plan").click();
+    const rejectedCard = page.locator(".sa-workitem").filter({ hasText: "快捷驳回" });
+    await rejectedCard.getByRole("button", { name: "驳回任务", exact: true }).click();
+    await expect(rejectedCard.getByText("已取消", { exact: true })).toBeVisible();
+
+    await createTask("快捷批准");
+    await fillPlan();
+    await page.getByTestId("submit-plan").click();
+    const approvedCard = page.locator(".sa-workitem").filter({ hasText: "快捷批准" });
+    await approvedCard.getByRole("button", { name: "批准计划", exact: true }).click();
+    await expect(approvedCard.getByText("已排队", { exact: true })).toBeVisible();
   } finally {
     await plane.close();
     rmSync(home, { recursive: true, force: true });
@@ -223,6 +281,24 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
       })
       .toBe("DISABLED");
 
+    const runtime = JSON.parse(readFileSync(join(home, "runtime.json"), "utf8")) as { serviceToken: string };
+    const serviceHeaders = {
+      Authorization: `Bearer ${runtime.serviceToken}`,
+      Origin: publicUrl,
+      "X-Spcode-Control-Client": "1",
+      "Content-Type": "application/json",
+    };
+    const pairedResponse = await page.request.post(`${publicUrl}/api/v1/worker-nodes/pair`, {
+      headers: serviceHeaders,
+      data: {
+        name: "stale-worker",
+        protocolVersion: 1,
+        capabilities: { platform: "darwin", hostname: "local", capacity: 1, repos: [], models: [] },
+      },
+    });
+    expect(pairedResponse.ok()).toBe(true);
+    const staleWorker = await pairedResponse.json();
+
     await page.getByTestId("superagent-tab-operations").click();
     await expect(page.getByTestId("worker-management")).toBeVisible();
     await expect(page.getByTestId("toggle-built-in-worker")).toBeVisible();
@@ -240,6 +316,26 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
     await expect(page.getByTestId("worker-pairing-guide")).toBeVisible();
     await page.getByTestId("worker-mode-mixed-cluster").click();
     await expect(page.getByTestId("worker-pairing-guide")).toBeVisible();
+
+    const staleCard = page.locator(`[data-worker-id="${staleWorker.nodeId}"]`);
+    await expect(staleCard).toBeVisible();
+    await staleCard.getByRole("button", { name: "编辑", exact: true }).click();
+    await page.getByTestId("worker-edit-name").fill("stale-renamed");
+    await page.getByTestId("worker-edit-owner").fill("team-a");
+    await page.getByTestId("save-worker-metadata").click();
+    await expect(page.getByTestId(`worker-owner-${staleWorker.nodeId}`)).toHaveText("Owner：team-a");
+    await expect(staleCard).toContainText("stale-renamed");
+
+    const revokeResponse = await page.request.post(`${publicUrl}/api/v1/worker-nodes/revoke`, {
+      headers: serviceHeaders,
+      data: { nodeId: staleWorker.nodeId },
+    });
+    expect(revokeResponse.ok()).toBe(true);
+    await page.getByTestId("superagent-operations").getByRole("button", { name: "刷新", exact: true }).click();
+    await expect(staleCard).toContainText("REVOKED");
+    page.once("dialog", (dialog) => void dialog.accept());
+    await staleCard.getByRole("button", { name: "删除", exact: true }).click();
+    await expect(page.locator(`[data-worker-id="${staleWorker.nodeId}"]`)).toHaveCount(0);
 
     const syncDisabled = await page.request.post(`${publicUrl}/api/v1/superagent/commands`, {
       headers: { "X-Spcode-Control-Client": "1" },
@@ -268,6 +364,8 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
     await expect(page.getByTestId("superagent-model-settings")).toBeVisible();
     const deepseek = page.locator('[data-testid="provider-row"][data-provider="deepseek"]');
     await expect(deepseek).toBeVisible();
+    await expect(page.getByTestId("superagent-default-model")).toBeDisabled();
+    await expect(page.getByText(/跟随 Worker/)).toHaveCount(0);
     await deepseek.getByTestId("provider-open").click();
     await page.getByTestId("provider-api-key").fill("sk-workbench-e2e-only");
     await page.getByTestId("save-provider-key").click();
@@ -275,6 +373,8 @@ test("公网内置账号首次登录强制改密，刷新和旧密码均不能�
     await page.getByTestId("custom-model-name-input").fill("DeepSeek Chat");
     await page.getByTestId("custom-model-context-input").fill("64000");
     await page.getByTestId("custom-model-submit").click();
+    await expect(page.getByTestId("superagent-default-model")).toBeEnabled();
+    await expect(page.getByTestId("superagent-default-model")).toHaveAttribute("data-value", "");
     await page.getByTestId("superagent-default-model").click();
     await page.locator('[role="option"][data-value="deepseek/deepseek-chat"]').click();
     await expect(page.getByTestId("superagent-default-model")).toHaveAttribute("data-value", "deepseek/deepseek-chat");
