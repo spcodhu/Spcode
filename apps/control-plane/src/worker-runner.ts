@@ -26,6 +26,8 @@ export interface WorkerRunOutcome {
   report?: WorkerWorkReport;
   question?: unknown;
   logPath: string;
+  /** 会话内的最近错误（host.error / 模型调用失败等）；缺产出时拼进失败原因，避免"未返回结构化报告"无迹可查 */
+  lastError?: string;
 }
 
 export interface WorkerHandle {
@@ -66,6 +68,8 @@ export class NodeWorkerRunner implements WorkerRunner {
     readonly baseDir: string,
     private readonly entry = resolve(here, "../dist/agent-runtime.mjs"),
     private readonly extraEnv: Record<string, string> = {},
+    /** 子进程 stdout/stderr 逐行回调：Worker Node 用它把执行日志实时回传控制面 */
+    private readonly onLog?: (attemptId: string, stream: "stdout" | "stderr", line: string) => void,
   ) {}
 
   async start(
@@ -93,6 +97,11 @@ export class NodeWorkerRunner implements WorkerRunner {
     child.once("exit", () => log.end());
     child.stdout?.pipe(log);
     child.stderr?.pipe(log);
+    if (this.onLog) {
+      const forward = this.onLog;
+      pipeLines(child.stdout, (line) => forward(input.attempt.id, "stdout", line));
+      pipeLines(child.stderr, (line) => forward(input.attempt.id, "stderr", line));
+    }
     return this.attach(child, input, logPath, onEvent);
   }
 
@@ -110,6 +119,8 @@ export class NodeWorkerRunner implements WorkerRunner {
     let planPath: string | null = null;
     let report: WorkerWorkReport | undefined;
     let question: unknown;
+    let lastError: string | undefined;
+    const settleWaiters = new Set<() => void>();
     let resolveDone!: (value: WorkerRunOutcome) => void;
     let rejectDone!: (error: Error) => void;
     const done = new Promise<WorkerRunOutcome>((resolveDonePromise, rejectDonePromise) => {
@@ -137,6 +148,8 @@ export class NodeWorkerRunner implements WorkerRunner {
         call.reject(new Error("Worker 已结束"));
       }
       pending.clear();
+      for (const waiter of settleWaiters) waiter();
+      settleWaiters.clear();
       callback();
     };
 
@@ -159,6 +172,21 @@ export class NodeWorkerRunner implements WorkerRunner {
       onEvent(seq, message.type, message);
       if (message.type === "session.plan") planPath = message.path;
       if (message.type === "session.workReport") report = message.report;
+      if (message.type === "host.error") {
+        lastError = message.message;
+        // prompt 投递失败（模型未配置/鉴权失败等）：唤醒等待方尽快失败，不再干等 settle
+        for (const waiter of settleWaiters) waiter();
+        settleWaiters.clear();
+        return;
+      }
+      // agent_settled 经 session.event 转发：一轮模型运行的真实结束点
+      if (message.type === "session.event") {
+        const event = (message as { event?: { type?: unknown } }).event;
+        if (event?.type === "agent_settled") {
+          for (const waiter of settleWaiters) waiter();
+          settleWaiters.clear();
+        }
+      }
       if (message.type === "question.request") {
         question = message.request;
         push({ type: "question.reply", payload: { requestId: message.request.requestId, answers: {} } });
@@ -185,6 +213,40 @@ export class NodeWorkerRunner implements WorkerRunner {
         }, 50);
       }
     });
+
+    /**
+     * session.prompt 的 IPC 响应只表示"已接受"（phase-2 语义），真正的运行结束
+     * 靠 agent_settled 事件。每个 Attempt 只发一轮 prompt，必须等到 settle 再盘点产出，
+     * 否则模型还没跑完就被判定"未返回结构化报告"（phase-2 全量失败的根因）。
+     */
+    const promptAndSettle = async (text: string): Promise<void> => {
+      let resolveWait!: () => void;
+      const settledWait = new Promise<void>((resolve) => {
+        resolveWait = resolve;
+      });
+      settleWaiters.add(resolveWait);
+      await call({
+        type: "session.prompt",
+        payload: { sessionId: input.item.id, text },
+      });
+      const timeoutMs = Number(process.env.SPCODE_WORKER_PROMPT_TIMEOUT_MS ?? 2 * 60 * 60_000);
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          settledWait,
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(`Worker 执行超时：${Math.round(timeoutMs / 60_000)} 分钟未结束`)),
+              timeoutMs,
+            );
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+        settleWaiters.delete(resolveWait);
+      }
+      if (settled) throw new Error("Worker 已停止");
+    };
 
     void (async () => {
       const deadline = Date.now() + 30_000;
@@ -230,29 +292,28 @@ export class NodeWorkerRunner implements WorkerRunner {
         onEvent(++seq, "session.file", { sessionFile: info.sessionFile });
       }
       if (input.attempt.role === "plan") {
-        await call({
-          type: "session.prompt",
-          payload: {
-            sessionId: input.item.id,
-            text: `请为以下授权工作生成只读计划。仓库：${input.item.repo}\nbaseSha：${input.workspace.baseSha}\n需求：${input.item.request}\n\n计划必须包含 Markdown 二级标题“验证命令”和“拟改范围”，验证命令每行一条、必须真实可执行；同时说明 commit/publish/effect 意图与风险。只读调研结束后调用 WritePlan，禁止修改仓库。`,
-          },
-        });
+        await promptAndSettle(
+          `请为以下授权工作生成只读计划。仓库：${input.item.repo}\nbaseSha：${input.workspace.baseSha}\n需求：${input.item.request}\n\n计划必须包含 Markdown 二级标题“验证命令”和“拟改范围”，验证命令每行一条、必须真实可执行；同时说明 commit/publish/effect 意图与风险。只读调研结束后调用 WritePlan，禁止修改仓库。`,
+        );
+        if (!planPath) {
+          // 模型偶尔只用文本作答而漏掉 WritePlan：补问一次，仍无产出才算失败
+          await promptAndSettle(
+            "你还没有调用 WritePlan 落盘计划。请立即调用一次 WritePlan，计划必须包含 Markdown 二级标题“验证命令”和“拟改范围”。不要执行其他操作。",
+          );
+        }
       } else if (input.attempt.role === "respond") {
-        await call({
-          type: "session.prompt",
-          payload: {
-            sessionId: input.item.id,
-            text: `请直接回答以下${input.item.kind === "RESEARCH" ? "只读调研" : "问题"}。仓库：${input.item.repo}\n\n${input.item.request}\n\n可以阅读代码、检索资料和进行只读命令，但禁止修改任何文件、Git 状态或外部系统。完成后必须调用一次 ReportWork：status=ready，summary 写完整中文答案，tests=[]，不要提供 commitMessage。`,
-          },
-        });
+        await promptAndSettle(
+          `请直接回答以下${input.item.kind === "RESEARCH" ? "只读调研" : "问题"}。仓库：${input.item.repo}\n\n${input.item.request}\n\n可以阅读代码、检索资料和进行只读命令，但禁止修改任何文件、Git 状态或外部系统。完成后必须调用一次 ReportWork：status=ready，summary 写完整中文答案，tests=[]，不要提供 commitMessage。`,
+        );
+        if (!report) {
+          await promptAndSettle(
+            "你还没有调用 ReportWork 汇报结果。请立即调用一次 ReportWork：status=ready（或 blocked/failed），summary 写完整中文答案，tests=[]。不要执行其他操作。",
+          );
+        }
       } else {
-        await call({
-          type: "session.prompt",
-          payload: {
-            sessionId: input.item.id,
-            text: `执行下面已批准的计划，不得扩大范围，不得执行任何 Git 写命令。完成后运行验证并调用 ReportWork。\n\n${input.plan?.content ?? ""}`,
-          },
-        });
+        await promptAndSettle(
+          `执行下面已批准的计划，不得扩大范围，不得执行任何 Git 写命令。完成后运行验证并调用 ReportWork。\n\n${input.plan?.content ?? ""}`,
+        );
       }
       const planContent = planPath ? readFileSync(planPath, "utf8") : undefined;
       finish(() =>
@@ -260,6 +321,7 @@ export class NodeWorkerRunner implements WorkerRunner {
           ...(planContent ? { planContent } : {}),
           ...(report ? { report } : {}),
           ...(question ? { question } : {}),
+          ...(lastError ? { lastError } : {}),
           logPath,
         }),
       );
@@ -287,11 +349,40 @@ export class NodeWorkerRunner implements WorkerRunner {
   }
 }
 
-export function createDefaultWorkerRunner(baseDir: string, homeDir = resolveSpcodeHome()): WorkerRunner {
+export function createDefaultWorkerRunner(
+  baseDir: string,
+  homeDir = resolveSpcodeHome(),
+  onLog?: (attemptId: string, stream: "stdout" | "stderr", line: string) => void,
+): WorkerRunner {
   const fake = process.env.SPCODE_SUPERAGENT_FAKE_WORKER === "1";
   return new NodeWorkerRunner(
     baseDir,
     fake ? resolve(here, "../dist/fake-worker.mjs") : resolve(here, "../dist/agent-runtime.mjs"),
     { SPCODE_HOME: homeDir },
+    onLog,
   );
+}
+
+/** 子进程输出按行切分（跨 chunk 的半行先缓冲）；行过长截断，防止单行打爆日志通道 */
+function pipeLines(stream: NodeJS.ReadableStream | null, onLine: (line: string) => void): void {
+  if (!stream) return;
+  let buffered = "";
+  stream.on("data", (chunk) => {
+    buffered += String(chunk);
+    let index = buffered.indexOf("\n");
+    while (index >= 0) {
+      const line = buffered.slice(0, index).replace(/\r$/, "");
+      buffered = buffered.slice(index + 1);
+      if (line) onLine(line.length > 2000 ? `${line.slice(0, 2000)}…` : line);
+      index = buffered.indexOf("\n");
+    }
+    if (buffered.length > 4000) {
+      onLine(`${buffered.slice(0, 2000)}…`);
+      buffered = "";
+    }
+  });
+  stream.on("end", () => {
+    if (buffered.trim()) onLine(buffered.length > 2000 ? `${buffered.slice(0, 2000)}…` : buffered);
+    buffered = "";
+  });
 }

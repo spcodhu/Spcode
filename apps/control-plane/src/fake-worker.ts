@@ -9,9 +9,17 @@ const home = process.env.SPCODE_HOME!;
 const baseSha = process.env.SPCODE_BASE_SHA!;
 const sessionFile = join(home, "fake-sessions", `${workItemId}.jsonl`);
 let timer: NodeJS.Timeout | null = null;
+// SPCODE_FAKE_WORKER_SKIP_FIRST_REPORT=1：首轮 prompt 只 settle 不产出，
+// 验证 runner 的补问（nudge）链路；第二轮起正常产出。
+let promptRound = 0;
 
 function respond(command: Extract<HostCommand, { id: string }>, data?: unknown): void {
   process.send?.({ type: "response", id: command.id, success: true, data });
+}
+
+/** 与真实 agent-runtime 一致：一轮运行以 agent_settled 事件收尾 */
+function settle(): void {
+  process.send?.({ type: "session.event", sessionId: workItemId, event: { type: "agent_settled" } });
 }
 
 async function prompt(command: Extract<HostCommand, { type: "session.prompt" }>): Promise<void> {
@@ -30,6 +38,14 @@ async function prompt(command: Extract<HostCommand, { type: "session.prompt" }>)
     );
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
+  if (process.env.SPCODE_FAKE_WORKER_SKIP_FIRST_REPORT === "1" && promptRound === 0) {
+    promptRound++;
+    if (timer) clearInterval(timer);
+    settle();
+    respond(command, { ok: true });
+    return;
+  }
+  promptRound++;
   if (role === "respond") {
     process.send?.({
       type: "session.workReport",
@@ -65,6 +81,7 @@ async function prompt(command: Extract<HostCommand, { type: "session.prompt" }>)
     });
   }
   if (timer) clearInterval(timer);
+  settle();
   respond(command, { ok: true });
 }
 

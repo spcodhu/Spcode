@@ -114,4 +114,33 @@ describe("NodeWorkerRunner 独立进程 IPC", () => {
     await handle.stop();
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
   });
+
+  it("prompt 被接受后仍会等到 agent_settled 才盘点产出（phase-2 回归）", async () => {
+    const home = mkdtempSync(join(tmpdir(), "spcode-node-settle-"));
+    const runner = new NodeWorkerRunner(home, resolve(root, "../src/fake-worker.ts"), {
+      SPCODE_HOME: home,
+      SPCODE_FAKE_WORKER_DELAY: "600",
+    });
+    const startedAt = Date.now();
+    const handle = await runner.start(input(home, "respond"), () => {});
+    const result = await handle.done;
+    // 旧实现 prompt 一被接受就收尾，report 一定丢失；现在必须等满整个运行周期
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(500);
+    expect(result.report).toMatchObject({ status: "ready", summary: "Fake Worker 只读回答已完成" });
+    await handle.stop();
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  });
+
+  it("首轮 settle 无产出时补问一次，第二轮产出正常回收", async () => {
+    const home = mkdtempSync(join(tmpdir(), "spcode-node-nudge-"));
+    const runner = new NodeWorkerRunner(home, resolve(root, "../src/fake-worker.ts"), {
+      SPCODE_HOME: home,
+      SPCODE_FAKE_WORKER_SKIP_FIRST_REPORT: "1",
+    });
+    const handle = await runner.start(input(home, "respond"), () => {});
+    const result = await handle.done;
+    expect(result.report).toMatchObject({ status: "ready" });
+    await handle.stop();
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  });
 });

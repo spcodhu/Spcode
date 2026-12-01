@@ -171,7 +171,11 @@ export class WorkerManager {
       this.storeLog(item.id, outcome.logPath);
       if (role === "plan") {
         if (!outcome.planContent)
-          throw new Error(outcome.question ? "计划 Worker 有需要人工回答的问题" : "计划 Worker 未调用 WritePlan");
+          throw new Error(
+            outcome.question
+              ? "计划 Worker 有需要人工回答的问题"
+              : `计划 Worker 未调用 WritePlan${outcome.lastError ? `：${outcome.lastError}` : ""}`,
+          );
         const verification = planSection(outcome.planContent, ["验证命令", "Verification", "Verification Commands"]);
         const changeScope = planSection(outcome.planContent, ["拟改范围", "Change Scope", "Scope"]);
         if (verification.length === 0) throw new Error("计划缺少“验证命令”二级章节，不能进入审批");
@@ -206,7 +210,8 @@ export class WorkerManager {
 
       if (role === "respond") {
         const response = outcome.report;
-        if (!response) throw new Error("只读 Worker 未调用 ReportWork");
+        if (!response)
+          throw new Error(`只读 Worker 未调用 ReportWork${outcome.lastError ? `：${outcome.lastError}` : ""}`);
         this.options.workers.recordReport(attempt.id, attempt.fence, response);
         if (response.status === "ready") this.options.workers.completeResponse(attempt.id, attempt.fence, response);
         else {
@@ -221,7 +226,7 @@ export class WorkerManager {
         return;
       }
       const report = outcome.report;
-      if (!report) throw new Error("执行 Worker 未调用 ReportWork");
+      if (!report) throw new Error(`执行 Worker 未调用 ReportWork${outcome.lastError ? `：${outcome.lastError}` : ""}`);
       this.options.workers.recordReport(attempt.id, attempt.fence, report);
       if (report.status !== "ready") {
         const status = report.status === "failed" ? "FAILED" : "BLOCKED";
