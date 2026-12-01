@@ -18,6 +18,8 @@ const ALLOWED_COMMANDS = new Set([
   "models.removeProvider",
   "auth.setApiKey",
   "auth.listProviders",
+  // IM 回执等一次性短文本生成；无会话、无工具，与 models.* 同属低危只读类调用
+  "assistant.compose",
 ]);
 
 interface PendingCall {

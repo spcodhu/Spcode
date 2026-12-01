@@ -287,6 +287,7 @@ export class ControlPlane {
           ? { chatId: config.adminChatId, operatorOpenId: config.adminOperatorOpenId }
           : null;
       },
+      (workItemId) => this.reportLinkFor(workItemId),
     );
     this.workerNodes = new WorkerNodeService(
       this.store,
@@ -472,6 +473,7 @@ export class ControlPlane {
     this.outboxDispatcher = new OutboxDispatcher(this.sources, this.feishuApi, {
       pollMs: this.options.outboxPollMs,
       afterSend: this.options.afterOutboxSend,
+      composeAccepted: (input) => this.composeAcceptedReply(input.kind, input.text),
     });
   }
 
@@ -502,6 +504,92 @@ export class ControlPlane {
       }
     }
     return this.sourceConnected;
+  }
+
+  /**
+   * 只读任务完成后的报告链接：Artifact（Markdown 报告）+ ShareLink（7 天有效）。
+   * 同一 WorkItem 复用既有链接；未配置公网地址时返回 null（本地部署不发链接）。
+   */
+  private reportLinkFor(workItemId: string): string | null {
+    const publicUrl = this.publicSecurity.publicUrl?.replace(/\/+$/, "");
+    if (!publicUrl) return null;
+    const metadataKey = `report.link:${workItemId}`;
+    const cached = this.store.db.prepare("SELECT value FROM metadata WHERE key = ?").get(metadataKey) as
+      | { value: string }
+      | undefined;
+    if (cached) {
+      try {
+        const saved = JSON.parse(cached.value) as { token?: string; expiresAt?: number };
+        if (
+          saved.token &&
+          (saved.expiresAt ?? 0) > Date.now() + 24 * 60 * 60_000 &&
+          this.shareLinks.resolve(saved.token)
+        ) {
+          return `${publicUrl}/api/v1/share/${saved.token}`;
+        }
+      } catch {
+        // 缓存损坏时重建
+      }
+    }
+    const item = this.workers.getItem(workItemId);
+    const report = item.report;
+    if (!report?.summary) return null;
+    const finishedAt = new Date().toISOString();
+    const markdown = [
+      `# ${item.title}`,
+      "",
+      `- 仓库：${item.repo}`,
+      `- 类型：${item.kind === "RESEARCH" ? "只读调研" : item.kind === "QUESTION" ? "问答" : item.kind}`,
+      `- 生成时间：${finishedAt}`,
+      "",
+      "## 需求",
+      "",
+      item.request,
+      "",
+      "## 结论",
+      "",
+      report.summary,
+    ].join("\n");
+    const artifact = this.store.artifacts.put({
+      workItemId,
+      kind: "report",
+      content: markdown,
+      mimeType: "text/markdown",
+    });
+    const created = this.shareLinks.create({
+      artifactId: artifact.id,
+      actorId: "super-agent",
+      expiresAt: Date.now() + 7 * 24 * 60 * 60_000,
+    });
+    this.store.db
+      .prepare("INSERT INTO metadata(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(
+        metadataKey,
+        JSON.stringify({ token: created.token, artifactId: artifact.id, expiresAt: created.record.expiresAt }),
+      );
+    return `${publicUrl}/api/v1/share/${created.token}`;
+  }
+
+  /** IM 受理回执：模型生成口语化一句话；10s 超时或失败返回 null，由 Outbox 回落模板 */
+  private async composeAcceptedReply(kind: string, text: string): Promise<string | null> {
+    try {
+      const instruction =
+        kind === "RESEARCH"
+          ? `用户在群里说：「${text.slice(0, 200)}」。你已经接下这个调研任务并开始执行。用一两句话回复用户：表示收到、正在调研、完成后把结果发给他。每次说法可以有点变化。`
+          : `用户在群里说：「${text.slice(0, 200)}」。你已经开始处理。用一两句话回复用户：表示收到、在看了、马上给答案。每次说法可以有点变化。`;
+      const model = this.configuration.get().model ?? undefined;
+      const result = await Promise.race([
+        this.models.execute<{ text?: string }>({
+          type: "assistant.compose",
+          payload: { instruction, ...(model ? { model } : {}) },
+        }),
+        new Promise<null>((resolveTimeout) => setTimeout(() => resolveTimeout(null), 10_000)),
+      ]);
+      const reply = result?.text?.trim();
+      return reply || null;
+    } catch {
+      return null;
+    }
   }
 
   private async startSuperAgent(): Promise<void> {

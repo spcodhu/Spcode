@@ -1035,6 +1035,29 @@ async function handleCommand(cmd: HostCommand): Promise<void> {
         respond(id, true, theme);
         break;
       }
+      case "assistant.compose": {
+        // 一次性短文本生成（IM 机器人回执等）：不建会话，不挂工具，单轮 completeSimple
+        const rt = await getRuntime();
+        const available = await rt.getAvailable();
+        const want = cmd.payload.model;
+        const model =
+          (want && available.find((m) => m.provider === want.provider && m.id === want.modelId)) || available[0];
+        if (!model) throw new Error("没有可用模型，请先在管理端配置模型供应商");
+        const result = await rt.completeSimple(model, {
+          systemPrompt:
+            "你是 IM 群里的研发助理机器人。根据指令生成一句简短、自然、口语化的中文回复。" +
+            "只输出回复正文：一两句话，不要引号、不要 Markdown、不要提及内部 ID/术语。",
+          messages: [{ role: "user", content: cmd.payload.instruction, timestamp: Date.now() }],
+        });
+        const text = result.content
+          .filter((block): block is { type: "text"; text: string } => block.type === "text")
+          .map((block) => block.text)
+          .join("")
+          .trim();
+        if (!text) throw new Error("模型未返回文本");
+        respond(id, true, { text: text.slice(0, 300) });
+        break;
+      }
       case "session.prompt": {
         const ctl = await getOrRevive(cmd.payload.sessionId);
         if (!ctl) throw new Error(i18n.t("integration:session.missing", { id: cmd.payload.sessionId }));

@@ -19,6 +19,14 @@ function markdown(content: string): Record<string, unknown> {
 
 export class InjectedOutboxFault extends Error {}
 
+/**
+ * 受理回执的口语化兜底：模型不可用/超时时使用。
+ * 设计约束——机器人最多两条消息（受理 + 结果），受理这条要像人说话，不暴露 WorkItem 等内部概念。
+ */
+function fallbackAcceptedText(kind: string): string {
+  return kind === "RESEARCH" ? "收到，这个调研我来做，有结果了直接发你。" : "收到，我看一下，马上回复你。";
+}
+
 export class OutboxDispatcher {
   private timer: NodeJS.Timeout | null = null;
   private running = false;
@@ -27,7 +35,16 @@ export class OutboxDispatcher {
   constructor(
     readonly store: SourceStore,
     private readonly api: FeishuApi,
-    private readonly options: { timeoutMs?: number; pollMs?: number; afterSend?: () => void } = {},
+    private readonly options: {
+      timeoutMs?: number;
+      pollMs?: number;
+      afterSend?: () => void;
+      /**
+       * 用模型生成口语化受理回执；返回 null/抛错时回落到内置模板。
+       * 实现方需自带短超时（建议 ≤8s），不要吃掉发送超时预算。
+       */
+      composeAccepted?: (input: { kind: string; text: string }) => Promise<string | null>;
+    } = {},
   ) {}
 
   start(): void {
@@ -95,11 +112,18 @@ export class OutboxDispatcher {
         return this.api.sendCard(record.conversationId, this.digestCard(payload));
       case "group.accepted": {
         const automatic = payload.kind === "QUESTION" || payload.kind === "RESEARCH";
+        if (automatic) {
+          let text: string | null = null;
+          if (this.options.composeAccepted) {
+            text = await this.options
+              .composeAccepted({ kind: String(payload.kind), text: String(payload.text ?? "") })
+              .catch(() => null);
+          }
+          return this.api.replyText(payload.replyToMessageId, text ?? fallbackAcceptedText(String(payload.kind)));
+        }
         return this.api.replyText(
           payload.replyToMessageId,
-          automatic
-            ? `已识别为${payload.kind === "RESEARCH" ? "只读调研" : "简单问答"}，WorkItem ${payload.workItemId} 无需计划批准，Worker 已开始处理。`
-            : `已受理，WorkItem ${payload.workItemId}。将先只读生成计划，批准后才执行。`,
+          "收到，这个任务我先做只读调研并拆解成计划，计划发出来你确认后我就开工。",
         );
       }
       case "workitem.accepted":
@@ -134,10 +158,11 @@ export class OutboxDispatcher {
       }
       case "workitem.completed":
         if (payload.kind === "QUESTION" || payload.kind === "RESEARCH") {
-          return this.api.sendText(
-            record.conversationId,
-            `${payload.kind === "RESEARCH" ? "调研" : "问答"}已完成：${payload.title}\n\n${payload.summary || "请在工作台查看结果。"}`,
-          );
+          const summary = String(payload.summary || "").trim();
+          const lines = [`${payload.kind === "RESEARCH" ? "调研" : "问答"}完成：${payload.title}`];
+          if (summary) lines.push("", summary.length > 1500 ? `${summary.slice(0, 1500)}…` : summary);
+          if (payload.reportUrl) lines.push("", `完整报告：${payload.reportUrl}`);
+          return this.api.sendText(record.conversationId, lines.join("\n"));
         }
         return this.api.sendText(
           record.conversationId,

@@ -598,6 +598,8 @@ export type HostCommand =
   | { id: string; type: "sandbox.status" }
   /** AI 生成主题：可选指定模型与明暗基底（默认跟随当前主题） */
   | { id: string; type: "theme.generate"; payload: { description: string; model?: ModelRef; base?: "light" | "dark" } }
+  /** 一次性短文本生成（如 IM 机器人的口语化回执）：不建会话，直接 completeSimple */
+  | { id: string; type: "assistant.compose"; payload: { instruction: string; model?: ModelRef } }
   | { type: "memory.setDistillEnabled"; payload: { enabled: boolean } }
   /** 子代理偏好三档下发（设置页变更后推送；宿主就绪时重推）；活跃会话下一回合热更新工具集 */
   | { type: "subagent.setMode"; payload: { mode: SubagentMode } }

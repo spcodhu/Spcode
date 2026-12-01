@@ -134,6 +134,8 @@ export class SourceStore {
     private readonly base: SqliteSuperAgentStore,
     private readonly publish: (sequence: number, workItemId?: string) => void,
     private readonly adminTarget: () => FeishuAdminTarget | null = () => null,
+    /** 只读任务完成时生成对外可读报告链接（未配置公网地址时返回 null） */
+    private readonly reportLink?: (workItemId: string) => string | null,
   ) {}
 
   cursor(repo: string): { cursor: string | null; lastSuccessAt: number } {
@@ -469,6 +471,15 @@ export class SourceStore {
           commitSha: item.commit_sha,
           tests: report.tests?.map((test) => String(test)).join(", "),
         };
+        // 只读任务附带报告链接：用户在 IM 里直接打开完整报告，不用登管理端
+        if ((item.kind === "QUESTION" || item.kind === "RESEARCH") && this.reportLink) {
+          try {
+            const url = this.reportLink(item.id);
+            if (url) payload.reportUrl = url;
+          } catch {
+            // 链接生成失败不阻塞完成通知
+          }
+        }
       } else if (["FAILED", "BLOCKED", "AWAITING_RECONCILIATION"].includes(item.status)) {
         kind = "workitem.failed";
         payload = { ...payload, error: item.last_error ?? item.status };
