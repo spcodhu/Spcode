@@ -528,6 +528,27 @@ export class WorkerNodeService {
     }
   }
 
+  /**
+   * 仓库白名单语义（前期从宽）：
+   * - 只读任务（QUESTION/RESEARCH）不受 repos 限制，任何在线节点都可执行；
+   * - 代码任务优先派给 repos 命中的节点；没有任何在线节点显式服务该仓库时，
+   *   回落到任意有空闲容量的节点，避免工作项永远排队。
+   */
+  private repoMatches(configuration: WorkerNodeRuntimeConfig, item: { repo: string; kind?: string }): boolean {
+    if (item.kind === "QUESTION" || item.kind === "RESEARCH") return true;
+    return configuration.repos.length === 0 || configuration.repos.includes(item.repo);
+  }
+
+  private anyOtherNodeServes(repo: string, excludeNodeId: string): boolean {
+    for (const [otherId, socket] of this.connections) {
+      if (otherId === excludeNodeId || socket.readyState !== WebSocket.OPEN) continue;
+      const configuration = this.configuration(otherId);
+      if (configuration.drain) continue;
+      if (configuration.repos.length === 0 || configuration.repos.includes(repo)) return true;
+    }
+    return false;
+  }
+
   private async dispatch(nodeId: string, maxItems: number): Promise<number> {
     if (!this.enabled()) return 0;
     const connection = this.connections.get(nodeId);
@@ -539,10 +560,12 @@ export class WorkerNodeService {
       .filter((lease) => lease.nodeId === nodeId && lease.status === "ACTIVE").length;
     const capacity = Math.max(0, Math.min(maxItems, configuration.capacity, 4) - activeForNode);
     if (capacity <= 0) return 0;
-    const items = this.workers
-      .listDispatchable()
-      .filter((item) => configuration.repos.length === 0 || configuration.repos.includes(item.repo))
-      .slice(0, capacity);
+    const dispatchable = this.workers.listDispatchable();
+    const preferred = dispatchable.filter((item) => this.repoMatches(configuration, item));
+    const fallback = dispatchable.filter(
+      (item) => !preferred.includes(item) && !this.anyOtherNodeServes(item.repo, nodeId),
+    );
+    const items = [...preferred, ...fallback].slice(0, capacity);
     let dispatched = 0;
     for (const item of items) {
       const role =
