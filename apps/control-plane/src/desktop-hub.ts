@@ -16,6 +16,9 @@ export class DesktopHub {
   private desktop: WebSocket | null = null;
   private readonly browsers = new Set<WebSocket>();
   private readonly pending = new Map<string, PendingCall>();
+  private lastChangedAt = 0;
+  private changedTimer: NodeJS.Timeout | null = null;
+  private pendingChanged: { sequence: number; workItemId?: string } | null = null;
 
   constructor(
     private readonly serviceToken: string,
@@ -78,10 +81,32 @@ export class DesktopHub {
   }
 
   publish(sequence: number, workItemId?: string): void {
-    this.broadcast({ type: "superagent.changed", sequence, ...(workItemId ? { workItemId } : {}), at: Date.now() });
+    // 高频 store 变更（Worker 流式事件每秒可达数十条）必须合并广播：
+    // 浏览器端每次 superagent.changed 都会整页刷新，不合并会把并发请求打到浏览器资源上限。
+    this.pendingChanged = { sequence, ...(workItemId ? { workItemId } : {}) };
+    if (this.changedTimer) return;
+    const wait = Math.max(0, 500 - (Date.now() - this.lastChangedAt));
+    this.changedTimer = setTimeout(() => {
+      this.changedTimer = null;
+      const pending = this.pendingChanged;
+      this.pendingChanged = null;
+      if (!pending) return;
+      this.lastChangedAt = Date.now();
+      this.broadcast({
+        type: "superagent.changed",
+        sequence: pending.sequence,
+        ...(pending.workItemId ? { workItemId: pending.workItemId } : {}),
+        at: Date.now(),
+      });
+    }, wait);
   }
 
   close(): void {
+    if (this.changedTimer) {
+      clearTimeout(this.changedTimer);
+      this.changedTimer = null;
+    }
+    this.pendingChanged = null;
     this.rejectAll(new Error("控制面正在停止"));
     for (const ws of this.browsers) ws.close(1001, "control plane stopping");
     this.browsers.clear();

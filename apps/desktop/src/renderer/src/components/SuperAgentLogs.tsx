@@ -70,7 +70,11 @@ export function SuperAgentLogs() {
   useEffect(() => {
     if (paused) return;
     let cancelled = false;
+    let inFlight = false;
     const tick = async () => {
+      // 服务端无响应时请求挂起期间不再叠加新请求，避免并发累积
+      if (inFlight) return;
+      inFlight = true;
       try {
         const result = await client.adminLogs({
           after: lastSeq.current,
@@ -85,6 +89,8 @@ export function SuperAgentLogs() {
         setLogFile(result.logFile);
       } catch {
         // 轮询失败静默，下一轮重试；初始加载的错误由 reload 展示
+      } finally {
+        inFlight = false;
       }
     };
     const timer = setInterval(() => void tick(), 2000);

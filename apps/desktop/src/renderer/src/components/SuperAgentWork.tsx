@@ -232,14 +232,22 @@ function WorkItemDetail(props: WorkProps & { selected: WorkItem | null }) {
   // biome-ignore lint/correctness/useExhaustiveDependencies: revision 变化代表快照刷新，立即补拉一次事件
   useEffect(() => {
     let alive = true;
+    let inFlight = false;
     if (!selectedId) return;
-    const load = () =>
+    const load = () => {
+      // 请求挂起期间不再叠加新请求，避免弱网/服务无响应时并发累积
+      if (inFlight) return;
+      inFlight = true;
       client
         .workItemEvents(selectedId)
         .then((next) => {
           if (alive) setEvents(next);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          inFlight = false;
+        });
+    };
     void load();
     if (!selectedStatus || ["COMPLETED", "CANCELLED"].includes(selectedStatus)) {
       return () => {

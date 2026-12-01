@@ -109,11 +109,25 @@ export class ControlClient {
     const headers = new Headers(init.headers);
     headers.set("X-Spcode-Control-Client", "1");
     if (init.body !== undefined && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      ...init,
-      headers,
-      credentials: "include",
-    });
+    // 挂死的请求必须有超时：服务端无响应时若无限等待，轮询/事件刷新会把并发请求
+    // 累积到浏览器资源上限（net::ERR_INSUFFICIENT_RESOURCES），整页功能随之瘫痪。
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        ...init,
+        headers,
+        credentials: "include",
+        signal: init.signal ?? AbortSignal.timeout(30_000),
+      });
+    } catch (cause) {
+      if (
+        cause instanceof DOMException &&
+        (cause.name === "TimeoutError" || (!init.signal && cause.name === "AbortError"))
+      ) {
+        throw new ControlApiError(0, "REQUEST_TIMEOUT", `控制面请求超时（${method} ${path}）`);
+      }
+      throw cause;
+    }
     const raw = await response.text();
     let body: unknown = null;
     if (raw) {

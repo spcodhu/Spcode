@@ -1,6 +1,6 @@
 import { type ControlAccountUser, ControlApiError, type ControlHealth } from "@spcode/shared/control-client";
 import type { SuperAgentCommand, SuperAgentPublicConfig, SuperAgentSnapshot } from "@spcode/shared/superagent";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getControlClient, subscribeControlEvents } from "../control";
 import { AccountAccess } from "./AccountAccess";
@@ -44,7 +44,17 @@ export function SuperAgentPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [config, setConfig] = useState<SuperAgentPublicConfig | null>(null);
 
+  const refreshInFlight = useRef(false);
+  const refreshQueued = useRef(false);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const refresh = useCallback(async () => {
+    // 事件流高频触发时合并刷新：在飞期间到来的请求只补一轮，避免并发请求打爆浏览器资源上限
+    if (refreshInFlight.current) {
+      refreshQueued.current = true;
+      return;
+    }
+    refreshInFlight.current = true;
     try {
       const [next, nextConfig, current, health] = await Promise.all([
         client.superAgentSnapshot(),
@@ -66,14 +76,34 @@ export function SuperAgentPage() {
         setAuthRequired(true);
       }
       setError(cause instanceof Error ? cause.message : String(cause));
+      // 网络抖动/服务重启后自愈：5 秒后自动重试，无需手动刷新页面
+      if (!retryTimer.current) {
+        retryTimer.current = setTimeout(() => {
+          retryTimer.current = null;
+          void refresh();
+        }, 5000);
+      }
+    } finally {
+      refreshInFlight.current = false;
+      if (refreshQueued.current) {
+        refreshQueued.current = false;
+        void refresh();
+      }
     }
   }, [client]);
 
   useEffect(() => {
     void refresh();
-    return subscribeControlEvents((event) => {
+    const unsubscribe = subscribeControlEvents((event) => {
       if (["superagent.changed", "desktop.status", "control.hello"].includes(event.type)) void refresh();
     });
+    return () => {
+      unsubscribe();
+      if (retryTimer.current) {
+        clearTimeout(retryTimer.current);
+        retryTimer.current = null;
+      }
+    };
   }, [refresh]);
 
   const counts = useMemo(
