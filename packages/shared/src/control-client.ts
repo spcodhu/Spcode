@@ -54,6 +54,26 @@ export interface ControlAccountUser {
   updatedAt: number;
 }
 
+/** 统一日志条目：source=worker 时带 nodeId（Worker 节点实时回传） */
+export interface ControlLogEntry {
+  seq: number;
+  ts: number;
+  level: "debug" | "info" | "warn" | "error";
+  component: string;
+  message: string;
+  source?: "server" | "worker";
+  nodeId?: string;
+}
+
+export interface ControlLogsQuery {
+  after?: number;
+  tail?: number;
+  level?: "debug" | "info" | "warn" | "error";
+  source?: "server" | "worker";
+  nodeId?: string;
+  q?: string;
+}
+
 export class ControlApiError extends Error {
   constructor(
     readonly status: number,
@@ -247,6 +267,19 @@ export class ControlClient {
   async workerNodes(): Promise<ControlWorkerNode[]> {
     const value = await this.request<{ nodes: ControlWorkerNode[] }>("/api/v1/worker-nodes");
     return value.nodes;
+  }
+
+  /** 统一日志：after=seq 增量拉取；tail 默认 500，级别/来源/节点/关键字可过滤 */
+  async adminLogs(query: ControlLogsQuery = {}): Promise<{ entries: ControlLogEntry[]; logFile: string | null }> {
+    const params = new URLSearchParams();
+    if (query.after !== undefined) params.set("after", String(query.after));
+    if (query.tail !== undefined) params.set("tail", String(query.tail));
+    if (query.level) params.set("level", query.level);
+    if (query.source) params.set("source", query.source);
+    if (query.nodeId) params.set("nodeId", query.nodeId);
+    if (query.q) params.set("q", query.q);
+    const suffix = params.size ? `?${params.toString()}` : "";
+    return this.request(`/api/v1/admin/logs${suffix}`);
   }
 
   async preflightBuiltInWorker(): Promise<{

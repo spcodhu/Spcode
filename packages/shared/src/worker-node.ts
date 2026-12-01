@@ -61,6 +61,11 @@ export type WorkerNodeClientMessage =
     }
   | { type: "worker.event"; attemptId: string; fence: number; seq: number; eventType: string; payload: unknown }
   | {
+      /** 节点批量回传的运行日志：控制面落统一日志通道，管理端实时可见 */
+      type: "worker.log";
+      entries: Array<{ ts: number; level: "debug" | "info" | "warn" | "error"; component: string; message: string }>;
+    }
+  | {
       type: "worker.complete";
       attemptId: string;
       fence: number;

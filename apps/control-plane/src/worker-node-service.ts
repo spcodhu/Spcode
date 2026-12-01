@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import { getDefaultLogSink, getLogger } from "@spcode/shared/logger";
 import type {
   RecoveryBundle,
   WorkerAssignment,
@@ -40,6 +41,11 @@ function hash(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
+const logger = getLogger("worker-nodes");
+
+/** worker.log 回传限速：每节点每秒最多 100 条，超出丢弃并定期汇总一条警告 */
+const NODE_LOG_RATE_PER_SECOND = 100;
+
 export class WorkerNodeService {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
   private readonly connections = new Map<string, WebSocket>();
@@ -47,6 +53,7 @@ export class WorkerNodeService {
   private engine?: SuperAgentEngine;
   private kickTimer: NodeJS.Timeout | null = null;
   private kicking = false;
+  private readonly nodeLogBudget = new Map<string, { windowStart: number; count: number; dropped: number }>();
 
   constructor(
     private readonly store: SqliteSuperAgentStore,
@@ -488,6 +495,9 @@ export class WorkerNodeService {
         case "worker.pull":
           await this.dispatch(nodeId, message.maxItems);
           break;
+        case "worker.log":
+          this.ingestNodeLogs(nodeId, message.entries);
+          break;
         case "worker.assignmentAck": {
           if (!this.router.renew(message.attemptId, nodeId, message.fence)) return;
           const attempt = this.workers.getAttempt(message.attemptId);
@@ -528,6 +538,48 @@ export class WorkerNodeService {
     }
   }
 
+  /** 节点日志落统一通道：source=worker + nodeId，管理端按节点筛选实时查看 */
+  private ingestNodeLogs(
+    nodeId: string,
+    entries: Array<{ ts: number; level: "debug" | "info" | "warn" | "error"; component: string; message: string }>,
+  ): void {
+    if (!Array.isArray(entries)) return;
+    const now = Date.now();
+    let budget = this.nodeLogBudget.get(nodeId);
+    if (!budget || now - budget.windowStart >= 1000) {
+      if (budget?.dropped) {
+        getDefaultLogSink().write({
+          ts: now,
+          level: "warn",
+          component: "worker-node",
+          message: `节点回传日志超速，已丢弃 ${budget.dropped} 条`,
+          source: "worker",
+          nodeId,
+        });
+      }
+      budget = { windowStart: now, count: 0, dropped: 0 };
+      this.nodeLogBudget.set(nodeId, budget);
+    }
+    for (const entry of entries.slice(0, 500)) {
+      if (!entry || typeof entry.message !== "string") continue;
+      if (budget.count >= NODE_LOG_RATE_PER_SECOND) {
+        budget.dropped++;
+        continue;
+      }
+      budget.count++;
+      const level = ["debug", "info", "warn", "error"].includes(entry.level) ? entry.level : "info";
+      getDefaultLogSink().write({
+        ts: typeof entry.ts === "number" ? entry.ts : now,
+        level,
+        component:
+          typeof entry.component === "string" && entry.component ? entry.component.slice(0, 80) : "worker-node",
+        message: entry.message,
+        source: "worker",
+        nodeId,
+      });
+    }
+  }
+
   /**
    * 仓库白名单语义（前期从宽）：
    * - 只读任务（QUESTION/RESEARCH）不受 repos 限制，任何在线节点都可执行；
@@ -565,6 +617,11 @@ export class WorkerNodeService {
     const fallback = dispatchable.filter(
       (item) => !preferred.includes(item) && !this.anyOtherNodeServes(item.repo, nodeId),
     );
+    if (fallback.length > 0) {
+      logger.info(
+        `节点 ${nodeId} 白名单未覆盖 ${fallback.map((item) => item.repo).join(",")}，且无其他节点服务该仓库，按兜底策略派工`,
+      );
+    }
     const items = [...preferred, ...fallback].slice(0, capacity);
     let dispatched = 0;
     for (const item of items) {
@@ -595,6 +652,7 @@ export class WorkerNodeService {
         ...(this.recoveryBundle(item.id) ? { recoveryBundle: this.recoveryBundle(item.id)! } : {}),
       };
       connection.send(JSON.stringify({ type: "worker.assignment", assignment }));
+      logger.info(`派工 node=${nodeId} attempt=${attempt.id} role=${role} workItem=${item.id} repo=${item.repo}`);
       dispatched++;
     }
     return dispatched;

@@ -6,6 +6,7 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { EffectRequestInput, EffectResult, EffectType } from "@spcode/shared/effect";
+import { getLogger, installConsoleBridge, type LogLevel, LogSink, setDefaultLogSink } from "@spcode/shared/logger";
 import { resolveSpcodeHome } from "@spcode/shared/node";
 import {
   parseSuperAgentCommand,
@@ -196,6 +197,7 @@ export class ControlPlane {
   readonly host: string;
   private readonly requestedPort: number;
   private readonly workbenchDir: string;
+  private readonly logSink: LogSink;
   private readonly store: SqliteSuperAgentStore;
   private readonly router: RouterStore;
   private readonly workerNodes: WorkerNodeService;
@@ -253,6 +255,22 @@ export class ControlPlane {
     if (this.host !== "127.0.0.1" && this.host !== "localhost") throw new Error("阶段一控制面只允许监听 loopback");
     this.requestedPort = options.port ?? 0;
     this.workbenchDir = resolve(options.workbenchDir);
+    // 统一日志：终端 + <baseDir>/logs/control-plane.log + 环形缓冲（管理端实时查看）。
+    // console.* 全部桥接进来，已有模块无需逐处改造即可获得时间戳与落盘。
+    const logOutput = (process.env.SPCODE_CONTROL_LOG_OUTPUT ?? "both").trim().toLowerCase();
+    const logLevel = (process.env.SPCODE_CONTROL_LOG_LEVEL ?? "info").trim().toLowerCase();
+    const logFile =
+      logOutput === "terminal"
+        ? undefined
+        : (process.env.SPCODE_CONTROL_LOG_FILE ?? join(this.baseDir, "logs", "control-plane.log"));
+    this.logSink = new LogSink({
+      terminal: logOutput !== "file",
+      ...(logFile ? { file: logFile } : {}),
+      ringSize: 5000,
+      minLevel: (["debug", "info", "warn", "error"].includes(logLevel) ? logLevel : "info") as LogLevel,
+    });
+    setDefaultLogSink(this.logSink);
+    installConsoleBridge("control-plane");
     this.store = options.postgres
       ? new PostgresSuperAgentStore({
           ...options.postgres,
@@ -340,6 +358,9 @@ export class ControlPlane {
     const address = this.server.address();
     if (!address || typeof address === "string") throw new Error("控制面端口绑定失败");
     this.port = address.port;
+    getLogger("control-plane").info(
+      `控制面已启动 http://${this.host}:${this.port}（日志文件：${this.logSink.filePath ?? "未启用，仅终端输出"}）`,
+    );
     const runtime = writeRuntimeInfo(this.baseDir, this.port, this.startedAt);
     this.hub = new DesktopHub(
       runtime.serviceToken,
@@ -621,7 +642,13 @@ export class ControlPlane {
       git,
       runner:
         this.options.workerRunner ??
-        createDefaultWorkerRunner(this.baseDir, this.options.spcodeHome ?? dirname(this.baseDir)),
+        createDefaultWorkerRunner(
+          this.baseDir,
+          this.options.spcodeHome ?? dirname(this.baseDir),
+          // 内置 Worker 的子进程输出也进统一日志通道，管理端可实时查看
+          (attemptId, _stream, line) =>
+            this.logSink.write({ level: "info", component: `attempt:${attemptId.slice(0, 13)}`, message: line }),
+        ),
       engine: this.engine,
       artifacts: this.store.artifacts,
       concurrency: () => this.configuration.get().concurrency,
@@ -632,6 +659,7 @@ export class ControlPlane {
       onError: (error, workItemId) => console.error(`[worker] ${workItemId}:`, error),
     });
     await this.workerManager.start();
+    getLogger("control-plane").info("内置 Worker 已启动");
   }
 
   private async stopSuperAgent(): Promise<void> {
@@ -1126,6 +1154,27 @@ export class ControlPlane {
           return;
         }
         this.json(response, 200, { nodes: this.workerNodes.nodes() });
+        return;
+      }
+      if (url.pathname === "/api/v1/admin/logs" && request.method === "GET") {
+        // 统一日志查询：管理端实时日志面板；支持 seq 增量、级别/来源/节点/关键字过滤
+        if (!this.principal(request)) {
+          this.json(response, 401, { error: { code: "UNAUTHENTICATED", message: "请先登录" } });
+          return;
+        }
+        const levelParam = url.searchParams.get("level");
+        const sourceParam = url.searchParams.get("source");
+        const entries = this.logSink.query({
+          ...(url.searchParams.get("after") ? { after: Number(url.searchParams.get("after")) } : {}),
+          ...(url.searchParams.get("tail") ? { tail: Number(url.searchParams.get("tail")) } : {}),
+          ...(levelParam && ["debug", "info", "warn", "error"].includes(levelParam)
+            ? { minLevel: levelParam as LogLevel }
+            : {}),
+          ...(sourceParam === "server" || sourceParam === "worker" ? { source: sourceParam } : {}),
+          ...(url.searchParams.get("nodeId") ? { nodeId: url.searchParams.get("nodeId")! } : {}),
+          ...(url.searchParams.get("q") ? { q: url.searchParams.get("q")! } : {}),
+        });
+        this.json(response, 200, { entries, serverTime: Date.now(), logFile: this.logSink.filePath ?? null });
         return;
       }
       if (url.pathname === "/api/v1/worker-node/artifacts" && request.method === "POST") {

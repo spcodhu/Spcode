@@ -7,6 +7,7 @@ import { AccountAccess } from "./AccountAccess";
 import { Icon } from "./Icon";
 import { IntegrationSettings } from "./IntegrationSettings";
 import { SuperAgentDigest } from "./SuperAgentDigest";
+import { SuperAgentLogs } from "./SuperAgentLogs";
 import { SuperAgentModels } from "./SuperAgentModels";
 import { SuperAgentOperations } from "./SuperAgentOperations";
 import { SuperAgentSettings } from "./SuperAgentSettings";
@@ -14,7 +15,7 @@ import { SAButton, SACard, SAMetric } from "./SuperAgentUI";
 import { SuperAgentWork } from "./SuperAgentWork";
 import { UserManagement } from "./UserManagement";
 
-type Tab = "work" | "digest" | "settings" | "operations" | "accounts";
+type Tab = "work" | "digest" | "settings" | "operations" | "logs" | "accounts";
 type SettingsSection = "general" | "models" | "integrations" | "service";
 
 const SETTINGS_ITEMS: Array<{ id: SettingsSection; icon: string }> = [
@@ -152,6 +153,7 @@ export function SuperAgentPage() {
     { id: "work", icon: "clipboardCheck" },
     { id: "digest", icon: "book" },
     { id: "operations", icon: "cpu" },
+    { id: "logs", icon: "fileText" },
   ];
   const openTab = (next: Tab) => {
     setTab(next);
@@ -165,15 +167,17 @@ export function SuperAgentPage() {
         ? t("digest.manualHint")
         : tab === "operations"
           ? t("operations.subtitle")
-          : tab === "accounts"
-            ? t("users.subtitle")
-            : settingsSection === "models"
-              ? t("models.subtitle")
-              : settingsSection === "integrations"
-                ? t("integrations.subtitle")
-                : settingsSection === "service"
-                  ? t("settings.offlineHint")
-                  : t("settings.subtitle");
+          : tab === "logs"
+            ? t("logs.subtitle")
+            : tab === "accounts"
+              ? t("users.subtitle")
+              : settingsSection === "models"
+                ? t("models.subtitle")
+                : settingsSection === "integrations"
+                  ? t("integrations.subtitle")
+                  : settingsSection === "service"
+                    ? t("settings.offlineHint")
+                    : t("settings.subtitle");
 
   return (
     <main className="superagent-app" data-testid="superagent-page">
@@ -424,6 +428,7 @@ export function SuperAgentPage() {
               />
             )}
             {tab === "operations" && <SuperAgentOperations config={config} />}
+            {tab === "logs" && <SuperAgentLogs />}
             {tab === "accounts" && isAdmin && (
               <UserManagement client={client} currentUser={currentUser} onChanged={() => void refresh()} />
             )}

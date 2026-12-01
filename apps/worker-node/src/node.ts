@@ -6,11 +6,14 @@ import { GitWorkspaceManager } from "@spcode/control-plane/git-workspace";
 import { verifyAndCommitWorkspace } from "@spcode/control-plane/worker-execution";
 import { createDefaultWorkerRunner, type WorkerHandle } from "@spcode/control-plane/worker-runtime";
 import type { ManagedWorkItem } from "@spcode/control-plane/worker-store";
+import { getLogger, type LogEntry } from "@spcode/shared/logger";
 import { readJsonFile, writeJsonFileAtomic } from "@spcode/shared/node";
 import type { WorkerWorkReport } from "@spcode/shared/superagent";
 import type { WorkerAssignment, WorkerNodeCapabilities, WorkerNodeServerMessage } from "@spcode/shared/worker-node";
 import { WORKER_NODE_PROTOCOL_VERSION } from "@spcode/shared/worker-node";
 import WebSocket from "ws";
+
+const logger = getLogger("worker-node");
 
 export interface WorkerNodeOptions {
   controlUrl: string;
@@ -22,6 +25,8 @@ export interface WorkerNodeOptions {
   capacity?: number;
   repoSource?: (repo: string) => string;
   pollMs?: number;
+  /** 执行子进程的 SPCODE_HOME（模型供应商凭据所在）；缺省由入口传入本机 ~/.spcode */
+  homeDir?: string;
 }
 
 interface Credentials {
@@ -42,6 +47,14 @@ function sha256(content: string | Buffer): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
+/** 回传控制面的日志条（不含本端 seq/source，由服务端重新编号与标记） */
+interface ForwardedLog {
+  ts: number;
+  level: LogEntry["level"];
+  component: string;
+  message: string;
+}
+
 export class WorkerNodeApp {
   private readonly git: GitWorkspaceManager;
   private readonly runner;
@@ -56,11 +69,60 @@ export class WorkerNodeApp {
   private capacity: number;
   private repos: string[] = [];
   private draining = false;
+  private logQueue: ForwardedLog[] = [];
+  private logFlushTimer: NodeJS.Timeout | null = null;
+  private droppedLogs = 0;
 
   constructor(private readonly options: WorkerNodeOptions) {
     this.capacity = options.capacity ?? 1;
     this.git = new GitWorkspaceManager(options.dataDir, options.repoSource ?? ((repo) => repo));
-    this.runner = createDefaultWorkerRunner(options.dataDir, options.dataDir);
+    this.runner = createDefaultWorkerRunner(
+      options.dataDir,
+      options.homeDir ?? options.dataDir,
+      (attemptId, stream, line) =>
+        logger.info(`[attempt:${attemptId.slice(0, 13)}] ${stream === "stderr" ? "!" : ""}${line}`),
+    );
+  }
+
+  /**
+   * 日志转发器：挂在本地 LogSink.onEntry 上，把本机日志批量回传控制面。
+   * 队列封顶 500 条（约两次 flush），超出丢弃并计数， reconnect 后补一条丢弃说明。
+   */
+  createLogForwarder(): (entry: LogEntry) => void {
+    return (entry) => {
+      if (this.logQueue.length >= 500) {
+        this.droppedLogs++;
+        return;
+      }
+      this.logQueue.push({ ts: entry.ts, level: entry.level, component: entry.component, message: entry.message });
+      if (!this.logFlushTimer) {
+        this.logFlushTimer = setTimeout(() => {
+          this.logFlushTimer = null;
+          this.flushLogs();
+        }, 1000);
+      }
+    };
+  }
+
+  private flushLogs(): void {
+    if (this.droppedLogs > 0) {
+      this.logQueue.push({
+        ts: Date.now(),
+        level: "warn",
+        component: "worker-node",
+        message: `日志回传溢出，已丢弃 ${this.droppedLogs} 条`,
+      });
+      this.droppedLogs = 0;
+    }
+    if (this.logQueue.length === 0) return;
+    if (this.socket?.readyState !== WebSocket.OPEN) {
+      // 断线期间保留最近 100 条，重连后补发；更早的直接丢弃，避免重连风暴
+      this.logQueue = this.logQueue.slice(-100);
+      return;
+    }
+    const entries = this.logQueue;
+    this.logQueue = [];
+    this.send({ type: "worker.log", entries });
   }
 
   async start(): Promise<void> {
@@ -80,7 +142,7 @@ export class WorkerNodeApp {
       this.stopping = true;
       this.socket?.close(1000, "worker credential repair");
       this.socket = null;
-      console.warn("[worker-node] 服务端拒绝了本地凭据，使用本次一次性配对码重新配对");
+      logger.warn("服务端拒绝了本地凭据，使用本次一次性配对码重新配对");
       await this.ensurePaired(true);
       this.stopping = false;
       await this.connect();
@@ -97,6 +159,7 @@ export class WorkerNodeApp {
     this.reconnectTimer = null;
     for (const handle of this.handles.values()) await handle.stop().catch(() => {});
     this.handles.clear();
+    this.flushLogs();
     this.socket?.close(1000, "worker stopping");
     this.socket = null;
   }
@@ -138,9 +201,11 @@ export class WorkerNodeApp {
     const saved = readJsonFile(join(this.options.dataDir, "node.json"), validateCredentials);
     if (saved && !force) {
       this.credentials = saved;
+      logger.info(`使用已保存凭据 nodeId=${saved.nodeId}`);
       return;
     }
     if (!this.options.pairToken) throw new Error("首次启动需要 SPCODE_WORKER_PAIR_TOKEN");
+    logger.info(`使用一次性配对码向 ${this.options.controlUrl} 配对…`);
     const response = await fetch(new URL("/api/v1/worker-nodes/pair", this.options.controlUrl), {
       method: "POST",
       headers: {
@@ -159,6 +224,7 @@ export class WorkerNodeApp {
     const paired = (await response.json()) as Credentials;
     this.credentials = { ...paired, controlUrl: this.options.controlUrl };
     writeJsonFileAtomic(join(this.options.dataDir, "node.json"), this.credentials, { mode: 0o600 });
+    logger.info(`配对成功 nodeId=${paired.nodeId}，凭据已保存（后续启动无需再提供配对码）`);
   }
 
   private async connect(): Promise<void> {
@@ -179,7 +245,9 @@ export class WorkerNodeApp {
         const message = JSON.parse(data.toString()) as WorkerNodeServerMessage;
         if (message.type === "worker.hello") {
           clearTimeout(timeout);
+          logger.info(`控制面握手成功 nodeId=${message.nodeId}`);
           this.send({ type: "worker.capabilities", capabilities: this.capabilities() });
+          this.flushLogs();
           this.pull();
           resolve();
         }
@@ -187,17 +255,23 @@ export class WorkerNodeApp {
           this.capacity = message.config.capacity;
           this.repos = message.config.repos;
           this.draining = message.config.drain;
+          logger.info(
+            `运行配置 v${message.config.version}：capacity=${this.capacity} drain=${this.draining} repos=${this.repos.length ? this.repos.join(",") : "（全部仓库）"}`,
+          );
           this.send({ type: "worker.configAck", version: message.config.version });
         }
-        if (message.type === "worker.restart")
-          void this.restart().catch((error) => console.error("[worker-node] 重启失败", error));
+        if (message.type === "worker.restart") {
+          logger.warn("收到控制面重启请求");
+          void this.restart().catch((error) => logger.error("重启失败", error));
+        }
         if (message.type === "worker.assignment") void this.execute(message.assignment);
         if (message.type === "worker.cancel") {
           const handle = this.handles.get(message.attemptId);
+          logger.warn(`收到取消指令 attempt=${message.attemptId}`);
           if (handle)
             void handle.stop().finally(() => this.fail(message.attemptId, message.fence, "控制面取消", false));
         }
-        if (message.type === "worker.error") console.error(`[worker-node] ${message.code}: ${message.message}`);
+        if (message.type === "worker.error") logger.error(`控制面回执错误 ${message.code}: ${message.message}`);
       });
       socket.once("error", (error) => {
         clearTimeout(timeout);
@@ -206,7 +280,14 @@ export class WorkerNodeApp {
       socket.on("close", (code) => {
         if (this.socket === socket) this.socket = null;
         if (!this.stopping && code !== 4003) {
-          this.reconnectTimer = setTimeout(() => void this.connect().catch(() => {}), 1500);
+          logger.warn(`连接断开 code=${code}，1.5s 后重连`);
+          this.reconnectTimer = setTimeout(
+            () =>
+              void this.connect().catch((error) =>
+                logger.warn("重连失败", error instanceof Error ? error.message : error),
+              ),
+            1500,
+          );
         }
       });
     });
@@ -215,10 +296,16 @@ export class WorkerNodeApp {
   private async execute(assignment: WorkerAssignment): Promise<void> {
     const { attempt, workItem, plan } = assignment;
     if (this.stopping || this.handles.has(attempt.id)) return;
+    const attemptLog = getLogger(`attempt:${attempt.id.slice(0, 13)}`);
+    attemptLog.info(
+      `领取任务 workItem=${workItem.id} role=${assignment.role} repo=${workItem.repo} fence=${attempt.fence} 标题=${workItem.title.slice(0, 80)}`,
+    );
+    const startedAt = Date.now();
     let handle: WorkerHandle | null = null;
     let seq = 0;
     try {
       const workspace = await this.git.prepare(workItem.id, workItem.repo, assignment.baseSha ?? undefined);
+      attemptLog.info(`工作区就绪 branch=${workspace.branch} baseSha=${workspace.baseSha.slice(0, 12)}`);
       if (assignment.recoveryBundle) {
         const recovered = await this.git.reconcile(workspace);
         if (recovered.status === "committed" && recovered.commitSha) {
@@ -272,10 +359,12 @@ export class WorkerNodeApp {
         },
       );
       this.handles.set(attempt.id, handle);
+      attemptLog.info(`执行子进程已启动 pid=${handle.pid}`);
       const outcome = await handle.done;
       const logArtifactId = await this.uploadIfPresent(attempt.id, attempt.fence, outcome.logPath);
       if (assignment.role === "plan") {
-        if (!outcome.planContent) throw new Error("计划 Worker 未生成 PlanRevision");
+        if (!outcome.planContent)
+          throw new Error(`计划 Worker 未生成 PlanRevision${outcome.lastError ? `：${outcome.lastError}` : ""}`);
         this.send({
           type: "worker.complete",
           attemptId: attempt.id,
@@ -284,10 +373,12 @@ export class WorkerNodeApp {
           planContent: outcome.planContent,
           logArtifactId,
         });
+        attemptLog.info(`计划已生成并回执（${Math.round((Date.now() - startedAt) / 1000)}s）`);
         return;
       }
       if (assignment.role === "respond") {
-        if (!outcome.report) throw new Error("只读 Worker 未返回结构化报告");
+        if (!outcome.report)
+          throw new Error(`只读 Worker 未返回结构化报告${outcome.lastError ? `：${outcome.lastError}` : ""}`);
         this.send({
           type: "worker.complete",
           attemptId: attempt.id,
@@ -295,6 +386,9 @@ export class WorkerNodeApp {
           report: outcome.report,
           logArtifactId,
         });
+        attemptLog.info(
+          `只读任务已回执 status=${outcome.report.status}（${Math.round((Date.now() - startedAt) / 1000)}s）`,
+        );
         return;
       }
       if (!outcome.report || !plan) throw new Error("执行 Worker 未返回结构化报告");
@@ -323,11 +417,17 @@ export class WorkerNodeApp {
         false,
         logArtifactId,
       );
+      attemptLog.info(
+        `执行完成 commit=${committed.sha.slice(0, 12)}（${Math.round((Date.now() - startedAt) / 1000)}s）`,
+      );
     } catch (error) {
-      await this.fail(attempt.id, attempt.fence, error instanceof Error ? error.message : String(error), false);
+      const message = error instanceof Error ? error.message : String(error);
+      attemptLog.error(`任务失败：${message}`);
+      await this.fail(attempt.id, attempt.fence, message, false);
     } finally {
       if (handle) await handle.stop().catch(() => {});
       this.handles.delete(attempt.id);
+      this.flushLogs();
     }
   }
 
@@ -381,6 +481,7 @@ export class WorkerNodeApp {
     });
     if (!response.ok) throw new Error(`Artifact 上传失败：${response.status}`);
     const result = (await response.json()) as { id: string };
+    logger.info(`Artifact 已上传 id=${result.id} attempt=${attemptId.slice(0, 13)} size=${body.byteLength}B`);
     return result.id;
   }
 
