@@ -15,27 +15,15 @@ import { WebSocket, WebSocketServer } from "ws";
 import type { ArtifactRecord } from "./artifact-store.js";
 import { tokensEqual } from "./auth.js";
 import type { GitWorkspace } from "./git-workspace.js";
+import {
+  defaultVerificationCommands,
+  PLAN_SCOPE_HEADINGS,
+  PLAN_VERIFICATION_HEADINGS,
+  parsePlanSection,
+} from "./plan-parse.js";
 import type { RouterStore } from "./router-store.js";
 import type { SqliteSuperAgentStore } from "./store-sqlite.js";
 import type { WorkerStore } from "./worker-store.js";
-
-function planList(content: string, headings: string[]): string[] {
-  const lines = content.split(/\r?\n/);
-  const start = lines.findIndex((line) =>
-    headings.some((heading) => new RegExp(`^##\\s+${heading}\\s*$`, "i").test(line.trim())),
-  );
-  if (start < 0) return [];
-  const result: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    if (/^##\s+/.test(line)) break;
-    const value = line
-      .replace(/^(?:[-*+] |\d+\.\s+)/, "")
-      .replace(/^`|`$/g, "")
-      .trim();
-    if (value && !/^```/.test(value)) result.push(value);
-  }
-  return result;
-}
 
 function hash(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
@@ -666,8 +654,14 @@ export class WorkerNodeService {
     const attempt = this.workers.getAttempt(message.attemptId);
     if (attempt.role === "plan") {
       if (!message.planContent || !this.engine) throw new Error("计划回执缺少 planContent 或执行引擎");
-      const verification = planList(message.planContent, ["验证命令", "Verification", "Verification Commands"]);
-      if (verification.length === 0) throw new Error("计划缺少验证命令");
+      let verification = parsePlanSection(message.planContent, PLAN_VERIFICATION_HEADINGS);
+      let risk: string | undefined;
+      if (verification.length === 0) {
+        // 从宽：模型没按模板写“验证命令”章节时不拒收计划，填充仓库无关的默认验证
+        verification = defaultVerificationCommands();
+        risk = "计划未声明验证命令，已填充默认验证";
+        logger.warn(`计划回执缺少验证命令章节，已使用默认验证命令 attempt=${message.attemptId}`);
+      }
       const item = this.workers.getItem(attempt.workItemId);
       if (!item.baseSha) throw new Error("计划缺少批准基线");
       this.engine.execute(
@@ -677,7 +671,8 @@ export class WorkerNodeService {
           content: message.planContent,
           baseSha: item.baseSha,
           verification,
-          changeScope: planList(message.planContent, ["拟改范围", "Change Scope", "Scope"]),
+          changeScope: parsePlanSection(message.planContent, PLAN_SCOPE_HEADINGS),
+          ...(risk ? { risk } : {}),
         },
         "local-device",
       );

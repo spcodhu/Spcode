@@ -5,6 +5,12 @@ import type { SuperAgentEngine } from "@spcode/superagent";
 import type { ArtifactStore } from "./artifact-store.js";
 import type { GitWorkspace, GitWorkspaceManager } from "./git-workspace.js";
 import { GitWorkspaceError } from "./git-workspace.js";
+import {
+  defaultVerificationCommands,
+  PLAN_SCOPE_HEADINGS,
+  PLAN_VERIFICATION_HEADINGS,
+  parsePlanSection,
+} from "./plan-parse.js";
 import type { SqliteSuperAgentStore } from "./store-sqlite.js";
 import { runVerification } from "./verification.js";
 import type { WorkerHandle, WorkerRunner } from "./worker-runner.js";
@@ -33,31 +39,6 @@ export interface WorkerManagerOptions {
   afterCommit?: () => void;
   onFault?: (error: Error) => void;
   onError?: (error: Error, workItemId: string) => void;
-}
-
-function planSection(content: string, headings: string[]): string[] {
-  const normalized = new Set(headings.map((heading) => heading.toLowerCase()));
-  const lines = content.split(/\r?\n/);
-  const start = lines.findIndex((line) => {
-    const heading = /^##\s+(.+?)\s*$/.exec(line)?.[1]?.trim().toLowerCase();
-    return !!heading && normalized.has(heading);
-  });
-  if (start < 0) return [];
-  const section: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    if (/^##\s+/.test(line)) break;
-    section.push(line);
-  }
-  return section
-    .map((line) => line.trim())
-    .filter((line) => line && !/^```/.test(line))
-    .map((line) =>
-      line
-        .replace(/^(?:[-*+] |\d+\.\s+)/, "")
-        .replace(/^`|`$/g, "")
-        .trim(),
-    )
-    .filter(Boolean);
 }
 
 export class WorkerManager {
@@ -176,9 +157,14 @@ export class WorkerManager {
               ? "计划 Worker 有需要人工回答的问题"
               : `计划 Worker 未调用 WritePlan${outcome.lastError ? `：${outcome.lastError}` : ""}`,
           );
-        const verification = planSection(outcome.planContent, ["验证命令", "Verification", "Verification Commands"]);
-        const changeScope = planSection(outcome.planContent, ["拟改范围", "Change Scope", "Scope"]);
-        if (verification.length === 0) throw new Error("计划缺少“验证命令”二级章节，不能进入审批");
+        let verification = parsePlanSection(outcome.planContent, PLAN_VERIFICATION_HEADINGS);
+        const changeScope = parsePlanSection(outcome.planContent, PLAN_SCOPE_HEADINGS);
+        let risk = outcome.question ? "有待回答问题" : "";
+        if (verification.length === 0) {
+          // 从宽：模型没按模板写“验证命令”章节时不拒收计划，按仓库类型填充默认验证命令
+          verification = defaultVerificationCommands(workspace.worktreePath);
+          risk = `${risk ? `${risk}；` : ""}计划未声明验证命令，已按仓库类型填充默认验证`;
+        }
         this.options.engine.execute(
           {
             type: "plan.submit",
@@ -187,7 +173,7 @@ export class WorkerManager {
             baseSha: workspace.baseSha,
             verification,
             ...(changeScope.length ? { changeScope } : { changeScope: ["见计划内容"] }),
-            risk: outcome.question ? "有待回答问题" : "",
+            risk,
           },
           "local-device",
         );
