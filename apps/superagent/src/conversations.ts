@@ -350,6 +350,15 @@ export class ConversationService {
     }
     const now = this.now();
     this.store.updateRun(run.id, { status: "running", startedAt: now });
+    this.store.upsertTraceIndex({
+      runId: run.id,
+      conversationId: run.conversationId,
+      feishuEventId: null,
+      status: "running",
+      startedAt: now,
+      endedAt: null,
+      spanCount: 0,
+    });
     this.accum.set(run.id, {
       text: "",
       toolCount: 0,
@@ -1022,6 +1031,15 @@ export class ConversationService {
       this.emit({ type: "artifact.registered", conversationId: conversation.id, artifacts: scan.artifacts });
     }
     const updatedRun = this.store.getRun(runId)!;
+    this.store.upsertTraceIndex({
+      runId,
+      conversationId: conversation.id,
+      feishuEventId: null,
+      status: finalStatus,
+      startedAt: updatedRun.startedAt ?? now,
+      endedAt: now,
+      spanCount: this.trace.spanCount(runId),
+    });
     this.emit({ type: "run.updated", conversationId: conversation.id, run: updatedRun });
     for (const message of this.store
       .listMessages(conversation.id)
@@ -1073,6 +1091,17 @@ export class ConversationService {
   recoverAfterRestart(): void {
     const now = this.now();
     const interrupted = this.store.markInterruptedRuns(now);
+    for (const run of interrupted) {
+      this.store.upsertTraceIndex({
+        runId: run.id,
+        conversationId: run.conversationId,
+        feishuEventId: null,
+        status: "interrupted",
+        startedAt: run.startedAt ?? now,
+        endedAt: now,
+        spanCount: this.trace.spanCount(run.id),
+      });
+    }
     this.store.expirePendingConfirmations(now);
     this.store.recoverSending();
     for (const run of interrupted) {

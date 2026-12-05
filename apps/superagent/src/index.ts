@@ -78,7 +78,33 @@ async function main(): Promise<void> {
 
   const models = new PiModelService(baseDir, () => ({ modelCatalogAutoSync: true, modelPricing: {} }));
   const trace = new TraceRecorder({ dir: join(baseDir, "traces"), fullText: config.get().traceFullText });
-  const runner = process.env.SPCODE_SUPERAGENT_FAKE_RUNNER === "1" ? new FakeSessionRunner() : new NodeSessionRunner();
+  const runner =
+    process.env.SPCODE_SUPERAGENT_FAKE_RUNNER === "1"
+      ? new FakeSessionRunner({
+          finalText: "好的，已完成。",
+          events: [
+            { type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "echo hi" } },
+            {
+              type: "tool_execution_end",
+              toolCallId: "t1",
+              toolName: "bash",
+              result: { content: [{ type: "text", text: "hi" }] },
+              isError: false,
+            },
+          ],
+          ...(process.env.SPCODE_FAKE_PERMISSION === "1"
+            ? {
+                permissionRequest: {
+                  requestId: "req_e2e",
+                  toolName: "bash",
+                  risk: "outward",
+                  args: { command: "git push origin main" },
+                },
+              }
+            : {}),
+          ...(process.env.SPCODE_FAKE_OUTBOX === "1" ? { outboxFiles: { "report.md": "# E2E 报告\n内容" } } : {}),
+        })
+      : new NodeSessionRunner();
 
   // persona：子进程 SPCODE_HOME=baseDir，MemoryStore 读取本文件
   const personaFile = join(baseDir, "SOUL.md");

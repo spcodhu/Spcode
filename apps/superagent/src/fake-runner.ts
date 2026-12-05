@@ -3,6 +3,8 @@
  * 不 fork 真实进程，按脚本发射 pi 事件；可注入权限请求、提问、崩溃与失败。
  */
 
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { HostEvent, QuestionAnswers } from "@spcode/shared";
 import type {
   ImageAttachment,
@@ -22,6 +24,8 @@ export interface FakeScript {
   crashOnPrompt?: boolean;
   renameTo?: string;
   usage?: { inputTokens: number; outputTokens: number; costUsd: number };
+  /** prompt 时写入工作区 outbox/ 的交付文件（E2E 产物链路） */
+  outboxFiles?: Record<string, string>;
 }
 
 export interface FakeHandleRecord {
@@ -93,6 +97,11 @@ export class FakeSessionRunner implements SessionRunner {
         }
         if (script.renameTo) {
           emit({ type: "session.renamed", sessionId: input.conversationId, title: script.renameTo });
+        }
+        if (script.outboxFiles) {
+          const outbox = join(input.workspacePath, "outbox");
+          mkdirSync(outbox, { recursive: true });
+          for (const [name, content] of Object.entries(script.outboxFiles)) writeFileSync(join(outbox, name), content);
         }
         for (const event of script.events ?? []) emitPi(event);
         if (script.permissionRequest) {

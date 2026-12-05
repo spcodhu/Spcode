@@ -387,6 +387,15 @@ export class SuperAgentServer {
       }
     }
 
+    // ---- 模型（会话选择器用，operator+）----
+    if (pathname === "/api/v1/models" && method === "GET") {
+      try {
+        return json(response, 200, await this.options.models.execute({ type: "models.list" }));
+      } catch {
+        return json(response, 200, []);
+      }
+    }
+
     // ---- 会话 ----
     if (pathname === "/api/v1/conversations" && method === "GET") {
       return json(response, 200, {
@@ -726,8 +735,10 @@ export class SuperAgentServer {
   private serveStatic(pathname: string, headOnly: boolean, response: ServerResponse): undefined {
     const root = resolve(this.options.workbenchDir);
     const requested = pathname === "/" ? "/index.html" : decodeURIComponent(pathname);
-    let full = resolve(root, normalize(requested));
-    if (!full.startsWith(root)) full = join(root, "index.html");
+    // normalize 保留前导 "/"，resolve 遇绝对路径会丢弃 root——必须先剥掉前导斜杠
+    const relative = normalize(requested).replace(/^[/\\]+/, "");
+    let full = resolve(root, relative);
+    if (!full.startsWith(root + sep) && full !== root) full = join(root, "index.html");
     if (!existsSync(full) || !statSync(full).isFile()) {
       // SPA fallback
       full = join(root, "index.html");
