@@ -16,12 +16,17 @@ curl -fsSL https://get.docker.com | bash -s docker --mirror Aliyun
 ## 1. 一行命令部署（自动证书）
 
 ```bash
-docker run -d --name superagent --restart unless-stopped --security-opt seccomp=unconfined -p 80:80 -p 443:443 -v superagent-data:/data -e SPCODE_DOMAIN=agent.example.com registry.cn-hangzhou.aliyuncs.com/spcodhu/superagent:latest
+docker run -d --name superagent --restart unless-stopped \
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+  -p 80:80 -p 443:443 -v superagent-data:/data \
+  -e SPCODE_DOMAIN=agent.example.com \
+  registry.cn-hangzhou.aliyuncs.com/spcodhu/superagent:latest
 ```
 
 - `SPCODE_DOMAIN` 是唯一必填项：公网 URL、可信 Host/Origin、TLS 全部自动推导。
 - 首次启动自动向 Let's Encrypt 签发证书（HTTP-01，占用 80），之后每日 3 点自动续期并 reload nginx。
-- `--security-opt seccomp=unconfined` 是容器内 bubblewrap 沙盒所需（user namespace）；去掉它沙盒会如实降级为无沙盒+权限门禁，健康页可见。
+- 三个 `--security-opt` 是容器内 bubblewrap 沙盒所需（已实测验证，不需要 privileged）；去掉会如实降级为无沙盒+权限门禁，健康页可见。
+- **Ubuntu 24.04 宿主机**额外需要：`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`（并写 /etc/sysctl.d 持久化）；阿里云 Linux 3 / Ubuntu 22.04 无此限制。
 - 首启日志打印就绪框：访问地址 + admin + 随机初始密码：
 
 ```bash
@@ -97,8 +102,15 @@ socat TCP-LISTEN:7899,bind=0.0.0.0,fork,reuseaddr TCP:127.0.0.1:7890 &
 
 ```bash
 ACR_REGISTRY=registry.cn-hangzhou.aliyuncs.com ACR_NAMESPACE=你的命名空间 \
-  BUILD_PROXY=http://host.docker.internal:7899 \
   ./deploy/superagent/build-local.sh
+```
+
+脚本自动识别 colima：构建内代理默认走 `http://192.168.5.2:7899`（lima 网关→宿主机中继；
+colima 构建容器解析不了 host.docker.internal）；Docker Desktop/OrbStack 默认 `host.docker.internal:7890`。
+可用 `BUILD_PROXY` 覆盖。colima 的 docker daemon 拉取基础镜像也需代理：
+
+```bash
+colima ssh -- sudo sh -c 'mkdir -p /etc/systemd/system/docker.service.d && printf "[Service]\nEnvironment=\"HTTP_PROXY=http://192.168.5.2:7899\"\nEnvironment=\"HTTPS_PROXY=http://192.168.5.2:7899\"\nEnvironment=\"NO_PROXY=localhost,127.0.0.1,*.aliyuncs.com,registry.npmmirror.com\"\n" > /etc/systemd/system/docker.service.d/proxy.conf && systemctl daemon-reload && systemctl restart docker'
 ```
 
 产出 `latest` + `sha-<commit>` 双 tag（后者供回滚），推送前自动跑容器内 bwrap 沙盒冒烟。
@@ -115,4 +127,4 @@ curl -fsS https://agent.example.com/api/v1/health
 - Web 系统设置 → 服务诊断：实时日志、健康（子进程/队列/Outbox 积压/沙盒状态）、**trace 搜索**。
 - 飞书消息没响应：系统设置 → IM 集成看"最近未授权消息"一键加白；或 trace 搜索粘贴飞书 eventId，全链（Gate 判定→会话→工具→确认→投递）一目了然。
 - 证书签发失败：`docker logs superagent | grep lego`；确认 80 可达/备案，或改 DNS-01。
-- 沙盒降级：健康页 sandbox 状态；确认启动命令带 `--security-opt seccomp=unconfined`。
+- 沙盒降级：健康页 sandbox 状态；确认启动命令带齐三个 `--security-opt`；Ubuntu 24.04 宿主检查 `kernel.apparmor_restrict_unprivileged_userns=0`。

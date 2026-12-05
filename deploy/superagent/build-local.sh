@@ -18,7 +18,13 @@ cd "$root"
 : "${ACR_NAMESPACE:?请设置 ACR_NAMESPACE（ACR 命名空间）}"
 IMAGE="$ACR_REGISTRY/$ACR_NAMESPACE/superagent"
 SHA="$(git rev-parse HEAD)"
-PROXY="${BUILD_PROXY:-http://host.docker.internal:7890}"
+# colima 的构建容器解析不了 host.docker.internal，用 lima 网关 IP 直达宿主机中继；
+# Docker Desktop/OrbStack 用 host.docker.internal。
+if docker context show 2>/dev/null | grep -q colima; then
+  PROXY="${BUILD_PROXY:-http://192.168.5.2:7899}"
+else
+  PROXY="${BUILD_PROXY:-http://host.docker.internal:7890}"
+fi
 
 command -v docker >/dev/null || { echo "缺少 docker（brew install colima docker docker-buildx && colima start --vm-type vz --vz-rosetta）" >&2; exit 1; }
 
@@ -33,9 +39,11 @@ docker buildx build --platform linux/amd64 \
   -t "$IMAGE:sha-$SHA" \
   --load .
 
-echo "[build-local] 容器内沙盒冒烟（bwrap）…"
-docker run --rm --platform linux/amd64 --security-opt seccomp=unconfined \
-  "$IMAGE:latest" bwrap --ro-bind / / --dev /dev --proc /proc true
+echo "[build-local] 容器内沙盒冒烟（bwrap，node 用户＝生产真实路径）…"
+# 必须 --entrypoint 覆盖镜像入口；三个 security-opt 缺一不可（seccomp/apparmor/proc 掩码）
+docker run --rm --platform linux/amd64 --user node \
+  --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+  --entrypoint bwrap "$IMAGE:latest" --ro-bind / / --dev /dev --proc /proc true
 echo "[build-local] bwrap OK"
 
 if [[ "${1:-}" == "--no-push" ]]; then

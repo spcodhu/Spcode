@@ -59,12 +59,15 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # 容器内沙盒冒烟：bubblewrap 需要 user namespace（seccomp=unconfined），真实断言内核行为
+      # 容器内沙盒冒烟：node 用户（生产真实路径）+ 三个 security-opt；Ubuntu 24.04 runner 需放开 userns 限制
       - name: Sandbox smoke (bwrap inside container)
         run: |
-          docker run --rm --security-opt seccomp=unconfined \
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          docker run --rm --user node \
+            --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
+            --entrypoint bwrap \
             "${{ secrets.ACR_REGISTRY }}/${{ secrets.ACR_NAMESPACE }}/superagent:${{ inputs.tag || 'latest' }}" \
-            bwrap --ro-bind / / --dev /dev --proc /proc true
+            --ro-bind / / --dev /dev --proc /proc true
           echo "bwrap OK"
 
       - name: Image summary

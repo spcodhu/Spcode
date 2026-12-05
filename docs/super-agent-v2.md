@@ -136,5 +136,5 @@ E2E 跑在临时 SPCODE_HOME（`.tmp/superagent-e2e-home`），fake runner 确�
 
 - 不做 push/PR/merge（凭据不下放 agent）；代码交付以 patch/bundle 产物。后续以"发布确认+受控凭据"增量补。
 - 不做定时任务、多 IM（接口已留缝）、S3/OSS、分布式/多实例（分层边界即未来拆分边界）。
-- Web 界面 v1 为简体中文硬编码（i18n 抽取后续）；容器沙盒依赖 seccomp=unconfined，不可用时如实降级。
+- Web 界面 v1 为简体中文硬编码（i18n 抽取后续）；容器沙盒需三个 security-opt（seccomp/apparmor/systempaths unconfined，已实测），Ubuntu 24.04 宿主另需放开 userns sysctl；不可用时如实降级。
 - Windows 服务端不支持（生产仅 Linux；macOS 可本地开发）。

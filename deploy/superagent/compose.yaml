@@ -14,9 +14,11 @@ services:
     volumes:
       - superagent-data:/data
       - ${SPCODE_TLS_DIR:-./tls}:/etc/spcode/tls:ro
-    # Linux 沙盒（bubblewrap）在容器内需要 user namespace；默认 seccomp 会拦截
+    # Linux 沙盒（bubblewrap）在容器内需要：seccomp/apparmor 放开 + /proc 掩码移除
     security_opt:
       - seccomp:unconfined
+      - apparmor:unconfined
+      - systempaths:unconfined
     restart: unless-stopped
     stop_grace_period: 45s
     logging:

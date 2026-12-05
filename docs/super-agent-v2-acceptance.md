@@ -27,10 +27,16 @@
 
 1. fake runner：bootstrap→建会话→发消息→completed→13 span 覆盖全部必需阶段→SIGTERM 优雅关机。✅
 2. **真实 agent-runtime 子进程（无 fake、无模型密钥）**：fork 真实 dist/agent-runtime.mjs → 模型调用失败 → run=failed + 可操作错误通知（"No API key found for the selected model"）落库 → trace/child 日志齐全 → 优雅关机。✅（验证真实 fork 路径与错误传播；配置模型后即可正常对话）
+3. **本地镜像构建 + 容器级冒烟（colima，linux/amd64）**：✅
+   - `build-local.sh --no-push` 构建成功（Rosetta 交叉构建，Clash 中继代理）；
+   - 容器内 bwrap 冒烟（node 用户＝生产路径，三个 security-opt）通过；
+   - http 测试模式起容器：nginx→health ✓、Web 静态 ✓、初始密码登录→强制改密→建会话→fake 轮次 completed ✓；
+   - **admin/health 返回 sandbox state=active（linux）——OS 沙盒在容器内真实生效**；
+   - 诊断结论：容器沙盒需 seccomp/apparmor/systempaths 三个 unconfined（无需 privileged）；Ubuntu 24.04 宿主另需 kernel.apparmor_restrict_unprivileged_userns=0（colima VM 已设；阿里云 Linux 3 无此限制）。
 
 ### 容器验证（CI 执行，本机无 Docker）
 
-- `superagent-image.yml` 内置 bwrap 沙盒冒烟步骤（`--security-opt seccomp=unconfined` 下 `bwrap --ro-bind / / --dev /dev --proc /proc true`）。**尚未触发运行**（需用户配置 ACR secrets 后手动 dispatch）；触发后结果补记于此。
+- 容器沙盒冒烟（本地 colima 实测通过）：node 用户（生产真实路径）+ `seccomp/apparmor/systempaths=unconfined` 三选项下 `bwrap --ro-bind / / --dev /dev --proc /proc true` 成功；无需 privileged/SYS_ADMIN。Ubuntu 24.04 宿主（含 colima VM）需 `kernel.apparmor_restrict_unprivileged_userns=0`；阿里云 Linux 3 无此限制。CI 流水线内置同款冒烟（尚未触发，主路径已改本地构建）。
 
 ## 2. 真实环境验收（待用户补环境执行）
 
@@ -53,5 +59,5 @@
 
 - 不做 push/PR/merge（凭据不下放 agent）；代码交付以 patch/bundle 产物。
 - 不做定时任务、多 IM、S3/OSS、分布式/多实例；分层边界为后期扩容留缝。
-- Web v1 简体中文硬编码；容器沙盒依赖 seccomp=unconfined，不可用时如实降级并在健康页可见。
+- Web v1 简体中文硬编码；容器沙盒需三个 security-opt（已实测），Ubuntu 24.04 宿主另需放开 userns sysctl；不可用时如实降级并在健康页可见。
 - 生产仅 Linux；macOS 可本地开发；Windows 服务端不支持。
