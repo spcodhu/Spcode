@@ -1,7 +1,7 @@
 # Super Agent V2 一键部署（Linux）
 
 镜像自包含：Node 服务 + chat-first Web + Nginx + git/bubblewrap/socat/ripgrep/python3 + ACME 客户端（lego）。
-**服务器零构建、零下载**：镜像由 CI 预构建推送 ACR 个人仓库（阿里云内网可达），服务器只 pull+run。
+**服务器零构建、零下载**：镜像在维护者本机（或 CI）构建完整后推送 ACR 个人仓库（阿里云内网可达），服务器只 pull+run。
 认证使用内置账号体系，无需 OIDC。数据全部在 `/data` 数据卷（SQLite/工作区/产物/密钥/证书）。
 
 ## 0. 前置（一次性，约 3 行）
@@ -64,7 +64,7 @@ docker pull registry.cn-hangzhou.aliyuncs.com/spcodhu/superagent:latest
 docker stop superagent && docker rm superagent
 # 重跑第 1 节同一行命令即可
 
-# 回滚：把镜像 tag 换成上一个版本重跑同一行命令
+# 回滚：把镜像 tag 换成 sha-<commit> 版本重跑同一行命令
 ```
 
 Web 系统设置 → 服务诊断也有"重启服务"按钮（专用退出码 75，`--restart unless-stopped` 自动重建）。
@@ -75,16 +75,35 @@ Web 系统设置 → 服务诊断也有"重启服务"按钮（专用退出码 75
 - 内存建议 ≥2GB（默认并发 2，每会话子进程约 200–400MB）；1GB 机器设 `SPCODE_CONCURRENCY=1`。空闲子进程 15 分钟自动退出。
 - 日志自动轮转（32MB×2）；产物与 trace 可在系统设置一键清理（默认保留 30 天）。
 
-## 6. 镜像构建（维护者）
+## 6. 镜像构建（维护者，本地构建推 ACR）
 
-**push 到 `feature/super-agent-v2` 分支即自动构建推送**（push 触发不要求流水线在默认分支，master 保持纯桌面）；
-文件合入默认分支后也可 Actions → **Super Agent Image** → Run workflow 手动指定 tag。
-需要仓库 Secrets：
-`ACR_REGISTRY`（如 registry.cn-hangzhou.aliyuncs.com）、`ACR_NAMESPACE`、`ACR_USERNAME`、`ACR_PASSWORD`（ACR 个人版访问凭证）。
-流水线构建完整镜像并推送（latest + sha-<commit> 双 tag，后者供回滚），随后在容器内跑 bubblewrap 沙盒冒烟。服务器永不接触 Docker Hub/GitHub/npm。
-Secret 未配齐时运行会失败并列出缺项；补齐后在 Actions 页面 Re-run 即可。
+主路径：**本机构建 → 推 ACR → 服务器 pull**，ACR 凭证不经 GitHub。仓库里的
+`superagent-image.yml` 仅保留手动触发备用（文件在默认分支时才可 dispatch），feature 分支日常 push 不会触发镜像构建。
 
-无 ACR 时的兜底：本地 `docker build -f deploy/superagent/Dockerfile -t superagent .` → `docker save | gzip > superagent.tgz` →  scp 到服务器 `docker load`。
+一次性环境（Apple Silicon 交叉构建 linux/amd64，Rosetta 加速）：
+
+```bash
+brew install colima docker docker-buildx socat
+colima start --vm-type vz --vz-rosetta --cpu 4 --memory 6
+```
+
+Clash 仅监听 127.0.0.1（allow-lan: false）时，虚拟机够不着，起一个 0.0.0.0 中继：
+
+```bash
+socat TCP-LISTEN:7899,bind=0.0.0.0,fork,reuseaddr TCP:127.0.0.1:7890 &
+```
+
+构建 + 冒烟 + 登录 + 推送（凭证交互输入，只留在本机）：
+
+```bash
+ACR_REGISTRY=registry.cn-hangzhou.aliyuncs.com ACR_NAMESPACE=你的命名空间 \
+  BUILD_PROXY=http://host.docker.internal:7899 \
+  ./deploy/superagent/build-local.sh
+```
+
+产出 `latest` + `sha-<commit>` 双 tag（后者供回滚），推送前自动跑容器内 bwrap 沙盒冒烟。
+只构建不推：末尾加 `--no-push`。无 ACR 时兜底：`docker save <image> | gzip > superagent.tgz` → scp → 服务器 `docker load`。
+服务器永不接触 Docker Hub/GitHub/npm。
 
 ## 7. 故障排查（不改代码，全凭日志与 trace）
 

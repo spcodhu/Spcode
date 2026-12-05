@@ -1,12 +1,10 @@
-# Super Agent V2 镜像流水线：CI 预构建完整镜像推送 ACR 个人仓库，服务器只 pull+run。
-# 触发：push 到 feature/super-agent-v2 自动构建（push 触发不要求文件在默认分支，master 保持纯桌面）；
-#       workflow_dispatch 保留（文件合入默认分支后可手动指定 tag）。
-# 需要仓库 Secrets：ACR_REGISTRY / ACR_NAMESPACE / ACR_USERNAME / ACR_PASSWORD。
+# Super Agent V2 镜像流水线（备用，当前不启用）：
+# 主路径是本地构建推 ACR（deploy/superagent/build-local.sh），凭证不经 GitHub。
+# 仅保留 workflow_dispatch：文件存在于默认分支时才可手动触发；push 自动触发已移除，
+# 避免 feature 分支日常 push 误触发镜像构建。
 name: Super Agent Image
 
 on:
-  push:
-    branches: [feature/super-agent-v2]
   workflow_dispatch:
     inputs:
       tag:
