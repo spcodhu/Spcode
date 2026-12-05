@@ -151,6 +151,11 @@ CREATE TABLE IF NOT EXISTS audit_log (
   detail_json TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  token_hash TEXT PRIMARY KEY,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS usage_daily (
   day TEXT NOT NULL,
   conversation_id TEXT NOT NULL,
@@ -695,6 +700,19 @@ export class SuperAgentStore {
       .prepare("SELECT * FROM artifacts WHERE conversation_id = ? ORDER BY created_at DESC")
       .all(conversationId) as Row[];
     return rows.map((row) => this.artifactFromRow(row));
+  }
+
+  /** 清理过期产物（先删分享链接再删产物）；返回被删产物供调用方清理磁盘文件。 */
+  pruneArtifacts(before: number): Artifact[] {
+    const rows = this.db.prepare("SELECT * FROM artifacts WHERE created_at < ?").all(before) as Row[];
+    const removed = rows.map((row) => this.artifactFromRow(row));
+    this.transaction(() => {
+      this.db
+        .prepare("DELETE FROM share_links WHERE artifact_id IN (SELECT id FROM artifacts WHERE created_at < ?)")
+        .run(before);
+      this.db.prepare("DELETE FROM artifacts WHERE created_at < ?").run(before);
+    });
+    return removed;
   }
 
   insertShareLink(link: ShareLink & { tokenHash: string }): void {

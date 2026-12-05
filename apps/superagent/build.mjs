@@ -18,6 +18,7 @@ const common = {
 
 for (const [entry, output] of [
   ["src/index.ts", "dist/index.mjs"],
+  ["src/account-admin.ts", "dist/account-admin.mjs"],
   ["../../packages/agent-runtime/src/index.ts", "dist/agent-runtime.mjs"],
 ]) {
   await build({

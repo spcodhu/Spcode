@@ -203,7 +203,7 @@ export class ConversationService {
   }
 
   patchConversation(id: string, patch: ConversationPatchInput): Conversation {
-    const conversation = this.conversationOrThrow(id);
+    this.conversationOrThrow(id);
     this.store.updateConversation(id, {
       ...(patch.title === undefined ? {} : { title: patch.title }),
       ...(patch.modelProvider === undefined ? {} : { modelProvider: patch.modelProvider }),
@@ -781,7 +781,7 @@ export class ConversationService {
     const timer = setTimeout(() => {
       this.confirmationTimers.delete(confirmation.id);
       const current = this.store.getConfirmation(confirmation.id);
-      if (!current || current.status !== "pending") return;
+      if (current?.status !== "pending") return;
       const resolution = expireConfirmation(current, this.now());
       if (!resolution.changed) return;
       this.store.updateConfirmation(current.id, { status: "expired", decidedAt: resolution.confirmation.decidedAt });
