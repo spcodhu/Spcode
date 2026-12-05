@@ -20,7 +20,8 @@
     "./i18n/build": "./src/i18n/build.ts",
     "./questions": "./src/questions.ts",
     "./task-runtime": "./src/task-runtime.ts",
-    "./context": "./src/context.ts"
+    "./context": "./src/context.ts",
+    "./superagent": "./src/superagent.ts"
   },
   "dependencies": {
     "i18next": "^26.5.5",
