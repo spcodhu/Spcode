@@ -356,6 +356,10 @@ importers:
         version: 1.0.3
 
   packages/superagent:
+    dependencies:
+      '@spcode/shared':
+        specifier: workspace:*
+        version: link:../shared
     devDependencies:
       '@types/node':
         specifier: 22.20.5

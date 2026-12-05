@@ -10,6 +10,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },
+  "dependencies": {
+    "@spcode/shared": "workspace:*"
+  },
   "devDependencies": {
     "@types/node": "22.20.5",
     "typescript": "^5.9.2",

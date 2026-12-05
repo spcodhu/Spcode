@@ -1,10 +1,459 @@
 /**
- * Super Agent 共享类型。
+ * Super Agent V2 wire 协议：会话（Conversation）/ 轮次（Run）/ 确认（Confirmation）/
+ * 产物（Artifact）/ IM 投递（Outbox）/ Trace。浏览器与服务端共用这里的类型与边界校验；
+ * 禁止各端再声明一份“看起来相同”的请求或快照结构。本文件不依赖 Node / DOM 运行时。
  *
- * V2 会话协议（Conversation/Run/Confirmation 等 wire 类型）在 WP2 落入本文件；
- * 当前仅保留 agent-runtime Worker 角色所需的结构化报告类型（运行时兼容）。
- * 本文件不依赖 Node / DOM 运行时。
+ * 末尾保留 agent-runtime Worker 角色所需的结构化报告类型（运行时兼容，V2 服务不使用）。
  */
+
+export const SUPERAGENT_PROTOCOL_VERSION = 1 as const;
+
+// ---------------------------------------------------------------------------
+// 会话与消息
+// ---------------------------------------------------------------------------
+
+export type ConversationSource = "web" | "feishu_group" | "feishu_p2p";
+export type ConversationPermissionMode = "auto" | "never" | "ask";
+export type ConversationStatus = "idle" | "running" | "waiting";
+
+export interface Conversation {
+  id: string;
+  title: string;
+  source: ConversationSource;
+  /** web=会话自身 id；feishu_group=chatId[:topicId]；feishu_p2p=operatorOpenId */
+  sourceKey: string;
+  workspacePath: string;
+  repoUrl: string | null;
+  repoBranch: string | null;
+  modelProvider: string | null;
+  modelId: string | null;
+  permissionMode: ConversationPermissionMode;
+  status: ConversationStatus;
+  sessionFile: string | null;
+  ownerAccountId: string | null;
+  createdAt: number;
+  lastActiveAt: number;
+  deletedAt: number | null;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  source: ConversationSource;
+  sourceKey: string;
+  status: ConversationStatus;
+  modelProvider: string | null;
+  modelId: string | null;
+  permissionMode: ConversationPermissionMode;
+  repoUrl: string | null;
+  createdAt: number;
+  lastActiveAt: number;
+  lastMessagePreview: string | null;
+}
+
+export type MessageRole = "user" | "assistant" | "notice";
+export type MessageKind = "text" | "activity" | "confirmation" | "artifact";
+
+export interface WireAttachment {
+  name: string;
+  mimeType: string;
+  size: number;
+  /** 服务端相对下载路径（/api/v1/conversations/:id/files/...）；上传响应回填 */
+  url?: string;
+}
+
+export interface MessageContent {
+  text?: string;
+  attachments?: WireAttachment[];
+  /** kind=confirmation 时关联的确认卡 */
+  confirmationId?: string;
+  /** kind=artifact 时关联的产物 */
+  artifactIds?: string[];
+  /** kind=activity 时的轮次执行摘要（历史水合用；实时活动走 WSS） */
+  activity?: { toolCount: number; durationMs: number; summary: string };
+}
+
+export interface MessageOrigin {
+  channel: "web" | "feishu";
+  accountId?: string;
+  operatorOpenId?: string;
+  displayName?: string;
+}
+
+export interface Message {
+  id: string;
+  conversationId: string;
+  role: MessageRole;
+  kind: MessageKind;
+  content: MessageContent;
+  origin: MessageOrigin;
+  runId: string | null;
+  createdAt: number;
+}
+
+// ---------------------------------------------------------------------------
+// 轮次（Run）
+// ---------------------------------------------------------------------------
+
+export type RunStatus =
+  | "queued"
+  | "running"
+  | "waiting_confirmation"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+
+export interface RunUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  costUsd: number;
+  turns: number;
+}
+
+export interface Run {
+  id: string;
+  conversationId: string;
+  triggerMessageId: string;
+  status: RunStatus;
+  pid: number | null;
+  startedAt: number | null;
+  endedAt: number | null;
+  error: string | null;
+  usage: RunUsage | null;
+  createdAt: number;
+}
+
+export function isRunActive(status: RunStatus): boolean {
+  return status === "queued" || status === "running" || status === "waiting_confirmation";
+}
+
+// ---------------------------------------------------------------------------
+// 确认（权限 / 提问）
+// ---------------------------------------------------------------------------
+
+export type ConfirmationKind = "permission" | "question";
+export type ConfirmationStatus = "pending" | "approved" | "denied" | "expired";
+export type ToolRiskLevel = "readonly" | "write" | "outward" | "danger";
+
+export interface ConfirmationPayload {
+  /** agent-runtime 上抛的 requestId，裁决时原样回传 */
+  requestId: string;
+  toolName?: string;
+  args?: unknown;
+  risk?: ToolRiskLevel;
+  sandboxed?: boolean;
+  questions?: Array<{ id: string; question: string; options?: string[] }>;
+}
+
+export interface Confirmation {
+  id: string;
+  conversationId: string;
+  runId: string;
+  kind: ConfirmationKind;
+  payload: ConfirmationPayload;
+  status: ConfirmationStatus;
+  decidedBy: string | null;
+  decidedAt: number | null;
+  expiresAt: number;
+  imMessageId: string | null;
+  createdAt: number;
+}
+
+// ---------------------------------------------------------------------------
+// 产物与分享
+// ---------------------------------------------------------------------------
+
+export interface Artifact {
+  id: string;
+  conversationId: string;
+  runId: string | null;
+  name: string;
+  /** 相对会话工作区的路径（outbox/ 约定） */
+  relPath: string;
+  sha256: string;
+  size: number;
+  mimeType: string;
+  createdAt: number;
+}
+
+export interface ShareLink {
+  id: string;
+  artifactId: string;
+  expiresAt: number;
+  revokedAt: number | null;
+  createdAt: number;
+}
+
+// ---------------------------------------------------------------------------
+// IM 投递与入站事件
+// ---------------------------------------------------------------------------
+
+export type OutboxKind = "ack" | "result" | "confirmation" | "question" | "notice";
+export type OutboxStatus = "pending" | "sending" | "sent" | "failed" | "unknown";
+
+export interface OutboxRecord {
+  id: string;
+  conversationId: string;
+  kind: OutboxKind;
+  payload: Record<string, unknown>;
+  status: OutboxStatus;
+  attempts: number;
+  nextRunAt: number;
+  externalMessageId: string | null;
+  lastError: string | null;
+  createdAt: number;
+}
+
+export interface ImEvent {
+  eventId: string;
+  chatId: string;
+  operatorOpenId: string;
+  authorized: boolean;
+  snippet: string;
+  receivedAt: number;
+}
+
+// ---------------------------------------------------------------------------
+// Trace
+// ---------------------------------------------------------------------------
+
+export type TraceLevel = "debug" | "info" | "warn" | "error";
+
+export interface TraceSpan {
+  ts: number;
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  conversationId?: string;
+  runId?: string;
+  /** 边界阶段：im.inbound / im.gate / run.start / child.spawn / pi.event / outbox.send ... */
+  stage: string;
+  event: string;
+  level: TraceLevel;
+  data?: Record<string, unknown>;
+  durationMs?: number;
+}
+
+export interface TraceIndexEntry {
+  runId: string;
+  conversationId: string;
+  feishuEventId: string | null;
+  status: RunStatus;
+  startedAt: number;
+  endedAt: number | null;
+  spanCount: number;
+}
+
+// ---------------------------------------------------------------------------
+// 服务配置（非密钥；密钥在配置中心只写）
+// ---------------------------------------------------------------------------
+
+export interface SuperAgentConfig {
+  concurrency: number;
+  defaultModel: { provider: string; modelId: string } | null;
+  maxTurns: number;
+  idleExitMinutes: number;
+  shareTtlHours: number;
+  allowedChats: string[];
+  authorizedOperators: string[];
+  traceRetentionDays: number;
+  traceFullText: boolean;
+  publicUrl: string;
+}
+
+export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
+  concurrency: 2,
+  defaultModel: null,
+  maxTurns: 80,
+  idleExitMinutes: 15,
+  shareTtlHours: 24,
+  allowedChats: [],
+  authorizedOperators: [],
+  traceRetentionDays: 30,
+  traceFullText: false,
+  publicUrl: "",
+};
+
+function boundedInteger(value: unknown, fallback: number, min: number, max: number): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback;
+}
+
+function stringList(value: unknown, maxItems = 200): string[] {
+  if (!Array.isArray(value)) return [];
+  return [
+    ...new Set(
+      value
+        .filter((item): item is string => typeof item === "string")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ].slice(0, maxItems);
+}
+
+/** 设置入口统一 sanitize；外部配置永不直接进入 Gate 或会话运行器。 */
+export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
+  const value = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const model =
+    value.defaultModel && typeof value.defaultModel === "object" && !Array.isArray(value.defaultModel)
+      ? (value.defaultModel as Record<string, unknown>)
+      : null;
+  const provider = model && typeof model.provider === "string" ? model.provider.trim() : "";
+  const modelId = model && typeof model.modelId === "string" ? model.modelId.trim() : "";
+  const publicUrl = typeof value.publicUrl === "string" ? value.publicUrl.trim() : "";
+  return {
+    concurrency: boundedInteger(value.concurrency, DEFAULT_SUPERAGENT_CONFIG.concurrency, 1, 8),
+    defaultModel: provider && modelId ? { provider, modelId } : null,
+    maxTurns: boundedInteger(value.maxTurns, DEFAULT_SUPERAGENT_CONFIG.maxTurns, 1, 500),
+    idleExitMinutes: boundedInteger(value.idleExitMinutes, DEFAULT_SUPERAGENT_CONFIG.idleExitMinutes, 1, 240),
+    shareTtlHours: boundedInteger(value.shareTtlHours, DEFAULT_SUPERAGENT_CONFIG.shareTtlHours, 1, 720),
+    allowedChats: stringList(value.allowedChats),
+    authorizedOperators: stringList(value.authorizedOperators),
+    traceRetentionDays: boundedInteger(value.traceRetentionDays, DEFAULT_SUPERAGENT_CONFIG.traceRetentionDays, 1, 365),
+    traceFullText: value.traceFullText === true,
+    publicUrl: /^https?:\/\/[^\s]{1,300}$/.test(publicUrl) ? publicUrl.replace(/\/+$/, "") : "",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// WSS 事件（提示 + 增量；客户端收提示后拉权威快照）
+// ---------------------------------------------------------------------------
+
+export type SuperAgentEvent =
+  | { type: "conversation.created"; conversation: ConversationSummary }
+  | { type: "conversation.updated"; conversation: ConversationSummary }
+  | { type: "conversation.deleted"; conversationId: string }
+  | { type: "message.appended"; conversationId: string; message: Message }
+  | { type: "run.updated"; conversationId: string; run: Run }
+  | { type: "run.activity"; conversationId: string; runId: string; event: Record<string, unknown> }
+  | { type: "confirmation.created"; conversationId: string; confirmation: Confirmation }
+  | {
+      type: "confirmation.resolved";
+      conversationId: string;
+      confirmationId: string;
+      status: ConfirmationStatus;
+      decidedBy: string | null;
+    }
+  | { type: "artifact.registered"; conversationId: string; artifacts: Artifact[] }
+  | { type: "health.changed"; health: Record<string, unknown> };
+
+// ---------------------------------------------------------------------------
+// API 入站校验
+// ---------------------------------------------------------------------------
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function requiredString(value: unknown, field: string, maxLength = 100_000): string {
+  if (typeof value !== "string" || !value.trim() || value.length > maxLength) throw new Error(`Invalid ${field}`);
+  return value;
+}
+
+function requiredId(value: unknown, field: string): string {
+  const id = requiredString(value, field, 200);
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error(`Invalid ${field}`);
+  return id;
+}
+
+export interface SendMessageInput {
+  text: string;
+  attachments?: Array<{ name: string; mimeType: string; data: string }>;
+}
+
+/** 消息入站校验：文本必填（附件可空），附件 base64 有大小上限。 */
+export function parseSendMessage(input: unknown): SendMessageInput {
+  if (!isRecord(input)) throw new Error("Invalid message");
+  const text = typeof input.text === "string" ? input.text : "";
+  const attachments = Array.isArray(input.attachments) ? input.attachments : [];
+  if (!text.trim() && attachments.length === 0) throw new Error("Invalid message: empty");
+  if (text.length > 200_000) throw new Error("Invalid message: too long");
+  if (attachments.length > 20) throw new Error("Invalid message: too many attachments");
+  const parsed = attachments.map((item) => {
+    if (!isRecord(item)) throw new Error("Invalid attachment");
+    const data = requiredString(item.data, "attachment.data", 14_000_000);
+    return {
+      name: requiredString(item.name, "attachment.name", 300),
+      mimeType: requiredString(item.mimeType, "attachment.mimeType", 100),
+      data,
+    };
+  });
+  return { text, ...(parsed.length ? { attachments: parsed } : {}) };
+}
+
+export interface ConfirmationDecisionInput {
+  approved: boolean;
+  /** kind=question 时的答案（questionId → 文本） */
+  answers?: Record<string, string>;
+}
+
+export function parseConfirmationDecision(input: unknown): ConfirmationDecisionInput {
+  if (!isRecord(input) || typeof input.approved !== "boolean") throw new Error("Invalid decision");
+  const answers: Record<string, string> = {};
+  if (input.answers !== undefined) {
+    if (!isRecord(input.answers)) throw new Error("Invalid answers");
+    for (const [key, value] of Object.entries(input.answers)) {
+      if (typeof value !== "string" || value.length > 20_000) throw new Error("Invalid answers");
+      answers[requiredId(key, "answer.key")] = value;
+    }
+  }
+  return { approved: input.approved, ...(Object.keys(answers).length ? { answers } : {}) };
+}
+
+export interface ConversationPatchInput {
+  title?: string;
+  modelProvider?: string | null;
+  modelId?: string | null;
+  permissionMode?: ConversationPermissionMode;
+  repoUrl?: string | null;
+  repoBranch?: string | null;
+}
+
+export function parseConversationPatch(input: unknown): ConversationPatchInput {
+  if (!isRecord(input)) throw new Error("Invalid patch");
+  const patch: ConversationPatchInput = {};
+  if (input.title !== undefined) patch.title = requiredString(input.title, "title", 300);
+  if (input.permissionMode !== undefined) {
+    if (input.permissionMode !== "auto" && input.permissionMode !== "never" && input.permissionMode !== "ask") {
+      throw new Error("Invalid permissionMode");
+    }
+    patch.permissionMode = input.permissionMode;
+  }
+  for (const field of ["modelProvider", "modelId", "repoUrl", "repoBranch"] as const) {
+    const value = input[field];
+    if (value === undefined) continue;
+    if (value !== null && (typeof value !== "string" || value.length > 500)) throw new Error(`Invalid ${field}`);
+    patch[field] = value as string | null;
+  }
+  if (patch.repoUrl && !/^https?:\/\/[^\s]{1,400}$/.test(patch.repoUrl)) throw new Error("Invalid repoUrl");
+  return patch;
+}
+
+export interface CreateConversationInput {
+  title?: string;
+  modelProvider?: string;
+  modelId?: string;
+  repoUrl?: string;
+  repoBranch?: string;
+}
+
+export function parseCreateConversation(input: unknown): CreateConversationInput {
+  if (input === undefined || input === null) return {};
+  if (!isRecord(input)) throw new Error("Invalid conversation");
+  const patch = parseConversationPatch(input);
+  return {
+    ...(patch.title === undefined ? {} : { title: patch.title }),
+    ...(typeof patch.modelProvider === "string" ? { modelProvider: patch.modelProvider } : {}),
+    ...(typeof patch.modelId === "string" ? { modelId: patch.modelId } : {}),
+    ...(typeof patch.repoUrl === "string" ? { repoUrl: patch.repoUrl } : {}),
+    ...(typeof patch.repoBranch === "string" ? { repoBranch: patch.repoBranch } : {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// agent-runtime Worker 兼容类型（V2 服务不使用 Worker 角色；运行时保留）
+// ---------------------------------------------------------------------------
 
 export type WorkerRole = "plan" | "execute" | "respond";
 

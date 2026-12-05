@@ -21,6 +21,7 @@
     "./questions": "./src/questions.ts",
     "./task-runtime": "./src/task-runtime.ts",
     "./context": "./src/context.ts",
+    "./logger": "./src/logger.ts",
     "./superagent": "./src/superagent.ts"
   },
   "dependencies": {

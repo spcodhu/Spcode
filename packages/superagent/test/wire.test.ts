@@ -1,0 +1,102 @@
+import { describe, expect, it } from "vitest";
+import {
+  DEFAULT_SUPERAGENT_CONFIG,
+  parseConfirmationDecision,
+  parseConversationPatch,
+  parseCreateConversation,
+  parseSendMessage,
+  sanitizeSuperAgentConfig,
+} from "@spcode/shared/superagent";
+
+describe("config sanitize", () => {
+  it("falls back to defaults on garbage", () => {
+    expect(sanitizeSuperAgentConfig(null)).toEqual(DEFAULT_SUPERAGENT_CONFIG);
+    expect(sanitizeSuperAgentConfig({ concurrency: 99 })).toEqual(DEFAULT_SUPERAGENT_CONFIG);
+    expect(sanitizeSuperAgentConfig({ concurrency: 0 }).concurrency).toBe(2);
+  });
+
+  it("keeps valid values and trims lists", () => {
+    const config = sanitizeSuperAgentConfig({
+      concurrency: 4,
+      allowedChats: [" oc_a ", "oc_a", "", "oc_b"],
+      authorizedOperators: ["ou_a"],
+      defaultModel: { provider: " deepseek ", modelId: " deepseek-chat " },
+      publicUrl: "https://agent.example.com/",
+      traceFullText: true,
+    });
+    expect(config.concurrency).toBe(4);
+    expect(config.allowedChats).toEqual(["oc_a", "oc_b"]);
+    expect(config.defaultModel).toEqual({ provider: "deepseek", modelId: "deepseek-chat" });
+    expect(config.publicUrl).toBe("https://agent.example.com");
+    expect(config.traceFullText).toBe(true);
+  });
+
+  it("rejects invalid publicUrl", () => {
+    expect(sanitizeSuperAgentConfig({ publicUrl: "ftp://x" }).publicUrl).toBe("");
+    expect(sanitizeSuperAgentConfig({ publicUrl: "not a url" }).publicUrl).toBe("");
+  });
+});
+
+describe("message parse", () => {
+  it("accepts text", () => {
+    expect(parseSendMessage({ text: "你好" })).toEqual({ text: "你好" });
+  });
+
+  it("accepts attachments without text", () => {
+    const parsed = parseSendMessage({
+      text: "",
+      attachments: [{ name: "a.png", mimeType: "image/png", data: "aGVsbG8=" }],
+    });
+    expect(parsed.attachments).toHaveLength(1);
+  });
+
+  it("rejects empty and oversized input", () => {
+    expect(() => parseSendMessage({})).toThrow();
+    expect(() => parseSendMessage({ text: "   " })).toThrow();
+    expect(() => parseSendMessage({ text: "x".repeat(200_001) })).toThrow();
+    expect(() =>
+      parseSendMessage({ text: "x", attachments: Array.from({ length: 21 }, () => ({ name: "a", mimeType: "b", data: "c" })) }),
+    ).toThrow();
+  });
+});
+
+describe("confirmation decision parse", () => {
+  it("accepts boolean decision", () => {
+    expect(parseConfirmationDecision({ approved: true })).toEqual({ approved: true });
+  });
+
+  it("accepts question answers", () => {
+    expect(parseConfirmationDecision({ approved: true, answers: { q1: "选项 A" } })).toEqual({
+      approved: true,
+      answers: { q1: "选项 A" },
+    });
+  });
+
+  it("rejects malformed input", () => {
+    expect(() => parseConfirmationDecision({})).toThrow();
+    expect(() => parseConfirmationDecision({ approved: "yes" })).toThrow();
+    expect(() => parseConfirmationDecision({ approved: true, answers: { q1: 3 } })).toThrow();
+  });
+});
+
+describe("conversation patch/create parse", () => {
+  it("accepts partial patch", () => {
+    expect(parseConversationPatch({ title: "新名字", permissionMode: "never" })).toEqual({
+      title: "新名字",
+      permissionMode: "never",
+    });
+  });
+
+  it("rejects invalid permission mode and repo url", () => {
+    expect(() => parseConversationPatch({ permissionMode: "yolo" })).toThrow();
+    expect(() => parseConversationPatch({ repoUrl: "git@github.com:x/y.git" })).toThrow();
+  });
+
+  it("create accepts empty and rejects garbage", () => {
+    expect(parseCreateConversation(undefined)).toEqual({});
+    expect(parseCreateConversation({ repoUrl: "https://github.com/x/y" })).toEqual({
+      repoUrl: "https://github.com/x/y",
+    });
+    expect(() => parseCreateConversation("x")).toThrow();
+  });
+});
