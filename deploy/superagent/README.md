@@ -24,7 +24,8 @@ docker run -d --name superagent --restart unless-stopped \
 ```
 
 - `SPCODE_DOMAIN` 是唯一必填项：公网 URL、可信 Host/Origin、TLS 全部自动推导。
-- 首次启动自动向 Let's Encrypt 签发证书（HTTP-01，占用 80），之后每日 3 点自动续期并 reload nginx。
+- 首次启动自动向 Let's Encrypt 签发证书（HTTP-01，占用 80），之后每日 3 点自动续期并 reload nginx（90 天证书约 60 天自动续，等效永久，无需手动换证）。
+- 证书账号 email 默认 `admin@你的域名`；设 `SPCODE_ACME_EMAIL=真实邮箱` 可接收 Let's Encrypt 到期提醒。
 - 三个 `--security-opt` 是容器内 bubblewrap 沙盒所需（已实测验证，不需要 privileged）；去掉会如实降级为无沙盒+权限门禁，健康页可见。
 - **Ubuntu 24.04 宿主机**额外需要：`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`（并写 /etc/sysctl.d 持久化）；阿里云 Linux 3 / Ubuntu 22.04 无此限制。
 - 首启日志打印就绪框：访问地址 + admin + 随机初始密码：

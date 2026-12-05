@@ -31,8 +31,9 @@ case "$mode" in
     [[ -n "$domain" ]] || { echo '[superagent] acme 模式需要 SPCODE_DOMAIN' >&2; exit 1; }
     mkdir -p "$lego_path" "$webroot"
     if [[ ! -f "$lego_path/certificates/$domain.crt" ]]; then
-      args=(--accept-tos --path "$lego_path" --domains "$domain")
-      [[ -n "${SPCODE_ACME_EMAIL:-}" ]] && args+=(--email "$SPCODE_ACME_EMAIL")
+      # lego 注册 ACME 账号必须带 email；默认 admin@域名，可用 SPCODE_ACME_EMAIL 覆盖为真实邮箱
+      email="${SPCODE_ACME_EMAIL:-admin@$domain}"
+      args=(--accept-tos --path "$lego_path" --domains "$domain" --email "$email")
       if [[ "${SPCODE_ACME_DNS:-}" == "aliyun" ]]; then
         : "${ALICLOUD_ACCESS_KEY:?DNS-01 需要 ALICLOUD_ACCESS_KEY}"
         : "${ALICLOUD_ACCESS_SECRET:?DNS-01 需要 ALICLOUD_ACCESS_SECRET}"
@@ -52,7 +53,7 @@ case "$mode" in
     else
       renew_args+=(--http --http.webroot "$webroot")
     fi
-    hook="cp $lego_path/certificates/$domain.crt $tls_dir/fullchain.pem && cp $lego_path/certificates/$domain.key $tls_dir/privkey.pem && nginx -s reload"
+    hook="cp $lego_path/certificates/$domain.crt $tls_dir/fullchain.pem && cp $lego_path/certificates/$domain.key $tls_dir/privkey.pem && /usr/sbin/nginx -s reload"
     {
       [[ "${SPCODE_ACME_DNS:-}" == "aliyun" ]] && printf 'ALICLOUD_ACCESS_KEY=%s\nALICLOUD_ACCESS_SECRET=%s\n' "$ALICLOUD_ACCESS_KEY" "$ALICLOUD_ACCESS_SECRET"
       printf '0 3 * * * root /usr/local/bin/lego %s renew --renew-hook "%s" >> /data/lego-renew.log 2>&1\n' "${renew_args[*]}" "$hook"
