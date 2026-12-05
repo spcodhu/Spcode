@@ -3,8 +3,10 @@
 # Super Agent V2 一体化镜像：本机构建完整镜像推 ACR，服务器只 pull+run（零构建零下载）。
 # 构建发生在网络良好的 CI runner；npm 用 npmmirror，lego 由 CI 下载，服务器不接触 Docker Hub/GitHub。
 
-ARG NODE_BUILD_IMAGE=node:22.22.2-bookworm
-ARG NODE_RUNTIME_IMAGE=node:22.22.2-bookworm-slim
+# 基础镜像默认走 DaoCloud 国内镜像（直连、不依赖代理；Docker Hub 直连在国内不稳定）。
+# 网络好的环境（如 CI）可用 --build-arg NODE_BUILD_IMAGE=node:22.22.2-bookworm 覆盖回官方。
+ARG NODE_BUILD_IMAGE=m.daocloud.io/docker.io/library/node:22.22.2-bookworm
+ARG NODE_RUNTIME_IMAGE=m.daocloud.io/docker.io/library/node:22.22.2-bookworm-slim
 
 FROM ${NODE_BUILD_IMAGE} AS build
 ARG NPM_REGISTRY=https://registry.npmmirror.com
