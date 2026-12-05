@@ -77,9 +77,12 @@ Web 系统设置 → 服务诊断也有"重启服务"按钮（专用退出码 75
 
 ## 6. 镜像构建（维护者）
 
-GitHub Actions → **Super Agent Image** → Run workflow（输入 tag）。需要仓库 Secrets：
+**push 到 `feature/super-agent-v2` 分支即自动构建推送**（push 触发不要求流水线在默认分支，master 保持纯桌面）；
+文件合入默认分支后也可 Actions → **Super Agent Image** → Run workflow 手动指定 tag。
+需要仓库 Secrets：
 `ACR_REGISTRY`（如 registry.cn-hangzhou.aliyuncs.com）、`ACR_NAMESPACE`、`ACR_USERNAME`、`ACR_PASSWORD`（ACR 个人版访问凭证）。
-流水线构建完整镜像并推送，随后在容器内跑 bubblewrap 沙盒冒烟。服务器永不接触 Docker Hub/GitHub/npm。
+流水线构建完整镜像并推送（latest + sha-<commit> 双 tag，后者供回滚），随后在容器内跑 bubblewrap 沙盒冒烟。服务器永不接触 Docker Hub/GitHub/npm。
+Secret 未配齐时运行会失败并列出缺项；补齐后在 Actions 页面 Re-run 即可。
 
 无 ACR 时的兜底：本地 `docker build -f deploy/superagent/Dockerfile -t superagent .` → `docker save | gzip > superagent.tgz` →  scp 到服务器 `docker load`。
 
