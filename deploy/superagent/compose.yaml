@@ -1,0 +1,29 @@
+# Super Agent V2 一体化部署（可选 compose 方式；一行 docker run 见 README）
+# 镜像由 CI 预构建推送 ACR，服务器只 pull，不在服务器上构建。
+services:
+  superagent:
+    image: ${SPCODE_IMAGE:-registry.cn-hangzhou.aliyuncs.com/spcodhu/superagent:latest}
+    env_file:
+      - .env
+    environment:
+      SPCODE_NGINX_MODE: ${SPCODE_NGINX_MODE:-auto}
+    ports:
+      - "${SPCODE_BIND_ADDRESS:-0.0.0.0}:${SPCODE_HTTP_PORT:-80}:80"
+      - "${SPCODE_BIND_ADDRESS:-0.0.0.0}:${SPCODE_HTTPS_PORT:-443}:443"
+      - "${SPCODE_PROXY_BIND_ADDRESS:-127.0.0.1}:${SPCODE_PROXY_PORT:-8080}:8080"
+    volumes:
+      - superagent-data:/data
+      - ${SPCODE_TLS_DIR:-./tls}:/etc/spcode/tls:ro
+    # Linux 沙盒（bubblewrap）在容器内需要 user namespace；默认 seccomp 会拦截
+    security_opt:
+      - seccomp:unconfined
+    restart: unless-stopped
+    stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  superagent-data:

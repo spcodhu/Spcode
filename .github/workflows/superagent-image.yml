@@ -1,0 +1,67 @@
+# Super Agent V2 镜像流水线：CI 预构建完整镜像推送 ACR 个人仓库，服务器只 pull+run。
+# 手动触发（workflow_dispatch）；需要仓库 Secrets：ACR_REGISTRY / ACR_NAMESPACE / ACR_USERNAME / ACR_PASSWORD。
+# 注意：推送涉及本 workflow 文件的变更需要 PAT 带 workflow scope（或 SSH）。
+name: Super Agent Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "镜像 tag（同时更新 latest）"
+        required: true
+        default: "latest"
+
+jobs:
+  build-push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate ACR secrets
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_NAMESPACE: ${{ secrets.ACR_NAMESPACE }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: |
+          for name in ACR_REGISTRY ACR_NAMESPACE ACR_USERNAME ACR_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::缺少仓库 Secret：$name（ACR 个人版访问凭证）"
+              exit 1
+            fi
+          done
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/superagent/Dockerfile
+          push: true
+          tags: |
+            ${{ secrets.ACR_REGISTRY }}/${{ secrets.ACR_NAMESPACE }}/superagent:${{ inputs.tag }}
+            ${{ secrets.ACR_REGISTRY }}/${{ secrets.ACR_NAMESPACE }}/superagent:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # 容器内沙盒冒烟：bubblewrap 需要 user namespace（seccomp=unconfined），真实断言内核行为
+      - name: Sandbox smoke (bwrap inside container)
+        run: |
+          docker run --rm --security-opt seccomp=unconfined \
+            "${{ secrets.ACR_REGISTRY }}/${{ secrets.ACR_NAMESPACE }}/superagent:${{ inputs.tag }}" \
+            bwrap --ro-bind / / --dev /dev --proc /proc true
+          echo "bwrap OK"
+
+      - name: Image summary
+        run: |
+          echo "### 镜像已推送" >> "$GITHUB_STEP_SUMMARY"
+          echo "- \`${{ secrets.ACR_REGISTRY }}/${{ secrets.ACR_NAMESPACE }}/superagent:${{ inputs.tag }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- 服务器一行部署见 deploy/superagent/README.md" >> "$GITHUB_STEP_SUMMARY"

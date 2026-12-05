@@ -1,0 +1,140 @@
+# Super Agent V2：通用数字员工（设计与使用）
+
+> 状态：代码实现完成（WP0–WP7），自动化验证全绿；真实环境验收（飞书生产凭据 + 真实模型 + 阿里云公网部署）待执行，见 §6。
+> 分支：`feature/super-agent-v2`（自 master）。旧 `feature/super-agent-phase-2` 已废弃，仅作移植来源保留。
+> 部署指南：[deploy/superagent/README.md](../deploy/superagent/README.md)。
+
+## 1. 定位
+
+部署在用户服务器上的**通用数字员工**：一个常驻 Node 服务，两个入口——
+
+- **Web 控制台**（域名 + HTTPS）：chat-first。对话、下达任务、看执行过程、批确认、取产物；IM/账号/模型/服务诊断收在"系统设置"。
+- **飞书 IM**：授权群 @ 机器人、授权账号私聊直接派活。像同事一样：口语化受理 → 安静干活 → 回结果 + 产物链接；需要拍板时发确认卡。不向 IM 透出工具日志/内部 ID 等细节。
+
+与旧方案（phase-2）的本质区别：
+
+| 旧 | V2 |
+| --- | --- |
+| Router/Worker 分离、配对、租约/fence、Effect Executor、PostgreSQL 多 Router | 单 Node 服务 + 本地会话子进程；SQLite；无分布式机制 |
+| 仓库中心：默认 spcodhu/Spcode、Issue 摘要、强制计划审批、Git 写全禁 | 会话中心：每会话独立工作区，任务通用；git 是普通工具；消息直接驱动执行 |
+| Worker 对权限请求一律自动拒绝 | 沙盒内自动执行；outward/danger 上抛为 Web/IM 一键确认卡；可按会话开信任模式 |
+| 管理后台式 Web，聊天依赖 Electron IPC 代理 | 全新 chat-first Web，直连服务端 API，零 Electron 依赖 |
+
+DeepSeek 分层语义保留为单进程逻辑层（为后期水平扩容留缝）：Thread→Conversation，Worker/Executor→本地会话子进程，Gate→授权闸门，Ticket→Run（轮次），Attention→Confirmation。
+
+## 2. 架构
+
+```
+浏览器（chat-first Web）        飞书（授权群/私聊）
+     │ HTTPS + WSS                  │ Lark 长连接（出站）
+     ▼                              ▼
+┌─────────────────────────────────────────────┐
+│ apps/superagent（单 Node 服务）              │
+│ HTTP/WSS/静态 Web · 内置账号 · 公网安全      │
+│ Conversation 引擎（SQLite v1）               │
+│ IM Gateway + Outbox（保序/退避/UNKNOWN）     │
+│ Confirmation Broker（双端裁决/超时兜底）     │
+│ Session Manager（并发/空闲退出/恢复）        │
+│ Artifact（outbox 扫描/下载/ShareLink）       │
+│ Config Center（AES-256-GCM）· PiModelService │
+│ Trace（全链 JSONL + 索引检索）               │
+└─────────────────────────────────────────────┘
+     │ fork（每活跃会话一个，空闲 15min 退出，sessionFile 恢复）
+     ▼
+packages/agent-runtime（pi 宿主 + OS 沙盒，桌面共用同一运行时）
+```
+
+关键不变量：事实先落库再投递；每会话 1 个 active Run + FIFO 排队 + 全局并发（默认 2）；重启在途轮次标 interrupted 不自动重放；Outbox SENDING 遗留转 UNKNOWN 不盲目重发；确认超时（权限 10min/提问 30min）按拒绝/未答收尾。
+
+### 代码地图
+
+| 位置 | 职责 |
+| --- | --- |
+| `apps/superagent/src/conversations.ts` | 会话引擎：消息→轮次→子进程→确认→产物→结果 |
+| `apps/superagent/src/session-runner.ts` | 会话子进程（长生命周期/权限上抛/三段式停止） |
+| `apps/superagent/src/im-gateway.ts` + `integrations/feishu/` | 飞书 Gate/映射/卡片/Outbox |
+| `apps/superagent/src/store.ts` / `trace.ts` | SQLite v1 / 全链 Trace |
+| `apps/superagent/src/server.ts` | HTTP/WSS/静态/认证/安全 |
+| `apps/superagent-web/` | chat-first 控制台 + 系统设置 + trace UI |
+| `packages/superagent/` | 纯领域：状态机/Gate/IM 映射 |
+| `packages/shared/src/superagent.ts` / `control-client.ts` | V2 wire 协议 / Client SDK |
+| `packages/agent-runtime/` | pi 宿主（桌面与服务器共用） |
+| `deploy/superagent/` + `.github/workflows/superagent-image.yml` | 一体化镜像 / ACR 流水线 |
+
+## 3. 使用
+
+### 本地开发
+
+```bash
+pnpm install
+pnpm --filter @spcode/superagent-server build
+pnpm --filter @spcode/superagent-web build
+SPCODE_SUPERAGENT_FAKE_RUNNER=1 pnpm --filter @spcode/superagent-server start
+# 终端打印 http://127.0.0.1:47831/#bootstrap=<token>，浏览器打开即用（fake 模型）
+```
+
+真实模型：去掉 FAKE_RUNNER，登录后系统设置 → 模型与供应商添加供应商密钥。数据在 `~/.spcode/superagent/`。
+
+### 生产部署
+
+见 [deploy/superagent/README.md](../deploy/superagent/README.md)：一行 `docker run -e SPCODE_DOMAIN=...`，自动证书，首启日志取初始密码。
+
+### 飞书接入
+
+1. 飞书开发者后台：事件订阅选**长连接**，添加 `im.message.receive_v1`；开通机器人收发群/单聊权限；发布版本。
+2. Bot Open ID 用 `bot/v3/info` 获取（`ou_...`，是 bot 的 open_id，不是你的）。
+3. Web 系统设置 → IM 集成：填 App ID/Secret/Bot Open ID；把机器人拉进目标群后 @ 它，"最近未授权消息"里一键加白群 chatId 与你的 openId。
+4. 群里 @ 机器人派活；私聊直接发消息。每轮最多两条回复（受理+结果），确认/提问另发卡。
+
+### 交付约定
+
+agent 把要交给用户的文件写工作区 `outbox/` 目录 → 轮次结束自动登记产物 → Web 下载/分享，IM 结果卡附限时分享链接。上传在 `uploads/`；会话可绑定 Git 仓库（服务克隆，token 克隆后即剥离；v1 不做 push）。
+
+## 4. 日志与 Trace
+
+- 运维日志：终端 + `/data/superagent/logs/superagent.log`（轮转）+ 系统设置实时日志页。
+- 每轮全链 trace：`traces/<runId>.jsonl`（message.persist→run.queue→run.start→child.spawn→session.open→prompt.send→pi.event(每个工具)→permission.request/decide→artifact.register→run.end→outbox.enqueue/send→im.reply）；IM 前置阶段在 `traces/im_<eventId>.jsonl`。
+- 检索：系统设置 → 服务诊断 → trace 搜索（飞书 eventId / 会话 id / 轮次 id）；会话内"执行轨迹"抽屉看瀑布时间线。
+- 脱敏：密钥/token 永不入 trace；文本默认截断（`SPCODE_TRACE_FULL_TEXT=1` 全量）；保留期默认 30 天可清理。
+
+## 5. 验证命令（与 ci.yml 对齐）
+
+```bash
+pnpm lint && pnpm typecheck && pnpm test && pnpm build
+pnpm --filter @spcode/superagent-server test        # 领域/存储/执行/服务/IM 单测与集成
+pnpm --filter @spcode/superagent-web build && pnpm --filter @spcode/superagent-web test:e2e
+pnpm --filter @spcode/desktop build && pnpm --filter @spcode/desktop test:e2e   # 桌面回归（运行时抽取）
+```
+
+E2E 跑在临时 SPCODE_HOME（`.tmp/superagent-e2e-home`），fake runner 确定性注入确认与产物，不读写真实 `~/.spcode`。
+
+## 6. 验收清单
+
+### 自动化（已通过）
+
+- [x] 领域状态机/Gate/IM 映射/确认幂等与超时（33 单测）
+- [x] 存储/重启恢复/Outbox 保序与 UNKNOWN/trace 索引（25 单测）
+- [x] 执行核心：并发 FIFO、确认三态、崩溃/超时/空闲恢复、并行隔离、真实 git 克隆、trace 阶段完整性（52 单测）
+- [x] 服务：认证/角色/CSRF/TLS/Host/分享撤销/WSS/trace 检索/重启钩子（58 单测）
+- [x] 飞书集成：群/私聊/话题/去重/未授权一键加白/确认卡/提问/重启不重发/产物链接（11 集成测试）
+- [x] Web E2E：确认批准/拒绝、产物下载、轨迹、设置全链（3 用例）
+- [x] 桌面回归：1142 单测 + 30 E2E（运行时抽取无损）
+- [x] 构建产物冒烟：bootstrap→对话→13 span 全阶段→优雅关机
+
+### 真实环境（待用户补环境执行，结果如实记录于 docs/super-agent-v2-acceptance.md）
+
+- [ ] 真实模型：Web 对话流式回复；调研任务产出 outbox 报告并下载/分享
+- [ ] outward 确认：Web/IM 批准/拒绝/超时三态
+- [ ] 飞书生产：授权群 @→受理→结果回话题；追问连续；私聊；未授权一键加白
+- [ ] IM 代码任务：公开 repo 克隆→修改→验证→本地 commit→群里摘要+patch
+- [ ] 运行中杀服务→重启：历史完整、interrupted、IM 不重发
+- [ ] 阿里云干净环境一行部署：自动证书→首登改密→公网重复上述；更新/回滚演练
+- [ ] 联调零补日志演练：仅凭飞书 eventId 在 trace 搜索定位全链
+- [ ] 长期 dogfood：空闲退出内存有界、日志轮转、产物/trace 清理、连续数日无卡死
+
+## 7. 已知边界（v1 取舍）
+
+- 不做 push/PR/merge（凭据不下放 agent）；代码交付以 patch/bundle 产物。后续以"发布确认+受控凭据"增量补。
+- 不做定时任务、多 IM（接口已留缝）、S3/OSS、分布式/多实例（分层边界即未来拆分边界）。
+- Web 界面 v1 为简体中文硬编码（i18n 抽取后续）；容器沙盒依赖 seccomp=unconfined，不可用时如实降级。
+- Windows 服务端不支持（生产仅 Linux；macOS 可本地开发）。

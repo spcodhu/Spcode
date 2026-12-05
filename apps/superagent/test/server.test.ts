@@ -184,10 +184,10 @@ describe("account mode (public)", () => {
       (await call(h.base, "POST", "/api/v1/auth/login", { body: { username: "admin", password: "nope-nope-nope" } }))
         .status,
     ).toBe(401);
-    // 不可信 Host（fetch 禁止改 Host 头，用原始 http 请求）
+    // 不可信 Host（fetch 禁止改 Host 头，用原始 http 请求；health 免校验供容器探针，用业务路由断言）
     const { request: httpRequest } = await import("node:http");
     const hostStatus = await new Promise<number>((resolvePromise) => {
-      const req = httpRequest(`${h.base}/api/v1/health`, { headers: { Host: "evil.test" } }, (res) => {
+      const req = httpRequest(`${h.base}/api/v1/conversations`, { headers: { Host: "evil.test" } }, (res) => {
         res.resume();
         resolvePromise(res.statusCode ?? 0);
       });
@@ -261,10 +261,12 @@ describe("account mode (public)", () => {
 
   it("enforces TLS via proxy header when required", async () => {
     const h = await makeServer({ publicMode: true, tls: true });
-    expect((await call(h.base, "GET", "/api/v1/health")).status).toBe(403);
-    expect((await call(h.base, "GET", "/api/v1/health", { headers: { "X-Forwarded-Proto": "https" } })).status).toBe(
-      200,
-    );
+    // health 免 Host/TLS 校验（容器探针）；业务路由必须 HTTPS
+    expect((await call(h.base, "GET", "/api/v1/health")).status).toBe(200);
+    expect((await call(h.base, "GET", "/api/v1/conversations")).status).toBe(403);
+    expect(
+      (await call(h.base, "GET", "/api/v1/conversations", { headers: { "X-Forwarded-Proto": "https" } })).status,
+    ).toBe(401);
     await h.cleanup();
   });
 });

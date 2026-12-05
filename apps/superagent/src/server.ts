@@ -297,6 +297,16 @@ export class SuperAgentServer {
         response.setHeader("Retry-After", String(rate.retryAfterSeconds));
         return json(response, 429, { error: "请求过于频繁", code: "RATE_LIMITED" });
       }
+      // 健康检查免 Host/TLS 校验（容器 healthcheck 用内部 Host 探测；只暴露最小信息）
+      if (pathname === "/api/v1/health" && method === "GET") {
+        return json(response, 200, {
+          ok: true,
+          authMode: this.authMode(),
+          version: this.options.version,
+          protocolVersion: 1,
+          uptimeMs: Date.now() - startedAt,
+        });
+      }
       if (!this.hostAllowed(request)) return json(response, 421, { error: "不可信 Host", code: "UNTRUSTED_HOST" });
       if (!this.tlsSatisfied(request))
         return json(response, 403, { error: "公网部署必须使用 HTTPS", code: "TLS_REQUIRED" });
