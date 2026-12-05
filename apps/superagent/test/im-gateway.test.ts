@@ -1,0 +1,306 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { SuperAgentConfig } from "@spcode/shared/superagent";
+import { afterAll, describe, expect, it } from "vitest";
+import { ConfigStore } from "../src/config.js";
+import { ConfigCenter } from "../src/config-center.js";
+import { ConversationService } from "../src/conversations.js";
+import { FakeSessionRunner } from "../src/fake-runner.js";
+import { ImGateway } from "../src/im-gateway.js";
+import type { FeishuInboundMessage } from "../src/integrations/feishu/api.js";
+import { FakeFeishu } from "../src/integrations/feishu/fake-api.js";
+import { SuperAgentStore } from "../src/store.js";
+import { TraceRecorder } from "../src/trace.js";
+
+const dir = mkdtempSync(join(tmpdir(), "spcode-v2-im-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+let counter = 0;
+
+function groupMessage(overrides: Partial<FeishuInboundMessage> = {}): FeishuInboundMessage {
+  return {
+    eventId: `ev_${counter++}`,
+    messageId: `om_in_${counter}`,
+    chatId: "oc_ok",
+    chatType: "group",
+    operatorOpenId: "ou_alice",
+    text: "@_user_1 帮我写份周报",
+    mentions: [{ openId: "ou_bot", name: "bot", key: "@_user_1" }],
+    fromBot: false,
+    ...overrides,
+  };
+}
+
+async function makeHarness(options: { config?: Partial<SuperAgentConfig>; secrets?: boolean } = {}) {
+  const name = `im_${counter++}`;
+  const dataDir = join(dir, name);
+  mkdirSync(dataDir, { recursive: true });
+  const store = new SuperAgentStore(join(dataDir, "superagent.sqlite"));
+  const trace = new TraceRecorder({ dir: join(dataDir, "traces") });
+  const config = new ConfigStore(dataDir);
+  config.set({
+    allowedChats: ["oc_ok"],
+    authorizedOperators: ["ou_alice"],
+    publicUrl: "https://agent.test",
+    ...options.config,
+  });
+  const configCenter = new ConfigCenter(store.db, dataDir, config);
+  if (options.secrets !== false) {
+    configCenter.updateSecrets(
+      {
+        SPCODE_FEISHU_APP_ID: { value: "cli_app" },
+        SPCODE_FEISHU_APP_SECRET: { value: "app-secret" },
+        SPCODE_FEISHU_BOT_OPEN_ID: { value: "ou_bot" },
+      },
+      "test",
+    );
+  }
+  const runner = new FakeSessionRunner();
+  const fake = new FakeFeishu();
+  let gateway: ImGateway;
+  const service = new ConversationService({
+    store,
+    trace,
+    config: () => config.get(),
+    dataDir,
+    runner,
+    hooks: {
+      onConfirmationCreated: (confirmation, conversation) => gateway?.sendConfirmationCard(confirmation, conversation),
+      onConfirmationResolved: (confirmation, conversation) =>
+        gateway?.updateConfirmationCard(confirmation, conversation),
+      onRunFinished: (run, conversation, outcome) => gateway?.sendResult(run, conversation, outcome),
+    },
+  });
+  gateway = new ImGateway({
+    store,
+    trace,
+    service,
+    config: () => config.get(),
+    configCenter,
+    apiFactory: async () => fake,
+  });
+  await gateway.start();
+  // 加速投递轮询
+  const dispatcher = (gateway as unknown as { dispatcher: { start: () => void } | null }).dispatcher;
+  void dispatcher;
+  return {
+    store,
+    trace,
+    service,
+    runner,
+    fake,
+    gateway,
+    config,
+    dataDir,
+    async waitFor(predicate: () => boolean, timeoutMs = 4000) {
+      const deadline = Date.now() + timeoutMs;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error("waitFor timeout");
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    },
+    async cleanup() {
+      await gateway.stop();
+      await service.dispose();
+      store.close();
+    },
+  };
+}
+
+describe("group flow", () => {
+  it("authorized @ creates conversation, ack then result, full trace", async () => {
+    const h = await makeHarness();
+    const message = groupMessage();
+    await h.fake.emitMessage(message);
+    const conversation = h.store.getConversationBySourceKey("feishu_group", "oc_ok");
+    expect(conversation).toBeTruthy();
+    // 受理（reply）
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "reply"));
+    const ack = h.fake.messages.find((m) => m.kind === "reply")!;
+    expect(String(ack.content)).toContain("收到");
+    expect(String(ack.content)).not.toContain("WorkItem");
+    // 结果卡
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "replyCard"));
+    const result = h.fake.messages.find((m) => m.kind === "replyCard")!;
+    expect(JSON.stringify(result.content)).toContain("任务结果");
+    expect(JSON.stringify(result.content)).toContain("好的，已完成。");
+    expect(JSON.stringify(result.content)).toContain("https://agent.test/?conversation=");
+    // 群成员前缀进入 prompt
+    expect(h.runner.records[0]?.prompts[0]?.text).toContain("[成员");
+    // trace：im 前置 + eventId 检索
+    const imSpans = h.trace.read(`im_${message.eventId}`);
+    expect(imSpans.map((s) => s.stage)).toEqual(expect.arrayContaining(["im.inbound", "im.gate", "im.dedup"]));
+    const indexed = h.store.searchTraces({ feishuEventId: message.eventId });
+    expect(indexed).toHaveLength(1);
+    const runSpans = h.trace.read(indexed[0]!.runId);
+    expect(runSpans.some((s) => s.stage === "im.accept")).toBe(true);
+    expect(runSpans.some((s) => s.stage === "outbox.enqueue")).toBe(true);
+    expect(runSpans.some((s) => s.stage === "outbox.send" && s.event === "sent")).toBe(true);
+    await h.cleanup();
+  });
+
+  it("duplicate eventId is idempotent", async () => {
+    const h = await makeHarness();
+    const message = groupMessage();
+    await h.fake.emitMessage(message);
+    await h.fake.emitMessage(message);
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "replyCard"));
+    expect(h.store.listConversations()).toHaveLength(1);
+    expect(h.runner.records[0]?.prompts).toHaveLength(1);
+    await h.cleanup();
+  });
+
+  it("unauthorized operator is recorded for one-click allow, no conversation", async () => {
+    const h = await makeHarness();
+    await h.fake.emitMessage(groupMessage({ operatorOpenId: "ou_bob" }));
+    expect(h.store.listConversations()).toHaveLength(0);
+    const unauthorized = h.store.recentUnauthorized();
+    expect(unauthorized[0]?.operatorOpenId).toBe("ou_bob");
+    expect(h.fake.messages).toHaveLength(0);
+    await h.cleanup();
+  });
+
+  it("empty allowlist replies configuration hint", async () => {
+    const h = await makeHarness({ config: { allowedChats: [], authorizedOperators: [] } });
+    await h.fake.emitMessage(groupMessage());
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "reply"));
+    expect(String(h.fake.messages[0]?.content)).toContain("尚未配置授权");
+    await h.cleanup();
+  });
+
+  it("topic threads map to independent conversations", async () => {
+    const h = await makeHarness();
+    await h.fake.emitMessage(groupMessage({ threadId: "omt_a" }));
+    await h.fake.emitMessage(groupMessage({ threadId: "omt_b" }));
+    await h.waitFor(() => h.store.listConversations().length === 2);
+    expect(h.store.getConversationBySourceKey("feishu_group", "oc_ok:omt_a")).toBeTruthy();
+    expect(h.store.getConversationBySourceKey("feishu_group", "oc_ok:omt_b")).toBeTruthy();
+    await h.cleanup();
+  });
+});
+
+describe("private chat", () => {
+  it("authorized p2p gets persistent conversation and result", async () => {
+    const h = await makeHarness();
+    await h.fake.emitMessage(
+      groupMessage({ chatType: "p2p", chatId: "oc_p2p", text: "你好，帮我查个资料", mentions: [] }),
+    );
+    const conversation = h.store.getConversationBySourceKey("feishu_p2p", "ou_alice");
+    expect(conversation).toBeTruthy();
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "replyCard"));
+    // 第二条继续同一会话
+    await h.fake.emitMessage(groupMessage({ chatType: "p2p", chatId: "oc_p2p", text: "再补充一点", mentions: [] }));
+    await h.waitFor(() => h.runner.records[0]?.prompts.length === 2);
+    expect(h.store.listConversations()).toHaveLength(1);
+    await h.cleanup();
+  });
+});
+
+describe("confirmation and question via IM", () => {
+  it("confirmation card approve from IM completes run and updates card", async () => {
+    const h = await makeHarness();
+    const conversation = h.service.createConversation({}, { source: "feishu_group", sourceKey: "oc_ok" });
+    h.runner.scripts.set(conversation.id, {
+      permissionRequest: { requestId: "req_im", risk: "outward" },
+      finalText: "推送完成",
+    });
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 推送代码" }));
+    await h.waitFor(() => h.store.pendingConfirmations(conversation.id).length === 1);
+    const confirmation = h.store.pendingConfirmations(conversation.id)[0]!;
+    // 确认卡送达并回填 imMessageId
+    await h.waitFor(() => h.store.getConfirmation(confirmation.id)?.imMessageId !== null);
+    const cardMessage = h.fake.messages.find(
+      (m) => m.kind === "replyCard" && JSON.stringify(m.content).includes("等待确认"),
+    );
+    expect(cardMessage).toBeTruthy();
+    // 非授权人点击无效
+    await h.fake.emitCard({
+      eventId: "card_x",
+      operatorOpenId: "ou_bob",
+      chatId: "oc_ok",
+      messageId: cardMessage!.messageId,
+      value: { action: "confirmation.decide", confirmationId: confirmation.id, approved: "true" },
+    });
+    expect(h.store.getConfirmation(confirmation.id)?.status).toBe("pending");
+    // 授权人同意
+    await h.fake.emitCard({
+      eventId: "card_ok",
+      operatorOpenId: "ou_alice",
+      chatId: "oc_ok",
+      messageId: cardMessage!.messageId,
+      value: { action: "confirmation.decide", confirmationId: confirmation.id, approved: "true" },
+    });
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "update"));
+    await h.waitFor(() => h.fake.messages.filter((m) => m.kind === "replyCard").length >= 2);
+    expect(h.runner.records[0]?.permissionReplies).toEqual([{ requestId: "req_im", approved: true }]);
+    await h.cleanup();
+  });
+
+  it("question answered by plain reply in thread", async () => {
+    const h = await makeHarness();
+    const conversation = h.service.createConversation({}, { source: "feishu_group", sourceKey: "oc_ok" });
+    h.runner.scripts.set(conversation.id, {
+      questionRequest: { requestId: "q_im", questions: [{ id: "0", question: "用哪个方案？", options: ["A", "B"] }] },
+      finalText: "按方案执行完成",
+    });
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 帮我重构" }));
+    await h.waitFor(() => h.store.pendingConfirmations(conversation.id).length === 1);
+    const confirmation = h.store.pendingConfirmations(conversation.id)[0]!;
+    expect(confirmation.kind).toBe("question");
+    await h.waitFor(() => h.fake.messages.some((m) => JSON.stringify(m.content).includes("用哪个方案")));
+    // 直接回复文本作为答案
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 用 A 方案" }));
+    await h.waitFor(() => h.runner.records[0]?.questionReplies.length === 1);
+    expect(h.runner.records[0]?.questionReplies[0]?.answers).toEqual({ "0": { kind: "text", text: "用 A 方案" } });
+    await h.waitFor(() => h.fake.messages.filter((m) => m.kind === "replyCard").length >= 2);
+    await h.cleanup();
+  });
+});
+
+describe("reliability", () => {
+  it("restart recovers sending to unknown without resend", async () => {
+    const h = await makeHarness();
+    const conversation = h.service.createConversation({}, { source: "feishu_group", sourceKey: "oc_ok" });
+    h.store.insertOutbox({
+      id: "ob_legacy",
+      conversationId: conversation.id,
+      kind: "result",
+      payload: { chatId: "oc_ok", text: "遗留" },
+      status: "sending",
+      attempts: 1,
+      nextRunAt: 0,
+      externalMessageId: null,
+      lastError: null,
+      createdAt: 1000,
+    });
+    await h.gateway.stop();
+    await h.gateway.start();
+    expect(h.store.getOutbox("ob_legacy")?.status).toBe("unknown");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(h.fake.messages.filter((m) => JSON.stringify(m.content).includes("遗留"))).toHaveLength(0);
+    await h.cleanup();
+  });
+
+  it("artifacts in result become share links", async () => {
+    const h = await makeHarness();
+    const conversation = h.service.createConversation({}, { source: "feishu_group", sourceKey: "oc_ok" });
+    mkdirSync(join(conversation.workspacePath, "outbox"), { recursive: true });
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(join(conversation.workspacePath, "outbox", "周报.md"), "# 周报");
+    await h.fake.emitMessage(groupMessage());
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "replyCard"));
+    const result = h.fake.messages.find((m) => m.kind === "replyCard")!;
+    const content = JSON.stringify(result.content);
+    expect(content).toContain("周报.md");
+    expect(content).toContain("/api/v1/share/");
+    await h.cleanup();
+  });
+
+  it("unconfigured feishu stays disabled without crashing", async () => {
+    const h = await makeHarness({ secrets: false });
+    expect(h.gateway.status().enabled).toBe(false);
+    expect(h.gateway.status().connected).toBe(false);
+    await h.cleanup();
+  });
+});

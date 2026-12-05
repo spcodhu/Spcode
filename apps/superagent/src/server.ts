@@ -7,7 +7,7 @@
  * - 事实先落库，广播在事务后；客户端收提示拉权威快照。
  */
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReadStream, existsSync, rmSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
@@ -36,6 +36,7 @@ import {
   publicHost,
   RateLimiter,
 } from "./public-security.js";
+import { createShareLink } from "./share.js";
 import type { SuperAgentStore } from "./store.js";
 import type { TraceRecorder } from "./trace.js";
 
@@ -479,28 +480,18 @@ export class SuperAgentServer {
     const artifactShareMatch = pathname.match(/^\/api\/v1\/artifacts\/(ar_[A-Za-z0-9]+)\/share$/);
     if (artifactShareMatch && method === "POST") {
       if (!isOperator) return json(response, 403, { error: "需要 operator 角色", code: "FORBIDDEN" });
-      const artifact = this.options.store.getArtifact(artifactShareMatch[1]!);
-      if (!artifact) return json(response, 404, { error: "产物不存在", code: "NOT_FOUND" });
       const body = (await readBody(request)) as { ttlHours?: unknown };
       const ttlHours = Math.min(
         Math.max(Number(body.ttlHours ?? this.options.config.get().shareTtlHours) || 24, 1),
         720,
       );
-      const token = randomBytes(24).toString("base64url");
-      const link = {
-        id: `sl_${createHash("sha256").update(token).digest("hex").slice(0, 24)}`,
-        artifactId: artifact.id,
-        tokenHash: createHash("sha256").update(token).digest("hex"),
-        expiresAt: Date.now() + ttlHours * 3600_000,
-        revokedAt: null,
-        createdAt: Date.now(),
-      };
-      this.options.store.insertShareLink(link);
+      const link = createShareLink(this.options.store, artifactShareMatch[1]!, ttlHours);
+      if (!link) return json(response, 404, { error: "产物不存在", code: "NOT_FOUND" });
       const base = this.options.config.get().publicUrl || `http://${request.headers.host ?? "127.0.0.1"}`;
       return json(response, 201, {
         id: link.id,
-        token,
-        url: `${base}/api/v1/share/${token}`,
+        token: link.token,
+        url: `${base}/api/v1/share/${link.token}`,
         expiresAt: link.expiresAt,
       });
     }

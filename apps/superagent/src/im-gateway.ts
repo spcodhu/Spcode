@@ -1,0 +1,420 @@
+/**
+ * 飞书 IM Gateway：授权群 @ 与授权私聊 → 会话引擎；受理/结果/确认卡经 Outbox 可靠投递。
+ *
+ * - Gate 确定性授权（移植 isAuthorizedSource 语义）；未授权消息落 im_events 供一键加白。
+ * - 会话映射：普通群共享一个会话，话题群按 threadId 独立，私聊按 operator 持久。
+ * - 每轮最多两条 IM 消息（口语化受理 + 结果）；确认/提问另发卡并更新终态。
+ * - 全链 trace：im.inbound/im.gate/im.dedup 落 im_<eventId>，受理之后落轮次 trace。
+ */
+
+import type { Confirmation, Conversation, OutboxKind, Run, SuperAgentConfig } from "@spcode/shared/superagent";
+import {
+  feishuConversationTarget,
+  isAuthorizedGroupMessage,
+  isAuthorizedPrivateMessage,
+  newId,
+  prefixGroupMessage,
+} from "@spcode/superagent";
+import type { ConfigCenter } from "./config-center.js";
+import type { ConversationService, RunOutcome } from "./conversations.js";
+import type { FeishuApi, FeishuCardAction, FeishuInboundMessage } from "./integrations/feishu/api.js";
+import { LarkFeishuApi } from "./integrations/feishu/api.js";
+import { confirmationResolvedCard, fallbackAcceptedText, OutboxDispatcher } from "./integrations/feishu/outbox.js";
+import { createShareLink } from "./share.js";
+import type { SuperAgentStore } from "./store.js";
+import type { TraceRecorder } from "./trace.js";
+
+export interface ImGatewayDeps {
+  store: SuperAgentStore;
+  trace: TraceRecorder;
+  service: ConversationService;
+  config: () => SuperAgentConfig;
+  configCenter: ConfigCenter;
+  /** 口语化受理生成（assistant.compose）；失败回退模板 */
+  compose?: (instruction: string) => Promise<string | null>;
+  apiFactory?: (config: { appId: string; appSecret: string; botOpenId: string }) => Promise<FeishuApi>;
+  now?: () => number;
+}
+
+export class ImGateway {
+  private api: FeishuApi | null = null;
+  private dispatcher: OutboxDispatcher | null = null;
+  private connected = false;
+  private signature = "";
+  private starting = false;
+  /** 会话 → 最近触发消息：结果/确认卡回复到原消息（话题内聚） */
+  private readonly lastTrigger = new Map<string, string>();
+
+  constructor(private readonly deps: ImGatewayDeps) {}
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
+  }
+
+  private configSignature(): string {
+    const feishu = this.deps.configCenter.feishuConfig();
+    const config = this.deps.config();
+    return JSON.stringify([feishu, config.allowedChats, config.authorizedOperators]);
+  }
+
+  async start(): Promise<void> {
+    if (this.starting) return;
+    this.starting = true;
+    try {
+      const feishu = this.deps.configCenter.feishuConfig();
+      if (!feishu) {
+        this.connected = false;
+        return;
+      }
+      const factory = this.deps.apiFactory ?? ((config) => LarkFeishuApi.create(config));
+      const api = await factory(feishu);
+      api.onMessage((message) => this.handleMessage(message));
+      api.onCardAction((action) => this.handleCard(action));
+      await api.start();
+      this.api = api;
+      this.dispatcher = new OutboxDispatcher(this.deps.store, api, { trace: this.deps.trace });
+      this.dispatcher.start();
+      this.connected = true;
+      this.signature = this.configSignature();
+      console.info("[feishu] 长连接已建立");
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  async stop(): Promise<void> {
+    await this.dispatcher?.stop();
+    await this.api?.stop();
+    this.dispatcher = null;
+    this.api = null;
+    this.connected = false;
+  }
+
+  /** 配置/密钥变更后热重载（签名变化才重连）。 */
+  reload(): void {
+    if (this.configSignature() === this.signature) return;
+    void (async () => {
+      await this.stop();
+      await this.start();
+    })();
+  }
+
+  status(): Record<string, unknown> {
+    const feishu = this.deps.configCenter.feishuConfig();
+    return {
+      enabled: !!feishu,
+      connected: this.connected,
+      botOpenId: feishu?.botOpenId ?? null,
+      allowedChats: this.deps.config().allowedChats,
+      authorizedOperators: this.deps.config().authorizedOperators,
+      recentUnauthorized: this.deps.store.recentUnauthorized(20),
+    };
+  }
+
+  async test(chatId: string): Promise<{ ok: boolean; messageId?: string; error?: string }> {
+    if (!this.api) return { ok: false, error: "飞书未连接" };
+    try {
+      const messageId = await this.api.sendText(chatId, "Super Agent 连接测试 ✅");
+      return { ok: true, messageId };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 入站消息
+  // -------------------------------------------------------------------------
+
+  async handleMessage(message: FeishuInboundMessage): Promise<void> {
+    const config = this.deps.config();
+    const feishu = this.deps.configCenter.feishuConfig();
+    const enabled = !!feishu;
+    const text = message.text
+      .replace(/@_user_\d+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const imTraceId = `im_${message.eventId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 100)}`;
+    this.deps.trace.emit({
+      traceId: imTraceId,
+      stage: "im.inbound",
+      event: "received",
+      data: {
+        eventId: message.eventId,
+        messageId: message.messageId,
+        chatId: message.chatId,
+        chatType: message.chatType,
+        operatorOpenId: message.operatorOpenId,
+        mentions: message.mentions.map((mention) => mention.openId),
+        text,
+      },
+    });
+    if (!text) return;
+
+    const mentionedBot = message.mentions.some((mention) => mention.openId === feishu?.botOpenId);
+    const authorized =
+      message.chatType === "p2p"
+        ? isAuthorizedPrivateMessage({
+            enabled,
+            operatorId: message.operatorOpenId,
+            authorizedOperators: config.authorizedOperators,
+            fromBot: message.fromBot,
+          })
+        : isAuthorizedGroupMessage({
+            enabled,
+            chatId: message.chatId,
+            operatorId: message.operatorOpenId,
+            allowedChats: config.allowedChats,
+            authorizedOperators: config.authorizedOperators,
+            mentionedBot,
+            fromBot: message.fromBot,
+          });
+    this.deps.trace.emit({
+      traceId: imTraceId,
+      stage: "im.gate",
+      event: authorized ? "pass" : "deny",
+      level: authorized ? "info" : "warn",
+      data: {
+        enabled,
+        mentionedBot,
+        chatAllowed: config.allowedChats.includes(message.chatId),
+        operatorAllowed: config.authorizedOperators.includes(message.operatorOpenId),
+        fromBot: message.fromBot,
+        chatType: message.chatType,
+      },
+    });
+
+    // 去重（含未授权事件也落库，供一键加白观测）
+    const fresh = this.deps.store.insertImEvent({
+      eventId: message.eventId,
+      chatId: message.chatId,
+      operatorOpenId: message.operatorOpenId,
+      authorized,
+      snippet: text.slice(0, 120),
+      receivedAt: this.now(),
+    });
+    this.deps.trace.emit({ traceId: imTraceId, stage: "im.dedup", event: fresh ? "fresh" : "duplicate" });
+    if (!fresh) return;
+
+    if (!authorized) {
+      if (
+        enabled &&
+        mentionedBot &&
+        !message.fromBot &&
+        (config.allowedChats.length === 0 || config.authorizedOperators.length === 0)
+      ) {
+        await this.api
+          ?.replyText(
+            message.messageId,
+            "Super Agent 尚未配置授权群或授权操作人。请管理员在 Web 系统设置 → IM 集成中完成授权（最近未授权消息可一键加白）。",
+          )
+          .catch(() => {});
+      }
+      return;
+    }
+
+    const target = feishuConversationTarget({
+      chatId: message.chatId,
+      chatType: message.chatType,
+      operatorOpenId: message.operatorOpenId,
+      ...(message.threadId ? { threadId: message.threadId } : {}),
+    });
+    const conversation = this.deps.service.createConversation(
+      { title: text.slice(0, 40) },
+      { source: target.source, sourceKey: target.sourceKey },
+    );
+
+    // 待决提问：本条消息作为答案，不另起轮次
+    const pendingQuestion = this.deps.store
+      .pendingConfirmations(conversation.id)
+      .find((confirmation) => confirmation.kind === "question");
+    if (pendingQuestion) {
+      this.deps.service.decideConfirmation(
+        pendingQuestion.id,
+        { approved: true, answers: { "0": text } },
+        message.operatorOpenId,
+      );
+      this.enqueue("notice", conversation.id, {
+        chatId: message.chatId,
+        replyTo: message.messageId,
+        text: "收到，我继续处理。",
+        traceId: pendingQuestion.runId,
+      });
+      return;
+    }
+
+    const promptText = target.source === "feishu_group" ? prefixGroupMessage(text, message.operatorOpenId) : text;
+    this.lastTrigger.set(conversation.id, message.messageId);
+    const queued = this.deps.store.activeRuns(conversation.id).length > 0;
+    const { run } = this.deps.service.sendMessage(
+      conversation.id,
+      { text: promptText },
+      {
+        channel: "feishu",
+        operatorOpenId: message.operatorOpenId,
+      },
+    );
+    this.deps.store.upsertTraceIndex({
+      runId: run.id,
+      conversationId: conversation.id,
+      feishuEventId: message.eventId,
+      status: "queued",
+      startedAt: this.now(),
+      endedAt: null,
+      spanCount: 0,
+    });
+    this.deps.trace.emit({
+      traceId: run.id,
+      stage: "im.accept",
+      event: "accepted",
+      conversationId: conversation.id,
+      runId: run.id,
+      data: {
+        eventId: message.eventId,
+        chatId: message.chatId,
+        operatorOpenId: message.operatorOpenId,
+        imTraceId,
+        text,
+      },
+    });
+
+    // 口语化受理（模型生成，8s 超时回退模板）
+    let accepted: string | null = null;
+    if (this.deps.compose) {
+      accepted = await Promise.race([
+        this.deps
+          .compose(
+            `同事刚在飞书发来消息：「${text.slice(0, 200)}」。${queued ? "你正在忙上一条，这条会排队。" : ""}用一句简短、自然、口语化的中文回复表示收到并会处理，不要引号、不要 Markdown、不要提内部 ID 或术语。`,
+          )
+          .catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+      ]);
+    }
+    this.enqueue("ack", conversation.id, {
+      chatId: message.chatId,
+      replyTo: message.messageId,
+      text: accepted?.trim() || fallbackAcceptedText(queued),
+      traceId: run.id,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 卡片回调（确认裁决 / 提问选项）
+  // -------------------------------------------------------------------------
+
+  async handleCard(action: FeishuCardAction): Promise<void> {
+    const value = action.value;
+    const confirmationId = typeof value.confirmationId === "string" ? value.confirmationId : null;
+    if (!confirmationId) return;
+    if (value.action !== "confirmation.decide" && value.action !== "question.answer") return;
+    const confirmation = this.deps.store.getConfirmation(confirmationId);
+    if (confirmation?.status !== "pending") return;
+    const conversation = this.deps.store.getConversation(confirmation.conversationId);
+    if (!conversation) return;
+    const config = this.deps.config();
+    const chatId = conversation.sourceKey.split(":")[0]!;
+    const authorized =
+      conversation.source === "feishu_p2p"
+        ? config.authorizedOperators.includes(action.operatorOpenId)
+        : config.allowedChats.includes(chatId) && config.authorizedOperators.includes(action.operatorOpenId);
+    this.deps.trace.emit({
+      traceId: confirmation.runId,
+      stage: "im.card",
+      event: authorized ? "authorized" : "denied",
+      level: authorized ? "info" : "warn",
+      conversationId: conversation.id,
+      runId: confirmation.runId,
+      data: { confirmationId, operatorOpenId: action.operatorOpenId, action: value.action },
+    });
+    if (!authorized) return;
+    if (value.action === "confirmation.decide") {
+      this.deps.service.decideConfirmation(
+        confirmationId,
+        { approved: value.approved === "true" },
+        action.operatorOpenId,
+      );
+    } else {
+      this.deps.service.decideConfirmation(
+        confirmationId,
+        { approved: true, answers: { "0": String(value.answer ?? "") } },
+        action.operatorOpenId,
+      );
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 服务钩子 → IM 投递
+  // -------------------------------------------------------------------------
+
+  sendConfirmationCard(confirmation: Confirmation, conversation: Conversation): void {
+    if (conversation.source === "web") return;
+    this.enqueue(confirmation.kind === "question" ? "question" : "confirmation", conversation.id, {
+      chatId: conversation.sourceKey.split(":")[0],
+      replyTo: this.lastTrigger.get(conversation.id),
+      confirmationId: confirmation.id,
+      toolName: confirmation.payload.toolName,
+      risk: confirmation.payload.risk,
+      args: confirmation.payload.args,
+      questions: confirmation.payload.questions,
+      traceId: confirmation.runId,
+    });
+  }
+
+  updateConfirmationCard(confirmation: Confirmation, conversation: Conversation): void {
+    if (conversation.source === "web" || !confirmation.imMessageId) return;
+    this.enqueue("notice", conversation.id, {
+      chatId: conversation.sourceKey.split(":")[0],
+      updateMessageId: confirmation.imMessageId,
+      card: confirmationResolvedCard({
+        status: confirmation.status,
+        toolName: confirmation.payload.toolName,
+        decidedBy: confirmation.decidedBy,
+      }),
+      traceId: confirmation.runId,
+    });
+  }
+
+  sendResult(run: Run, conversation: Conversation, outcome: RunOutcome): void {
+    if (conversation.source === "web") return;
+    if (outcome.status === "cancelled") return;
+    const config = this.deps.config();
+    const links = outcome.artifacts
+      .map((artifact) => {
+        const link = createShareLink(this.deps.store, artifact.id, config.shareTtlHours);
+        return link ? { name: artifact.name, url: `${config.publicUrl || ""}/api/v1/share/${link.token}` } : null;
+      })
+      .filter((link): link is { name: string; url: string } => link !== null);
+    const detailUrl = config.publicUrl ? `${config.publicUrl}/?conversation=${conversation.id}` : undefined;
+    this.enqueue("result", conversation.id, {
+      chatId: conversation.sourceKey.split(":")[0],
+      replyTo: this.lastTrigger.get(conversation.id),
+      status: outcome.status,
+      text: outcome.status === "failed" ? `执行失败：${outcome.error ?? "未知错误"}` : outcome.text,
+      links,
+      ...(detailUrl ? { detailUrl } : {}),
+      traceId: run.id,
+    });
+  }
+
+  private enqueue(kind: OutboxKind, conversationId: string, payload: Record<string, unknown>): void {
+    const id = newId("ob");
+    this.deps.store.insertOutbox({
+      id,
+      conversationId,
+      kind,
+      payload,
+      status: "pending",
+      attempts: 0,
+      nextRunAt: 0,
+      externalMessageId: null,
+      lastError: null,
+      createdAt: this.now(),
+    });
+    this.deps.trace.emit({
+      traceId: typeof payload.traceId === "string" ? payload.traceId : `ob_${id}`,
+      stage: "outbox.enqueue",
+      event: kind,
+      conversationId,
+      data: { outboxId: id, kind },
+    });
+  }
+}

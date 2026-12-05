@@ -18,6 +18,7 @@ import { ConfigStore } from "./config.js";
 import { ConfigCenter } from "./config-center.js";
 import { ConversationService } from "./conversations.js";
 import { FakeSessionRunner } from "./fake-runner.js";
+import { ImGateway } from "./im-gateway.js";
 import { PiModelService } from "./model-service.js";
 import { SuperAgentServer } from "./server.js";
 import { NodeSessionRunner } from "./session-runner.js";
@@ -84,6 +85,7 @@ async function main(): Promise<void> {
   if (!existsSync(personaFile)) writeFileSync(personaFile, PERSONA, "utf8");
 
   let server: SuperAgentServer;
+  let gateway: ImGateway;
   const service = new ConversationService({
     store,
     trace,
@@ -92,7 +94,24 @@ async function main(): Promise<void> {
     runner,
     emit: (event) => server.broadcast(event),
     getGithubToken: () => configCenter.getSecret("SPCODE_GITHUB_TOKEN"),
-    // WP5 接线：onConfirmationCreated/onConfirmationResolved/onRunFinished → IM 卡片与结果
+    hooks: {
+      onConfirmationCreated: (confirmation, conversation) => gateway?.sendConfirmationCard(confirmation, conversation),
+      onConfirmationResolved: (confirmation, conversation) =>
+        gateway?.updateConfirmationCard(confirmation, conversation),
+      onRunFinished: (run, conversation, outcome) => gateway?.sendResult(run, conversation, outcome),
+    },
+  });
+
+  gateway = new ImGateway({
+    store,
+    trace,
+    service,
+    config: () => config.get(),
+    configCenter,
+    compose: async (instruction) => {
+      const result = await models.execute<{ text?: string }>({ type: "assistant.compose", payload: { instruction } });
+      return result?.text?.trim() || null;
+    },
   });
 
   server = new SuperAgentServer({
@@ -119,6 +138,11 @@ async function main(): Promise<void> {
         }
       : undefined,
     version: VERSION,
+    im: {
+      status: () => gateway.status(),
+      test: (chatId) => gateway.test(chatId),
+      reload: () => gateway.reload(),
+    },
     requestRestart: () => {
       console.info("[superagent] 管理端请求重启，专用退出码 75 触发进程管理器重建");
       process.exit(75);
@@ -132,6 +156,9 @@ async function main(): Promise<void> {
   for (const runId of store.pruneTraceIndex(Date.now() - retentionMs)) trace.removeTrace(runId);
 
   const { host, port } = await server.start();
+  await gateway.start().catch((error) => {
+    console.error(`[feishu] 启动失败（不影响 Web）：${error instanceof Error ? error.message : String(error)}`);
+  });
   const localUrl = `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`;
   console.info("┌──────────────────────────────────────────────────────────────");
   console.info(`│ Super Agent V2 已就绪（${VERSION}）`);
@@ -151,6 +178,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     console.info(`[superagent] 收到 ${signal}，优雅关机`);
     await server.stop().catch(() => {});
+    await gateway.stop().catch(() => {});
     await service.dispose().catch(() => {});
     await models.close().catch(() => {});
     store.close();
