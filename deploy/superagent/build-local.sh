@@ -6,6 +6,9 @@
 #     ./deploy/superagent/build-local.sh            # 构建 + 冒烟 + 登录 + 推送
 #   ... ./deploy/superagent/build-local.sh --no-push   # 只构建 + 冒烟
 #
+# ACR_REGISTRY=crpi-udqvlnf84scsyyhp.cn-wulanchabu.personal.cr.aliyuncs.com/spcode/spcode-dependencies ACR_NAMESPACE=spcode-dependencies ./deploy/superagent/build-local.sh
+#
+#
 # 依赖：docker（colima/OrbStack/Docker Desktop 均可）+ buildx；Apple Silicon 交叉构建 linux/amd64。
 # 代理：构建内下载（基础镜像由 daemon 拉取、lego 由 RUN 下载）默认走 host.docker.internal:7890（Clash）。
 #   Clash 仅监听 127.0.0.1 时，用 BUILD_PROXY 指向一个 0.0.0.0 中继（见 README §6）。
@@ -28,7 +31,7 @@ fi
 
 command -v docker >/dev/null || { echo "缺少 docker（brew install colima docker docker-buildx && colima start --vm-type vz --vz-rosetta）" >&2; exit 1; }
 
-echo "[build-local] 构建 linux/amd64 镜像：$IMAGE:latest（代理 $PROXY）"
+echo "[build-local] 构建 linux/amd64 镜像：${IMAGE}:latest（代理 ${PROXY}）"
 docker buildx build --platform linux/amd64 \
   --build-arg HTTP_PROXY="$PROXY" \
   --build-arg HTTPS_PROXY="$PROXY" \
@@ -55,5 +58,5 @@ echo "[build-local] 登录 ACR（输入 ACR 访问凭证用户名/密码，不�
 docker login "$ACR_REGISTRY"
 docker push "$IMAGE:latest"
 docker push "$IMAGE:sha-$SHA"
-echo "[build-local] 已推送：$IMAGE:latest 与 $IMAGE:sha-$SHA（回滚用）"
+echo "[build-local] 已推送：${IMAGE}:latest 与 ${IMAGE}:sha-${SHA}（回滚用）"
 echo "[build-local] 服务器部署：docker pull $IMAGE:latest 后按 deploy/superagent/README.md 一行 run"
