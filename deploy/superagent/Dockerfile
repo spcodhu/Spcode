@@ -1,5 +1,6 @@
-# syntax=docker/dockerfile:1
-# Super Agent V2 一体化镜像：CI 预构建完整镜像，服务器只 pull+run（零构建零下载）。
+# 不用 # syntax=docker/dockerfile:1 外部前端指令：它会强制从 Docker Hub 拉 dockerfile 前端镜像，
+# 国内网络下被 reset；docker 23+ 内置前端已支持本文件全部特性（含 RUN --mount=type=cache）。
+# Super Agent V2 一体化镜像：本机构建完整镜像推 ACR，服务器只 pull+run（零构建零下载）。
 # 构建发生在网络良好的 CI runner；npm 用 npmmirror，lego 由 CI 下载，服务器不接触 Docker Hub/GitHub。
 
 ARG NODE_BUILD_IMAGE=node:22.22.2-bookworm
