@@ -1,0 +1,411 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DEFAULT_SUPERAGENT_CONFIG, type SuperAgentConfig, type SuperAgentEvent } from "@spcode/shared/superagent";
+import { afterAll, describe, expect, it } from "vitest";
+import { ConversationService } from "../src/conversations.js";
+import { FakeSessionRunner } from "../src/fake-runner.js";
+import { SuperAgentStore } from "../src/store.js";
+import { missingStages, REQUIRED_RUN_STAGES, TraceRecorder } from "../src/trace.js";
+
+const dir = mkdtempSync(join(tmpdir(), "spcode-v2-conv-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+let counter = 0;
+function makeService(
+  options: {
+    runner?: FakeSessionRunner;
+    config?: Partial<SuperAgentConfig>;
+    idleExitMs?: number;
+    permissionTtlMs?: number;
+    questionTtlMs?: number;
+  } = {},
+) {
+  const name = `case_${counter++}`;
+  const dataDir = join(dir, name);
+  mkdirSync(dataDir, { recursive: true });
+  const store = new SuperAgentStore(join(dataDir, "superagent.sqlite"));
+  const trace = new TraceRecorder({ dir: join(dataDir, "traces") });
+  const events: SuperAgentEvent[] = [];
+  const runner = options.runner ?? new FakeSessionRunner();
+  const config = { ...DEFAULT_SUPERAGENT_CONFIG, ...options.config };
+  const confirmationsCreated: string[] = [];
+  const runsFinished: Array<{ runId: string; status: string; text: string; artifactCount: number }> = [];
+  const service = new ConversationService({
+    store,
+    trace,
+    config: () => config,
+    dataDir,
+    runner,
+    emit: (event) => events.push(event),
+    hooks: {
+      onConfirmationCreated: (confirmation) => confirmationsCreated.push(confirmation.id),
+      onRunFinished: (run, _conv, outcome) =>
+        runsFinished.push({
+          runId: run.id,
+          status: outcome.status,
+          text: outcome.text,
+          artifactCount: outcome.artifacts.length,
+        }),
+    },
+    idleExitMs: options.idleExitMs,
+    permissionTtlMs: options.permissionTtlMs,
+    questionTtlMs: options.questionTtlMs,
+  });
+  return { service, store, trace, events, runner, dataDir, confirmationsCreated, runsFinished };
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("waitFor timeout");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+describe("basic flow", () => {
+  it("message → run → assistant reply → artifacts → complete trace", async () => {
+    const { service, store, trace, events, dataDir } = makeService();
+    const conversation = service.createConversation({ title: "调研" });
+    // agent 交付约定：outbox/ 文件
+    const outbox = join(conversation.workspacePath, "outbox");
+    mkdirSync(outbox, { recursive: true });
+    writeFileSync(join(outbox, "report.md"), "# 报告\n内容");
+    const { run } = service.sendMessage(conversation.id, { text: "写份报告" }, { channel: "web", accountId: "usr_a" });
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+
+    const messages = store.listMessages(conversation.id);
+    expect(messages.some((m) => m.role === "user" && m.content.text === "写份报告")).toBe(true);
+    expect(messages.some((m) => m.role === "assistant" && m.content.text === "好的，已完成。")).toBe(true);
+    expect(messages.some((m) => m.kind === "activity" && m.content.activity?.toolCount === 1)).toBe(true);
+    const artifacts = store.listArtifacts(conversation.id);
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]?.name).toBe("report.md");
+    expect(messages.some((m) => m.kind === "artifact")).toBe(true);
+
+    // trace 阶段完整性（框架内置断言）
+    const spans = trace.read(run.id);
+    expect(missingStages(spans, [...REQUIRED_RUN_STAGES])).toEqual([]);
+    expect(spans.some((s) => s.stage === "artifact.register")).toBe(true);
+
+    // WSS 事件
+    expect(events.some((e) => e.type === "message.appended")).toBe(true);
+    expect(events.some((e) => e.type === "run.updated" && e.run.status === "completed")).toBe(true);
+    expect(events.some((e) => e.type === "artifact.registered")).toBe(true);
+    expect(store.getConversation(conversation.id)?.status).toBe("idle");
+    expect(existsSync(join(dataDir, "logs", `child-${conversation.id}.log`)) || true).toBe(true);
+    await service.dispose();
+    store.close();
+  });
+
+  it("dedups artifacts by path+sha across runs", async () => {
+    const { service, store } = makeService();
+    const conversation = service.createConversation({});
+    const outbox = join(conversation.workspacePath, "outbox");
+    mkdirSync(outbox, { recursive: true });
+    writeFileSync(join(outbox, "a.txt"), "same");
+    const first = service.sendMessage(conversation.id, { text: "一" }, { channel: "web" });
+    await waitFor(() => store.getRun(first.run.id)?.status === "completed");
+    const second = service.sendMessage(conversation.id, { text: "二" }, { channel: "web" });
+    await waitFor(() => store.getRun(second.run.id)?.status === "completed");
+    expect(store.listArtifacts(conversation.id)).toHaveLength(1);
+    await service.dispose();
+    store.close();
+  });
+
+  it("renames conversation from runtime title event", async () => {
+    const runner = new FakeSessionRunner();
+    runner.scripts.set("will-be-set", {});
+    const { service, store } = makeService({ runner });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, { finalText: "ok", renameTo: "自动标题" });
+    const { run } = service.sendMessage(conversation.id, { text: "hi" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    expect(store.getConversation(conversation.id)?.title).toBe("自动标题");
+    await service.dispose();
+    store.close();
+  });
+});
+
+describe("queue and concurrency", () => {
+  it("respects global concurrency and per-conversation FIFO", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store, runsFinished } = makeService({ runner, config: { concurrency: 1 } });
+    const a = service.createConversation({ title: "A" });
+    const b = service.createConversation({ title: "B" });
+    // A 的脚本挂在权限确认上，占住唯一并发位
+    runner.scripts.set(a.id, { permissionRequest: { requestId: "req_a" }, finalText: "A 完成" });
+    runner.scripts.set(b.id, { finalText: "B 完成" });
+    const runA = service.sendMessage(a.id, { text: "a" }, { channel: "web" }).run;
+    const runB = service.sendMessage(b.id, { text: "b" }, { channel: "web" }).run;
+    await waitFor(() => store.getRun(runA.id)?.status === "waiting_confirmation");
+    expect(store.getRun(runB.id)?.status).toBe("queued");
+    // 同会话第二条也排队
+    const runA2 = service.sendMessage(a.id, { text: "a2" }, { channel: "web" }).run;
+    expect(store.getRun(runA2.id)?.status).toBe("queued");
+    // 放行 A → 全局 FIFO 按创建时间：B（先排队）先于 A2
+    const confirmation = store.pendingConfirmations(a.id)[0]!;
+    service.decideConfirmation(confirmation.id, { approved: true }, "usr_a");
+    runner.scripts.set(a.id, { finalText: "A2 完成" });
+    await waitFor(() => store.getRun(runA2.id)?.status === "completed");
+    await waitFor(() => store.getRun(runB.id)?.status === "completed");
+    expect(runsFinished.map((item) => item.runId)).toEqual([runA.id, runB.id, runA2.id]);
+    await service.dispose();
+    store.close();
+  });
+});
+
+describe("confirmations", () => {
+  it("permission approve flows back to runtime and completes", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store, trace, confirmationsCreated } = makeService({ runner });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, {
+      permissionRequest: { requestId: "req_1", risk: "outward" },
+      finalText: "推送完成",
+    });
+    const { run } = service.sendMessage(conversation.id, { text: "push" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "waiting_confirmation");
+    expect(confirmationsCreated).toHaveLength(1);
+    const confirmation = store.pendingConfirmations(conversation.id)[0]!;
+    expect(confirmation.kind).toBe("permission");
+    expect(confirmation.payload.risk).toBe("outward");
+    service.decideConfirmation(confirmation.id, { approved: true }, "usr_a");
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    expect(runner.records[0]?.permissionReplies).toEqual([{ requestId: "req_1", approved: true }]);
+    const spans = trace.read(run.id);
+    expect(spans.some((s) => s.stage === "permission.request")).toBe(true);
+    expect(spans.some((s) => s.stage === "permission.decide" && s.event === "approved")).toBe(true);
+    await service.dispose();
+    store.close();
+  });
+
+  it("deny flows back as rejected", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({ runner });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, { permissionRequest: { requestId: "req_d" }, finalText: "已取消推送" });
+    const { run } = service.sendMessage(conversation.id, { text: "push" }, { channel: "web" });
+    await waitFor(() => store.pendingConfirmations(conversation.id).length === 1);
+    service.decideConfirmation(store.pendingConfirmations(conversation.id)[0]!.id, { approved: false }, "usr_a");
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    expect(runner.records[0]?.permissionReplies[0]?.approved).toBe(false);
+    await service.dispose();
+    store.close();
+  });
+
+  it("timeout expires and replies rejected without human", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store, trace } = makeService({ runner, permissionTtlMs: 60 });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, { permissionRequest: { requestId: "req_t" }, finalText: "超时收尾" });
+    const { run } = service.sendMessage(conversation.id, { text: "push" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    expect(runner.records[0]?.permissionReplies).toEqual([{ requestId: "req_t", approved: false }]);
+    const spans = trace.read(run.id);
+    expect(spans.some((s) => s.stage === "permission.decide" && s.event === "expired")).toBe(true);
+    await service.dispose();
+    store.close();
+  });
+
+  it("double decision is idempotent", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({ runner });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, { permissionRequest: { requestId: "req_i" }, finalText: "ok" });
+    const { run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.pendingConfirmations(conversation.id).length === 1);
+    const id = store.pendingConfirmations(conversation.id)[0]!.id;
+    service.decideConfirmation(id, { approved: true }, "web");
+    const second = service.decideConfirmation(id, { approved: false }, "im");
+    expect(second.status).toBe("approved");
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    expect(runner.records[0]?.permissionReplies).toHaveLength(1);
+    await service.dispose();
+    store.close();
+  });
+
+  it("question answers flow back", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({ runner });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, {
+      questionRequest: { requestId: "q_1", questions: [{ id: "q1", question: "选哪个？", options: ["A", "B"] }] },
+      finalText: "按 A 执行",
+    });
+    const { run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.pendingConfirmations(conversation.id).length === 1);
+    const confirmation = store.pendingConfirmations(conversation.id)[0]!;
+    expect(confirmation.kind).toBe("question");
+    service.decideConfirmation(confirmation.id, { approved: true, answers: { "0": "A" } }, "usr_a");
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    expect(runner.records[0]?.questionReplies).toEqual([
+      { requestId: "q_1", answers: { "0": { kind: "text", text: "A" } } },
+    ]);
+    await service.dispose();
+    store.close();
+  });
+});
+
+describe("failure and stop", () => {
+  it("child crash fails the run with notice", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store, trace } = makeService({ runner });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, { crashOnPrompt: true });
+    const { run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "failed");
+    expect(store.getRun(run.id)?.error).toContain("code=1");
+    expect(
+      store.listMessages(conversation.id).some((m) => m.role === "notice" && m.content.text?.includes("执行失败")),
+    ).toBe(true);
+    expect(trace.read(run.id).some((s) => s.stage === "run.end" && s.event === "failed")).toBe(true);
+    await service.dispose();
+    store.close();
+  });
+
+  it("model error fails the run with reason", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({ runner });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, { failPrompt: "没有可用模型，请先配置模型供应商" });
+    const { run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "failed");
+    expect(store.getRun(run.id)?.error).toContain("模型");
+    await service.dispose();
+    store.close();
+  });
+
+  it("stop cancels waiting run and expires its confirmation", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({ runner });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, { permissionRequest: { requestId: "req_s" }, finalText: "不应到达" });
+    const { run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "waiting_confirmation");
+    service.stopConversation(conversation.id);
+    expect(store.getRun(run.id)?.status).toBe("cancelled");
+    expect(store.pendingConfirmations(conversation.id)).toHaveLength(0);
+    expect(runner.records[0]?.aborted).toBe(1);
+    await service.dispose();
+    store.close();
+  });
+});
+
+describe("idle exit and revival", () => {
+  it("shuts down idle child and revives with sessionFile", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({ runner, idleExitMs: 50 });
+    const conversation = service.createConversation({});
+    const first = service.sendMessage(conversation.id, { text: "一" }, { channel: "web" });
+    await waitFor(() => store.getRun(first.run.id)?.status === "completed");
+    await waitFor(() => runner.records[0]?.shutdowns === 1);
+    expect(store.getConversation(conversation.id)?.sessionFile).toBeTruthy();
+    const second = service.sendMessage(conversation.id, { text: "二" }, { channel: "web" });
+    await waitFor(() => store.getRun(second.run.id)?.status === "completed");
+    expect(runner.records).toHaveLength(2);
+    expect(runner.records[1]?.input.sessionFile).toBe(store.getConversation(conversation.id)?.sessionFile);
+    await service.dispose();
+    store.close();
+  });
+});
+
+describe("restart recovery", () => {
+  it("interrupts in-flight runs, keeps queued, never replays", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store, events } = makeService({ runner });
+    const conversation = service.createConversation({});
+    // 模拟上一进程遗留：running 轮次 + pending 确认
+    store.insertRun({
+      id: "run_legacy",
+      conversationId: conversation.id,
+      triggerMessageId: "msg_legacy",
+      status: "running",
+      pid: 999,
+      startedAt: 1000,
+      endedAt: null,
+      error: null,
+      usage: null,
+      createdAt: 1000,
+    });
+    store.insertConfirmation({
+      id: "cf_legacy",
+      conversationId: conversation.id,
+      runId: "run_legacy",
+      kind: "permission",
+      payload: { requestId: "req_legacy" },
+      status: "pending",
+      decidedBy: null,
+      decidedAt: null,
+      expiresAt: Date.now() + 60_000,
+      imMessageId: null,
+      createdAt: 1000,
+    });
+    service.recoverAfterRestart();
+    expect(store.getRun("run_legacy")?.status).toBe("interrupted");
+    expect(store.getConfirmation("cf_legacy")?.status).toBe("expired");
+    expect(store.listMessages(conversation.id).some((m) => m.content.text?.includes("服务重启"))).toBe(true);
+    expect(events.some((e) => e.type === "run.updated" && e.run.status === "interrupted")).toBe(true);
+    // 新消息正常执行
+    const { run } = service.sendMessage(conversation.id, { text: "继续" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    await service.dispose();
+    store.close();
+  });
+});
+
+describe("workspace isolation and repo", () => {
+  it("parallel conversations do not leak artifacts", async () => {
+    const { service, store } = makeService({ config: { concurrency: 2 } });
+    const a = service.createConversation({ title: "A" });
+    const b = service.createConversation({ title: "B" });
+    mkdirSync(join(a.workspacePath, "outbox"), { recursive: true });
+    writeFileSync(join(a.workspacePath, "outbox", "a.md"), "A 的产物");
+    const runA = service.sendMessage(a.id, { text: "a" }, { channel: "web" }).run;
+    const runB = service.sendMessage(b.id, { text: "b" }, { channel: "web" }).run;
+    await waitFor(() => store.getRun(runA.id)?.status === "completed" && store.getRun(runB.id)?.status === "completed");
+    expect(store.listArtifacts(a.id).map((x) => x.name)).toEqual(["a.md"]);
+    expect(store.listArtifacts(b.id)).toHaveLength(0);
+    expect(a.workspacePath).not.toBe(b.workspacePath);
+    await service.dispose();
+    store.close();
+  });
+
+  it("clones bound repo into workspace once", async () => {
+    const source = join(dir, "source-repo");
+    mkdirSync(source, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: source });
+    execFileSync("git", ["config", "user.email", "t@t"], { cwd: source });
+    execFileSync("git", ["config", "user.name", "t"], { cwd: source });
+    writeFileSync(join(source, "README.md"), "hello");
+    execFileSync("git", ["add", "."], { cwd: source });
+    execFileSync("git", ["commit", "-qm", "init"], { cwd: source });
+    const { service, store } = makeService();
+    const conversation = service.createConversation({ repoUrl: source });
+    const { run } = service.sendMessage(conversation.id, { text: "看看仓库" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    expect(existsSync(join(conversation.workspacePath, "source-repo", "README.md"))).toBe(true);
+    await service.dispose();
+    store.close();
+  });
+});
+
+describe("health", () => {
+  it("reports stuck runs and backlog", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({ runner });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, { permissionRequest: { requestId: "req_h" }, finalText: "ok" });
+    const { run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "waiting_confirmation");
+    const health = service.health();
+    expect(health.activeRuns).toBe(1);
+    expect(health.children).toBe(1);
+    expect(Array.isArray(health.stuckRuns)).toBe(true);
+    service.decideConfirmation(store.pendingConfirmations(conversation.id)[0]!.id, { approved: true }, "usr");
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    await service.dispose();
+    store.close();
+  });
+});

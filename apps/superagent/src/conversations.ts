@@ -1,0 +1,1142 @@
+/**
+ * 会话引擎：消息 → 轮次队列 → 子进程执行 → 确认裁决 → 产物注册 → 结果落库。
+ *
+ * 不变量：
+ * - 每会话同时最多一个 active Run；新消息 FIFO 排队；全局并发受 config.concurrency 限制。
+ * - 事实先落库（消息/轮次/确认/产物），WSS 与 IM 投递都在事务提交后。
+ * - 权限/提问上抛为 Confirmation（Web+IM 双端裁决），绝不自动拒绝；超时按拒绝/未答收尾。
+ * - 每个边界默认落 trace（框架内置，联调不补日志）。
+ */
+
+import { existsSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import type { HostEvent, ModelRef, QuestionAnswers } from "@spcode/shared";
+import type {
+  Artifact,
+  Confirmation,
+  ConfirmationDecisionInput,
+  Conversation,
+  ConversationPatchInput,
+  ConversationSource,
+  CreateConversationInput,
+  Message,
+  MessageOrigin,
+  Run,
+  RunStatus,
+  RunUsage,
+  SendMessageInput,
+  SuperAgentConfig,
+  SuperAgentEvent,
+} from "@spcode/shared/superagent";
+import {
+  assertConversationOperable,
+  deriveConversationStatus,
+  expireConfirmation,
+  newId,
+  nextRunStatus,
+  resolveConfirmation,
+} from "@spcode/superagent";
+import type { ImageAttachment, SessionHandle, SessionRunner } from "./session-runner.js";
+import type { SuperAgentStore } from "./store.js";
+import type { TraceRecorder } from "./trace.js";
+import { cloneRepo, ensureWorkspace, saveUploads, scanOutbox } from "./workspace.js";
+
+export interface RunOutcome {
+  status: RunStatus;
+  text: string;
+  artifacts: Artifact[];
+  error?: string;
+  usage?: RunUsage | null;
+}
+
+export interface ServiceHooks {
+  onConfirmationCreated?: (confirmation: Confirmation, conversation: Conversation) => void;
+  onConfirmationResolved?: (confirmation: Confirmation, conversation: Conversation) => void;
+  onRunFinished?: (run: Run, conversation: Conversation, outcome: RunOutcome) => void;
+}
+
+export interface ServiceDeps {
+  store: SuperAgentStore;
+  trace: TraceRecorder;
+  config: () => SuperAgentConfig;
+  dataDir: string;
+  runner: SessionRunner;
+  emit?: (event: SuperAgentEvent) => void;
+  hooks?: ServiceHooks;
+  getGithubToken?: () => string | undefined;
+  now?: () => number;
+  idleExitMs?: number;
+  permissionTtlMs?: number;
+  questionTtlMs?: number;
+  stuckThresholdMs?: number;
+}
+
+interface RunAccum {
+  text: string;
+  toolCount: number;
+  startedAt: number;
+  lastEventAt: number;
+  usage: RunUsage;
+  error?: string;
+  cancelled?: boolean;
+  deltaBuffer: string;
+  flushTimer?: NodeJS.Timeout;
+}
+
+interface ChildEntry {
+  handle: SessionHandle;
+  idleTimer?: NodeJS.Timeout;
+}
+
+const PERMISSION_TTL_MS = 10 * 60_000;
+const QUESTION_TTL_MS = 30 * 60_000;
+const STUCK_THRESHOLD_MS = 10 * 60_000;
+const MAX_TEXT = 200_000;
+
+export class ConversationService {
+  readonly store: SuperAgentStore;
+  private readonly trace: TraceRecorder;
+  private readonly deps: ServiceDeps;
+  private readonly children = new Map<string, ChildEntry>();
+  private readonly accum = new Map<string, RunAccum>();
+  private readonly confirmationTimers = new Map<string, NodeJS.Timeout>();
+  private readonly starting = new Set<string>();
+  private disposed = false;
+
+  constructor(deps: ServiceDeps) {
+    this.deps = deps;
+    this.store = deps.store;
+    this.trace = deps.trace;
+  }
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
+  }
+
+  private emit(event: SuperAgentEvent): void {
+    try {
+      this.deps.emit?.(event);
+    } catch {
+      // 广播失败不影响事实
+    }
+  }
+
+  private conversationOrThrow(id: string): Conversation {
+    const conversation = this.store.getConversation(id);
+    if (!conversation) throw new Error("会话不存在");
+    assertConversationOperable(conversation);
+    return conversation;
+  }
+
+  private summary(conversation: Conversation) {
+    const list = this.store.listConversations({ limit: 500 });
+    return (
+      list.find((item) => item.id === conversation.id) ?? {
+        id: conversation.id,
+        title: conversation.title,
+        source: conversation.source,
+        sourceKey: conversation.sourceKey,
+        status: conversation.status,
+        modelProvider: conversation.modelProvider,
+        modelId: conversation.modelId,
+        permissionMode: conversation.permissionMode,
+        repoUrl: conversation.repoUrl,
+        createdAt: conversation.createdAt,
+        lastActiveAt: conversation.lastActiveAt,
+        lastMessagePreview: null,
+      }
+    );
+  }
+
+  private refreshStatus(conversationId: string): void {
+    const statuses = this.store.activeRuns(conversationId).map((run) => run.status);
+    const status = deriveConversationStatus(statuses);
+    this.store.updateConversation(conversationId, { status, lastActiveAt: this.now() });
+    const conversation = this.store.getConversation(conversationId);
+    if (conversation) this.emit({ type: "conversation.updated", conversation: this.summary(conversation) });
+  }
+
+  // -------------------------------------------------------------------------
+  // 会话生命周期
+  // -------------------------------------------------------------------------
+
+  createConversation(
+    input: CreateConversationInput,
+    options: { source?: ConversationSource; sourceKey?: string; ownerAccountId?: string | null } = {},
+  ): Conversation {
+    const source = options.source ?? "web";
+    const id = newId("cv");
+    const sourceKey = options.sourceKey ?? id;
+    const existing = this.store.getConversationBySourceKey(source, sourceKey);
+    if (existing) return existing;
+    const config = this.deps.config();
+    const workspacePath = ensureWorkspace(this.deps.dataDir, id);
+    const now = this.now();
+    const conversation: Conversation = {
+      id,
+      title: input.title ?? "新会话",
+      source,
+      sourceKey,
+      workspacePath,
+      repoUrl: input.repoUrl ?? null,
+      repoBranch: input.repoBranch ?? null,
+      modelProvider: input.modelProvider ?? config.defaultModel?.provider ?? null,
+      modelId: input.modelId ?? config.defaultModel?.modelId ?? null,
+      permissionMode: "auto",
+      status: "idle",
+      sessionFile: null,
+      ownerAccountId: options.ownerAccountId ?? null,
+      createdAt: now,
+      lastActiveAt: now,
+      deletedAt: null,
+    };
+    this.store.insertConversation(conversation);
+    this.trace.emit({
+      traceId: id,
+      stage: "conversation.create",
+      event: "created",
+      conversationId: id,
+      data: { source, sourceKey, workspacePath, repoUrl: conversation.repoUrl },
+    });
+    this.emit({ type: "conversation.created", conversation: this.summary(conversation) });
+    return conversation;
+  }
+
+  patchConversation(id: string, patch: ConversationPatchInput): Conversation {
+    const conversation = this.conversationOrThrow(id);
+    this.store.updateConversation(id, {
+      ...(patch.title === undefined ? {} : { title: patch.title }),
+      ...(patch.modelProvider === undefined ? {} : { modelProvider: patch.modelProvider }),
+      ...(patch.modelId === undefined ? {} : { modelId: patch.modelId }),
+      ...(patch.permissionMode === undefined ? {} : { permissionMode: patch.permissionMode }),
+      ...(patch.repoUrl === undefined ? {} : { repoUrl: patch.repoUrl }),
+      ...(patch.repoBranch === undefined ? {} : { repoBranch: patch.repoBranch }),
+    });
+    this.trace.emit({
+      traceId: id,
+      stage: "conversation.patch",
+      event: "updated",
+      conversationId: id,
+      data: { ...patch },
+    });
+    const updated = this.conversationOrThrow(id);
+    this.emit({ type: "conversation.updated", conversation: this.summary(updated) });
+    return updated;
+  }
+
+  stopConversation(id: string): void {
+    this.conversationOrThrow(id);
+    const active = this.store.activeRuns(id);
+    const child = this.children.get(id);
+    for (const run of active) {
+      if (run.status === "queued") {
+        this.store.updateRun(run.id, { status: "cancelled", endedAt: this.now() });
+        this.trace.emit({ traceId: run.id, stage: "run.end", event: "cancelled", conversationId: id, runId: run.id });
+        this.emit({ type: "run.updated", conversationId: id, run: this.store.getRun(run.id)! });
+        continue;
+      }
+      const accum = this.accum.get(run.id);
+      if (accum) accum.cancelled = true;
+      this.store.updateRun(run.id, { status: "cancelled", endedAt: this.now() });
+      for (const confirmation of this.store.pendingConfirmations(id)) {
+        if (confirmation.runId !== run.id) continue;
+        this.store.updateConfirmation(confirmation.id, { status: "expired", decidedAt: this.now() });
+        this.clearConfirmationTimer(confirmation.id);
+        this.emit({
+          type: "confirmation.resolved",
+          conversationId: id,
+          confirmationId: confirmation.id,
+          status: "expired",
+          decidedBy: null,
+        });
+      }
+      this.trace.emit({ traceId: run.id, stage: "run.end", event: "cancelled", conversationId: id, runId: run.id });
+      this.emit({ type: "run.updated", conversationId: id, run: this.store.getRun(run.id)! });
+    }
+    if (child) void child.handle.abort();
+    this.refreshStatus(id);
+  }
+
+  deleteConversation(id: string): void {
+    this.stopConversation(id);
+    this.store.updateConversation(id, { deletedAt: this.now() });
+    this.trace.emit({ traceId: id, stage: "conversation.delete", event: "deleted", conversationId: id });
+    this.emit({ type: "conversation.deleted", conversationId: id });
+  }
+
+  // -------------------------------------------------------------------------
+  // 消息与轮次
+  // -------------------------------------------------------------------------
+
+  sendMessage(conversationId: string, input: SendMessageInput, origin: MessageOrigin): { message: Message; run: Run } {
+    const conversation = this.conversationOrThrow(conversationId);
+    const now = this.now();
+    const attachments = input.attachments?.length
+      ? saveUploads(conversation.workspacePath, conversationId, input.attachments)
+      : [];
+    const message: Message = {
+      id: newId("msg"),
+      conversationId,
+      role: "user",
+      kind: "text",
+      content: { text: input.text, ...(attachments.length ? { attachments } : {}) },
+      origin,
+      runId: null,
+      createdAt: now,
+    };
+    const run: Run = {
+      id: newId("run"),
+      conversationId,
+      triggerMessageId: message.id,
+      status: "queued",
+      pid: null,
+      startedAt: null,
+      endedAt: null,
+      error: null,
+      usage: null,
+      createdAt: now,
+    };
+    message.runId = run.id;
+    this.store.transaction(() => {
+      this.store.insertMessage(message);
+      this.store.insertRun(run);
+      this.store.updateConversation(conversationId, { lastActiveAt: now });
+    });
+    this.trace.emit({
+      traceId: run.id,
+      stage: "message.persist",
+      event: "user_message",
+      conversationId,
+      runId: run.id,
+      data: { messageId: message.id, text: input.text, attachmentCount: attachments.length, origin },
+    });
+    this.trace.emit({
+      traceId: run.id,
+      stage: "run.queue",
+      event: "queued",
+      conversationId,
+      runId: run.id,
+      data: { position: this.store.activeRuns(conversationId).length },
+    });
+    this.emit({ type: "message.appended", conversationId, message });
+    this.emit({ type: "run.updated", conversationId, run });
+    this.refreshStatus(conversationId);
+    this.pump();
+    return { message, run };
+  }
+
+  /** 全局并发调度：FIFO 领取 queued 轮次，同会话互斥。 */
+  private pump(): void {
+    if (this.disposed) return;
+    const config = this.deps.config();
+    const active = this.store.activeRuns();
+    let busy = active.filter((run) => run.status !== "queued").length;
+    for (const run of active) {
+      if (busy >= config.concurrency) break;
+      if (run.status !== "queued" || this.starting.has(run.id)) continue;
+      const siblings = this.store.activeRuns(run.conversationId);
+      if (siblings.some((other) => other.id !== run.id && other.status !== "queued")) continue;
+      this.starting.add(run.id);
+      busy += 1;
+      void this.startRun(run).finally(() => this.starting.delete(run.id));
+    }
+  }
+
+  private async startRun(run: Run): Promise<void> {
+    const conversation = this.store.getConversation(run.conversationId);
+    if (!conversation || conversation.deletedAt !== null) {
+      this.store.updateRun(run.id, { status: "cancelled", endedAt: this.now() });
+      return;
+    }
+    const now = this.now();
+    this.store.updateRun(run.id, { status: "running", startedAt: now });
+    this.accum.set(run.id, {
+      text: "",
+      toolCount: 0,
+      startedAt: now,
+      lastEventAt: now,
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: 0, turns: 0 },
+      deltaBuffer: "",
+    });
+    this.trace.emit({
+      traceId: run.id,
+      stage: "run.start",
+      event: "start",
+      conversationId: run.conversationId,
+      runId: run.id,
+    });
+    this.emit({ type: "run.updated", conversationId: run.conversationId, run: this.store.getRun(run.id)! });
+    this.refreshStatus(run.conversationId);
+
+    const trigger = this.store.listMessages(run.conversationId).find((message) => message.id === run.triggerMessageId);
+    let text = trigger?.content.text ?? "";
+    const images: ImageAttachment[] = [];
+    for (const attachment of trigger?.content.attachments ?? []) {
+      if (attachment.mimeType.startsWith("image/") && attachment.url) {
+        // 上传已落盘 uploads/；读回 base64 随 prompt 传给引擎
+        const fileName = decodeURIComponent(attachment.url.split("/").pop() ?? "");
+        try {
+          const data = readFileSync(join(conversation.workspacePath, "uploads", fileName)).toString("base64");
+          images.push({ name: attachment.name, mimeType: attachment.mimeType, data });
+        } catch {
+          text += `\n\n[图片附件读取失败] ${attachment.name}`;
+        }
+      } else if (attachment.url) {
+        text += `\n\n[上传文件] ${attachment.name}（工作区 uploads/ 下）`;
+      }
+    }
+
+    try {
+      if (conversation.repoUrl) {
+        const name = basename(conversation.repoUrl.replace(/\.git$/, "").replace(/\/+$/, "")) || "repo";
+        if (!existsSync(join(conversation.workspacePath, name))) {
+          const span = this.trace.startSpan({
+            traceId: run.id,
+            stage: "repo.clone",
+            event: "start",
+            conversationId: run.conversationId,
+            runId: run.id,
+            data: { repoUrl: conversation.repoUrl, branch: conversation.repoBranch },
+          });
+          try {
+            await cloneRepo(
+              conversation.workspacePath,
+              conversation.repoUrl,
+              conversation.repoBranch,
+              this.deps.getGithubToken?.(),
+            );
+            span.end("cloned");
+          } catch (error) {
+            span.end("failed", { error: String(error) }, "error");
+            throw error;
+          }
+        }
+      }
+      const child = await this.ensureChild(conversation, run.id);
+      this.store.updateRun(run.id, { pid: child.handle.pid });
+      this.trace.emit({
+        traceId: run.id,
+        stage: "session.open",
+        event: child.reused ? "reused" : "created",
+        conversationId: run.conversationId,
+        runId: run.id,
+        data: {
+          pid: child.handle.pid,
+          sessionFile: child.handle.sessionFile(),
+          permissionMode: conversation.permissionMode,
+        },
+      });
+      const promptSpan = this.trace.startSpan({
+        traceId: run.id,
+        stage: "prompt.send",
+        event: "send",
+        conversationId: run.conversationId,
+        runId: run.id,
+        data: { text },
+      });
+      await child.handle.prompt(text, images.length ? images : undefined);
+      promptSpan.end("settled");
+      await this.finishRun(run.id, "completed");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const accum = this.accum.get(run.id);
+      await this.finishRun(run.id, accum?.cancelled ? "cancelled" : "failed", message);
+    }
+  }
+
+  private async ensureChild(
+    conversation: Conversation,
+    runId: string,
+  ): Promise<{ handle: SessionHandle; reused: boolean }> {
+    const existing = this.children.get(conversation.id);
+    if (existing?.handle.isAlive()) {
+      if (existing.idleTimer) {
+        clearTimeout(existing.idleTimer);
+        existing.idleTimer = undefined;
+      }
+      this.trace.emit({
+        traceId: runId,
+        stage: "child.spawn",
+        event: "reused",
+        conversationId: conversation.id,
+        runId,
+        data: { pid: existing.handle.pid },
+      });
+      return { handle: existing.handle, reused: true };
+    }
+    const config = this.deps.config();
+    const model: ModelRef | null =
+      conversation.modelProvider && conversation.modelId
+        ? { provider: conversation.modelProvider, modelId: conversation.modelId }
+        : null;
+    const spawnSpan = this.trace.startSpan({
+      traceId: runId,
+      stage: "child.spawn",
+      event: "fork",
+      conversationId: conversation.id,
+      runId,
+      data: { workspacePath: conversation.workspacePath, model, permissionMode: conversation.permissionMode },
+    });
+    const handle = await this.deps.runner.start(
+      {
+        conversationId: conversation.id,
+        workspacePath: conversation.workspacePath,
+        sessionFile: conversation.sessionFile,
+        model,
+        permissionMode: conversation.permissionMode,
+        maxTurns: config.maxTurns,
+        homeDir: this.deps.dataDir,
+        logFile: join(this.deps.dataDir, "logs", `child-${conversation.id}.log`),
+      },
+      {
+        onEvent: (event) => this.handleHostEvent(conversation.id, event),
+        onExit: (info) => this.handleChildExit(conversation.id, info),
+      },
+    );
+    spawnSpan.end("ready", { pid: handle.pid });
+    this.children.set(conversation.id, { handle });
+    if (handle.sessionFile() && handle.sessionFile() !== conversation.sessionFile) {
+      this.store.updateConversation(conversation.id, { sessionFile: handle.sessionFile() });
+    }
+    return { handle, reused: false };
+  }
+
+  private handleChildExit(
+    conversationId: string,
+    info: { code: number | null; signal: string | null; unexpected: boolean },
+  ): void {
+    const entry = this.children.get(conversationId);
+    this.children.delete(conversationId);
+    if (entry?.idleTimer) clearTimeout(entry.idleTimer);
+    if (!info.unexpected) return;
+    const active = this.store.activeRuns(conversationId).filter((run) => run.status !== "queued");
+    for (const run of active) {
+      const accum = this.accum.get(run.id);
+      void this.finishRun(
+        run.id,
+        accum?.cancelled ? "cancelled" : "failed",
+        `会话子进程异常退出（code=${info.code} signal=${info.signal}）`,
+      );
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 宿主事件 → trace / WSS / 累积
+  // -------------------------------------------------------------------------
+
+  private activeRunOf(conversationId: string): Run | undefined {
+    return this.store.activeRuns(conversationId).find((run) => run.status !== "queued");
+  }
+
+  private handleHostEvent(conversationId: string, event: HostEvent): void {
+    const run = this.activeRunOf(conversationId);
+    const runId = run?.id;
+    const accum = runId ? this.accum.get(runId) : undefined;
+    if (accum) accum.lastEventAt = this.now();
+
+    switch (event.type) {
+      case "session.event": {
+        const piEvent = (event as { event?: Record<string, unknown> }).event;
+        if (piEvent) this.handlePiEvent(conversationId, runId, piEvent);
+        break;
+      }
+      case "session.usage": {
+        const usage = event.usage;
+        if (usage && accum) {
+          const input = Number(usage.input ?? 0);
+          const output = Number(usage.output ?? 0);
+          const cost = Number(usage.costTotal ?? 0);
+          accum.usage.inputTokens += input;
+          accum.usage.outputTokens += output;
+          accum.usage.totalTokens += input + output;
+          accum.usage.costUsd += cost;
+          accum.usage.turns += 1;
+          const model = usage.model;
+          const day = new Date(this.now()).toISOString().slice(0, 10);
+          this.store.addUsage({
+            day,
+            conversationId,
+            provider: model?.provider ?? "unknown",
+            modelId: model?.modelId ?? "unknown",
+            inputTokens: input,
+            outputTokens: output,
+            costUsd: cost,
+          });
+          if (runId) {
+            this.trace.emit({
+              traceId: runId,
+              stage: "pi.event",
+              event: "usage",
+              level: "debug",
+              conversationId,
+              runId,
+              data: { input, output, costTotal: cost, model },
+            });
+          }
+        }
+        break;
+      }
+      case "session.renamed": {
+        const title = (event as { title?: string }).title;
+        if (title) {
+          this.store.updateConversation(conversationId, { title });
+          const conversation = this.store.getConversation(conversationId);
+          if (conversation) {
+            this.trace.emit({
+              traceId: conversationId,
+              stage: "conversation.rename",
+              event: "renamed",
+              conversationId,
+              data: { title },
+            });
+            this.emit({ type: "conversation.updated", conversation: this.summary(conversation) });
+          }
+        }
+        break;
+      }
+      case "permission.request": {
+        if (run && runId) {
+          const request = event.request;
+          this.createConfirmation(run, "permission", {
+            requestId: request.requestId,
+            toolName: request.toolName,
+            args: request.args,
+            risk: request.risk,
+            sandboxed: request.sandboxed === true,
+          });
+        }
+        break;
+      }
+      case "question.request": {
+        if (run && runId) {
+          const request = event.request;
+          this.createConfirmation(run, "question", {
+            requestId: request.requestId,
+            questions: request.questions.map((question, index) => ({
+              id: String(index),
+              question: question.question,
+              ...(question.options ? { options: question.options.map((option) => option.label) } : {}),
+            })),
+          });
+        }
+        break;
+      }
+      case "permission.resolved":
+      case "question.resolved": {
+        // runtime 侧超时兜底已裁决：服务侧仍 pending 的确认同步过期（不重复回传）
+        const requestId = (event as { requestId?: string }).requestId;
+        if (!requestId) break;
+        for (const confirmation of this.store.pendingConfirmations(conversationId)) {
+          if (confirmation.payload.requestId !== requestId) continue;
+          this.store.updateConfirmation(confirmation.id, { status: "expired", decidedAt: this.now() });
+          this.clearConfirmationTimer(confirmation.id);
+          this.emit({
+            type: "confirmation.resolved",
+            conversationId,
+            confirmationId: confirmation.id,
+            status: "expired",
+            decidedBy: null,
+          });
+        }
+        break;
+      }
+      case "host.error": {
+        if (accum) accum.error = (event as { message?: string }).message ?? "宿主错误";
+        if (runId) {
+          this.trace.emit({
+            traceId: runId,
+            stage: "pi.event",
+            event: "host.error",
+            level: "error",
+            conversationId,
+            runId,
+            data: { message: accum?.error },
+          });
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  private handlePiEvent(conversationId: string, runId: string | undefined, piEvent: Record<string, unknown>): void {
+    const type = String(piEvent.type ?? "");
+    const accum = runId ? this.accum.get(runId) : undefined;
+    if (accum) accum.lastEventAt = this.now();
+
+    if (type === "message_update") {
+      const ame = piEvent.assistantMessageEvent as { type?: string; delta?: string } | undefined;
+      if (ame?.type === "text_delta" && ame.delta && accum) {
+        if (accum.text.length < MAX_TEXT) accum.text += ame.delta;
+        accum.deltaBuffer += ame.delta;
+        if (!accum.flushTimer && runId) {
+          accum.flushTimer = setTimeout(() => {
+            accum.flushTimer = undefined;
+            const delta = accum.deltaBuffer;
+            accum.deltaBuffer = "";
+            if (delta) {
+              this.emit({
+                type: "run.activity",
+                conversationId,
+                runId,
+                event: { type: "message_update", assistantMessageEvent: { type: "text_delta", delta } },
+              });
+            }
+          }, 120);
+        }
+      }
+      return;
+    }
+
+    if (type === "message_end") {
+      const msg = piEvent.message as
+        | { role?: string; content?: unknown; stopReason?: string; errorMessage?: string }
+        | undefined;
+      if (msg?.role === "assistant" && accum) {
+        if (!accum.text && Array.isArray(msg.content)) {
+          accum.text = (msg.content as Array<{ type?: string; text?: string }>)
+            .filter((block) => block.type === "text" && block.text)
+            .map((block) => block.text)
+            .join("\n\n")
+            .slice(0, MAX_TEXT);
+        }
+        if (msg.stopReason === "error") accum.error = msg.errorMessage?.trim() || "模型回合错误";
+      }
+    }
+
+    if (type === "tool_execution_start" && accum) accum.toolCount += 1;
+
+    // 工具与关键边界落 trace + 实时转发；流式 delta 已聚合，不逐条落 trace
+    if (
+      runId &&
+      [
+        "tool_execution_start",
+        "tool_execution_end",
+        "agent_start",
+        "agent_settled",
+        "compaction_start",
+        "compaction_end",
+        "auto_retry_start",
+        "auto_retry_end",
+        "message_end",
+      ].includes(type)
+    ) {
+      this.trace.emit({
+        traceId: runId,
+        stage: "pi.event",
+        event: type,
+        level: type === "message_end" && accum?.error ? "warn" : "debug",
+        conversationId,
+        runId,
+        data: piEvent,
+      });
+    }
+    if (runId && type !== "message_update") {
+      this.emit({ type: "run.activity", conversationId, runId, event: piEvent });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 确认
+  // -------------------------------------------------------------------------
+
+  private createConfirmation(run: Run, kind: Confirmation["kind"], payload: Confirmation["payload"]): void {
+    const now = this.now();
+    const ttl =
+      kind === "permission"
+        ? (this.deps.permissionTtlMs ?? PERMISSION_TTL_MS)
+        : (this.deps.questionTtlMs ?? QUESTION_TTL_MS);
+    const confirmation: Confirmation = {
+      id: newId("cf"),
+      conversationId: run.conversationId,
+      runId: run.id,
+      kind,
+      payload,
+      status: "pending",
+      decidedBy: null,
+      decidedAt: null,
+      expiresAt: now + ttl,
+      imMessageId: null,
+      createdAt: now,
+    };
+    this.store.insertConfirmation(confirmation);
+    if (run.status === "running") {
+      this.store.updateRun(run.id, { status: nextRunStatus(run.status, "confirmationRequested") });
+      this.emit({ type: "run.updated", conversationId: run.conversationId, run: this.store.getRun(run.id)! });
+      this.refreshStatus(run.conversationId);
+    }
+    this.trace.emit({
+      traceId: run.id,
+      stage: "permission.request",
+      event: kind,
+      conversationId: run.conversationId,
+      runId: run.id,
+      data: { confirmationId: confirmation.id, ...payload, expiresAt: confirmation.expiresAt },
+    });
+    this.emit({ type: "confirmation.created", conversationId: run.conversationId, confirmation });
+    const conversation = this.store.getConversation(run.conversationId);
+    if (conversation) this.deps.hooks?.onConfirmationCreated?.(confirmation, conversation);
+
+    const timer = setTimeout(() => {
+      this.confirmationTimers.delete(confirmation.id);
+      const current = this.store.getConfirmation(confirmation.id);
+      if (!current || current.status !== "pending") return;
+      const resolution = expireConfirmation(current, this.now());
+      if (!resolution.changed) return;
+      this.store.updateConfirmation(current.id, { status: "expired", decidedAt: resolution.confirmation.decidedAt });
+      this.trace.emit({
+        traceId: current.runId,
+        stage: "permission.decide",
+        event: "expired",
+        level: "warn",
+        conversationId: current.conversationId,
+        runId: current.runId,
+        data: { confirmationId: current.id },
+      });
+      this.emit({
+        type: "confirmation.resolved",
+        conversationId: current.conversationId,
+        confirmationId: current.id,
+        status: "expired",
+        decidedBy: null,
+      });
+      this.replyToRuntime(current, false, {});
+      const updated = this.store.getConfirmation(current.id);
+      const conv = this.store.getConversation(current.conversationId);
+      if (updated && conv) this.deps.hooks?.onConfirmationResolved?.(updated, conv);
+    }, ttl);
+    this.confirmationTimers.set(confirmation.id, timer);
+  }
+
+  decideConfirmation(confirmationId: string, decision: ConfirmationDecisionInput, actor: string): Confirmation {
+    const current = this.store.getConfirmation(confirmationId);
+    if (!current) throw new Error("确认不存在");
+    const resolution = resolveConfirmation(current, { approved: decision.approved, actor, now: this.now() });
+    if (!resolution.changed) return resolution.confirmation;
+    const next = resolution.confirmation;
+    this.store.updateConfirmation(next.id, {
+      status: next.status,
+      decidedBy: next.decidedBy,
+      decidedAt: next.decidedAt,
+    });
+    this.clearConfirmationTimer(next.id);
+    this.trace.emit({
+      traceId: next.runId,
+      stage: "permission.decide",
+      event: next.status,
+      conversationId: next.conversationId,
+      runId: next.runId,
+      data: { confirmationId: next.id, actor, approved: decision.approved },
+    });
+    this.emit({
+      type: "confirmation.resolved",
+      conversationId: next.conversationId,
+      confirmationId: next.id,
+      status: next.status,
+      decidedBy: next.decidedBy,
+    });
+    this.replyToRuntime(next, decision.approved, decision.answers ?? {});
+    const conversation = this.store.getConversation(next.conversationId);
+    if (conversation) this.deps.hooks?.onConfirmationResolved?.(next, conversation);
+    return next;
+  }
+
+  private replyToRuntime(confirmation: Confirmation, approved: boolean, decisionAnswers: Record<string, string>): void {
+    const run = this.store.getRun(confirmation.runId);
+    if (
+      !run ||
+      run.status === "completed" ||
+      run.status === "failed" ||
+      run.status === "cancelled" ||
+      run.status === "interrupted"
+    ) {
+      return;
+    }
+    const child = this.children.get(confirmation.conversationId);
+    if (child?.handle.isAlive()) {
+      if (confirmation.kind === "permission") {
+        child.handle.replyPermission(confirmation.payload.requestId, approved);
+      } else {
+        // API 答案按问题索引（id=索引）键控；转换为引擎 QuestionAnswers
+        const answers: QuestionAnswers = {};
+        if (approved) {
+          for (const [key, value] of Object.entries(decisionAnswers)) {
+            if (/^\d+$/.test(key)) answers[key] = { kind: "text", text: value };
+          }
+        }
+        child.handle.replyQuestion(confirmation.payload.requestId, answers);
+      }
+    }
+    // 全部待决确认结清后回到 running
+    const remaining = this.store
+      .pendingConfirmations(confirmation.conversationId)
+      .filter((c) => c.runId === confirmation.runId);
+    if (!remaining.length && run.status === "waiting_confirmation") {
+      this.store.updateRun(run.id, { status: nextRunStatus(run.status, "confirmationResolved") });
+      this.emit({ type: "run.updated", conversationId: run.conversationId, run: this.store.getRun(run.id)! });
+      this.refreshStatus(run.conversationId);
+    }
+  }
+
+  private clearConfirmationTimer(id: string): void {
+    const timer = this.confirmationTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      this.confirmationTimers.delete(id);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 轮次收尾
+  // -------------------------------------------------------------------------
+
+  private async finishRun(runId: string, status: RunStatus, error?: string): Promise<void> {
+    const run = this.store.getRun(runId);
+    if (!run) return;
+    if (
+      run.status === "completed" ||
+      run.status === "failed" ||
+      run.status === "cancelled" ||
+      run.status === "interrupted"
+    ) {
+      this.accum.delete(runId);
+      return;
+    }
+    const conversation = this.store.getConversation(run.conversationId);
+    if (!conversation) return;
+    const accum = this.accum.get(runId);
+    if (accum?.flushTimer) {
+      clearTimeout(accum.flushTimer);
+      accum.flushTimer = undefined;
+    }
+    const now = this.now();
+    const finalStatus = accum?.cancelled ? "cancelled" : status;
+    const text = accum?.text ?? "";
+    const usage = accum?.usage ?? null;
+
+    // 产物：扫描 outbox/ 注册新文件
+    const scan = scanOutbox(
+      conversation.workspacePath,
+      conversation.id,
+      runId,
+      this.store.listArtifacts(conversation.id),
+      now,
+    );
+    this.store.transaction(() => {
+      for (const artifact of scan.artifacts) this.store.insertArtifact(artifact);
+      this.store.updateRun(runId, {
+        status: finalStatus,
+        endedAt: now,
+        error: finalStatus === "failed" ? (error ?? accum?.error ?? "未知错误") : null,
+        usage,
+      });
+      if (finalStatus === "completed" || (text && finalStatus !== "cancelled")) {
+        this.store.insertMessage({
+          id: newId("msg"),
+          conversationId: conversation.id,
+          role: "assistant",
+          kind: "text",
+          content: { text: text || (finalStatus === "completed" ? "（本轮无文本输出）" : "") },
+          origin: { channel: conversation.source === "web" ? "web" : "feishu" },
+          runId,
+          createdAt: now,
+        });
+      }
+      if (accum && accum.toolCount > 0) {
+        this.store.insertMessage({
+          id: newId("msg"),
+          conversationId: conversation.id,
+          role: "notice",
+          kind: "activity",
+          content: {
+            activity: {
+              toolCount: accum.toolCount,
+              durationMs: now - accum.startedAt,
+              summary: `${accum.toolCount} 次工具调用`,
+            },
+          },
+          origin: { channel: conversation.source === "web" ? "web" : "feishu" },
+          runId,
+          createdAt: now,
+        });
+      }
+      if (scan.artifacts.length) {
+        this.store.insertMessage({
+          id: newId("msg"),
+          conversationId: conversation.id,
+          role: "assistant",
+          kind: "artifact",
+          content: { artifactIds: scan.artifacts.map((artifact) => artifact.id), text: "本轮交付产物" },
+          origin: { channel: conversation.source === "web" ? "web" : "feishu" },
+          runId,
+          createdAt: now,
+        });
+      }
+      if (finalStatus === "failed") {
+        this.store.insertMessage({
+          id: newId("msg"),
+          conversationId: conversation.id,
+          role: "notice",
+          kind: "text",
+          content: { text: `执行失败：${error ?? accum?.error ?? "未知错误"}` },
+          origin: { channel: conversation.source === "web" ? "web" : "feishu" },
+          runId,
+          createdAt: now,
+        });
+      }
+    });
+
+    const child = this.children.get(conversation.id);
+    if (child?.handle.sessionFile() && child.handle.sessionFile() !== conversation.sessionFile) {
+      this.store.updateConversation(conversation.id, { sessionFile: child.handle.sessionFile() });
+    }
+    this.trace.emit({
+      traceId: runId,
+      stage: "run.end",
+      event: finalStatus,
+      level: finalStatus === "failed" ? "error" : "info",
+      conversationId: conversation.id,
+      runId,
+      data: {
+        status: finalStatus,
+        error,
+        usage,
+        toolCount: accum?.toolCount ?? 0,
+        artifactCount: scan.artifacts.length,
+        skipped: scan.skipped,
+      },
+      durationMs: accum ? now - accum.startedAt : undefined,
+    });
+    if (scan.artifacts.length) {
+      this.trace.emit({
+        traceId: runId,
+        stage: "artifact.register",
+        event: "registered",
+        conversationId: conversation.id,
+        runId,
+        data: {
+          artifacts: scan.artifacts.map((artifact) => ({ id: artifact.id, name: artifact.name, size: artifact.size })),
+        },
+      });
+      this.emit({ type: "artifact.registered", conversationId: conversation.id, artifacts: scan.artifacts });
+    }
+    const updatedRun = this.store.getRun(runId)!;
+    this.emit({ type: "run.updated", conversationId: conversation.id, run: updatedRun });
+    for (const message of this.store
+      .listMessages(conversation.id)
+      .filter((m) => m.runId === runId && m.role !== "user")) {
+      this.emit({ type: "message.appended", conversationId: conversation.id, message });
+    }
+    this.refreshStatus(conversation.id);
+    this.accum.delete(runId);
+
+    const outcome: RunOutcome = {
+      status: finalStatus,
+      text,
+      artifacts: scan.artifacts,
+      ...(finalStatus === "failed" ? { error: error ?? accum?.error ?? "未知错误" } : {}),
+      usage,
+    };
+    const freshConversation = this.store.getConversation(conversation.id);
+    if (freshConversation) this.deps.hooks?.onRunFinished?.(updatedRun, freshConversation, outcome);
+
+    this.scheduleIdleExit(conversation.id);
+    this.pump();
+  }
+
+  private scheduleIdleExit(conversationId: string): void {
+    const entry = this.children.get(conversationId);
+    if (!entry) return;
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    const idleMs = this.deps.idleExitMs ?? this.deps.config().idleExitMinutes * 60_000;
+    entry.idleTimer = setTimeout(() => {
+      const current = this.children.get(conversationId);
+      if (!current) return;
+      if (this.store.activeRuns(conversationId).length > 0) return;
+      this.trace.emit({
+        traceId: conversationId,
+        stage: "child.idleExit",
+        event: "shutdown",
+        conversationId,
+        data: { pid: current.handle.pid },
+      });
+      this.children.delete(conversationId);
+      void current.handle.shutdown();
+    }, idleMs);
+  }
+
+  // -------------------------------------------------------------------------
+  // 重启恢复 / 健康 / 停机
+  // -------------------------------------------------------------------------
+
+  recoverAfterRestart(): void {
+    const now = this.now();
+    const interrupted = this.store.markInterruptedRuns(now);
+    this.store.expirePendingConfirmations(now);
+    this.store.recoverSending();
+    for (const run of interrupted) {
+      this.store.insertMessage({
+        id: newId("msg"),
+        conversationId: run.conversationId,
+        role: "notice",
+        kind: "text",
+        content: { text: "服务重启，上一轮执行已中断；如需继续请重新发送消息。" },
+        origin: { channel: "web" },
+        runId: run.id,
+        createdAt: now,
+      });
+      this.trace.emit({
+        traceId: run.id,
+        stage: "run.end",
+        event: "interrupted",
+        level: "warn",
+        conversationId: run.conversationId,
+        runId: run.id,
+        data: { reason: "service_restart" },
+      });
+      this.emit({ type: "run.updated", conversationId: run.conversationId, run: this.store.getRun(run.id)! });
+      this.refreshStatus(run.conversationId);
+    }
+    this.pump();
+  }
+
+  health(): Record<string, unknown> {
+    const active = this.store.activeRuns();
+    const now = this.now();
+    const threshold = this.deps.stuckThresholdMs ?? STUCK_THRESHOLD_MS;
+    const stuck = active
+      .filter((run) => run.status !== "queued")
+      .map((run) => ({ run, accum: this.accum.get(run.id) }))
+      .filter(({ accum }) => accum && now - accum.lastEventAt > threshold)
+      .map(({ run, accum }) => ({
+        runId: run.id,
+        conversationId: run.conversationId,
+        silentMs: now - (accum?.lastEventAt ?? now),
+      }));
+    return {
+      activeRuns: active.filter((run) => run.status !== "queued").length,
+      queuedRuns: active.filter((run) => run.status === "queued").length,
+      children: this.children.size,
+      outboxBacklog: this.store.outboxBacklog(),
+      stuckRuns: stuck,
+      traceWriteFailures: this.trace.getWriteFailures(),
+    };
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    for (const timer of this.confirmationTimers.values()) clearTimeout(timer);
+    this.confirmationTimers.clear();
+    const entries = [...this.children.values()];
+    this.children.clear();
+    for (const entry of entries) {
+      if (entry.idleTimer) clearTimeout(entry.idleTimer);
+      await entry.handle.shutdown().catch(() => {});
+    }
+    for (const accum of this.accum.values()) {
+      if (accum.flushTimer) clearTimeout(accum.flushTimer);
+    }
+    this.accum.clear();
+  }
+}
