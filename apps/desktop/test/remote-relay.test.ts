@@ -410,6 +410,8 @@ let server: RemoteServer;
 let bridgeCalls: HostCommand[];
 let bridgeListeners: Set<(e: HostEvent) => void>;
 let relayLogs: { msg: string; extra?: unknown }[];
+/** 可变的设备准入令牌有效期设置（天）；undefined = 缺省（归一化后 7 天） */
+let grantTtlDays: number | undefined;
 const devices: RelayDevice[] = [];
 
 const emitHost = (e: HostEvent) => {
@@ -492,7 +494,14 @@ beforeAll(async () => {
   const settings = {
     get: () => ({
       ...DEFAULT_SETTINGS,
-      remote: { enabled: true, port: 0, relayUrl: relayBase, tailscale: false, pushEnabled: false },
+      remote: {
+        enabled: true,
+        port: 0,
+        relayUrl: relayBase,
+        tailscale: false,
+        pushEnabled: false,
+        deviceGrantTtlDays: grantTtlDays,
+      },
     }),
   };
 
@@ -578,6 +587,20 @@ describe("relay transport 基础", () => {
       body: JSON.stringify({ ...hostReq, proof: Buffer.alloc(32, 1).toString("base64") }),
     });
     expect(forged.status).toBe(401);
+  });
+});
+
+describe("设备准入令牌有效期（deviceGrantTtlDays）", () => {
+  it("auth 续发的令牌按设置时长签发；缺省为 7 天", async () => {
+    grantTtlDays = 30;
+    try {
+      const dev30 = await makeDevice("30 天机");
+      expect(Math.abs((dev30.grant?.exp ?? 0) - (Date.now() + 30 * 24 * 3600_000))).toBeLessThan(60_000);
+    } finally {
+      grantTtlDays = undefined;
+    }
+    const devDefault = await makeDevice("默认机");
+    expect(Math.abs((devDefault.grant?.exp ?? 0) - (Date.now() + 7 * 24 * 3600_000))).toBeLessThan(60_000);
   });
 });
 

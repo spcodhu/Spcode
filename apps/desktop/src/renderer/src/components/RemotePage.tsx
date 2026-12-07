@@ -16,12 +16,18 @@ import type {
   RemoteStatus,
 } from "@spcode/shared";
 import { getLocale } from "@spcode/shared/i18n";
-import { OFFICIAL_MOBILE_URL, OFFICIAL_RELAY_URL } from "@spcode/shared/remote";
+import {
+  DEFAULT_DEVICE_GRANT_TTL_DAYS,
+  DEVICE_GRANT_TTL_OPTIONS,
+  OFFICIAL_MOBILE_URL,
+  OFFICIAL_RELAY_URL,
+} from "@spcode/shared/remote";
 import { useCallback, useEffect, useState } from "react";
 import QRCode from "react-qr-code";
 import { formatRelative, formatTime } from "../format";
 import { useStore } from "../store";
 import { Icon } from "./Icon";
+import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
 
 const REMOTE_GUIDE_URLS = {
@@ -526,6 +532,27 @@ export function RemotePage() {
                 className={`mt-2 text-[12px] ${relayTestResult.ok ? "text-success" : "text-danger"}`}
               >
                 {relayTestResult.text}
+              </div>
+            )}
+            {relayMode !== "disabled" && (
+              <div className="mt-3 flex items-center justify-between gap-3 border-t border-border pt-3">
+                <div className="min-w-0">
+                  <div className="text-[13px] text-text-primary">{t("remote.grantTtl")}</div>
+                  <div className="mt-0.5 text-[12px] leading-5 text-text-tertiary">
+                    {t("remote.grantTtlDescription")}
+                  </div>
+                </div>
+                <Select
+                  value={String(remoteCfg?.deviceGrantTtlDays ?? DEFAULT_DEVICE_GRANT_TTL_DAYS)}
+                  options={DEVICE_GRANT_TTL_OPTIONS.map((days) => ({
+                    value: String(days),
+                    label: t("remote.grantTtlOption", { days }),
+                  }))}
+                  onChange={(v) => void patchRemote({ deviceGrantTtlDays: Number(v) })}
+                  label={t("remote.grantTtl")}
+                  testId="remote-grant-ttl"
+                  className="w-28 shrink-0"
+                />
               </div>
             )}
             <div className="mt-2 text-[12px] leading-5 text-text-tertiary">{t("remote.relayDescription")}</div>

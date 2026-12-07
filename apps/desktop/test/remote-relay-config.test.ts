@@ -100,6 +100,18 @@ describe("relay 配置迁移", () => {
     const lan = new SettingsStore(settingsHome({ relayUrl: null }));
     expect(lan.get().remote.relayMode).toBe("disabled");
   });
+
+  it("deviceGrantTtlDays：默认 7 天；仅接受 1–365 整数，其余回落默认", () => {
+    expect(DEFAULT_SETTINGS.remote.deviceGrantTtlDays).toBe(7);
+    // 旧配置缺省 → 默认
+    expect(new SettingsStore(settingsHome({})).get().remote.deviceGrantTtlDays).toBe(7);
+    expect(new SettingsStore(settingsHome({ deviceGrantTtlDays: 30 })).get().remote.deviceGrantTtlDays).toBe(30);
+    expect(new SettingsStore(settingsHome({ deviceGrantTtlDays: 365 })).get().remote.deviceGrantTtlDays).toBe(365);
+    // 非法值（含超上限、非整数、错误类型）一律回落 7
+    for (const bad of [0, -1, 366, 30.5, "30", null]) {
+      expect(new SettingsStore(settingsHome({ deviceGrantTtlDays: bad })).get().remote.deviceGrantTtlDays).toBe(7);
+    }
+  });
 });
 
 describe("relay 测试连接与错误状态", () => {

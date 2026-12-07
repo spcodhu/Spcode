@@ -267,6 +267,8 @@ export class RemoteClient {
   private readonly backoffMax: number;
   private hostIndex = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 连续连接失败计数（ready 归零）：识别「LAN 持续失败 + relay 令牌不可用」这种重连不会自愈的场景 */
+  private consecutiveFailures = 0;
   /** 连接尝试顺序：LAN 直连优先，relay 殿后（构造时固化） */
   private readonly hosts: string[];
   /** 当前连接是否 relay 通道（决定 deviceId 帧外层封装/过滤与解密失败语义） */
@@ -304,6 +306,7 @@ export class RemoteClient {
     this.stopped = false;
     const generation = ++this.generation;
     this.backoff = this.backoffMin;
+    this.consecutiveFailures = 0;
     void this.connectOnce(generation);
   }
 
@@ -372,7 +375,18 @@ export class RemoteClient {
       );
     } catch (err) {
       if (generation === this.generation) {
-        this.scheduleReconnect(err instanceof Error ? err : new MobileError("error.connectionFailed"), generation);
+        const error = err instanceof Error ? err : new MobileError("error.connectionFailed");
+        // relay 取票被明确拒绝（令牌缺失/过期/被拒）：重连不会自愈，直接停驻到可解释终态。
+        // 不清除本地 relayGrant——自托管访问密钥错误同样表现为 401/403，清令牌会把可恢复场景变成必须回 LAN。
+        if (
+          error instanceof MobileError &&
+          (error.key === "error.relayUnauthorized" || error.key === "error.relayGrantMissing")
+        ) {
+          this.stopped = true;
+          this.setState("grant_expired", error);
+          return;
+        }
+        this.scheduleReconnect(error, generation);
       }
       return;
     }
@@ -475,6 +489,7 @@ export class RemoteClient {
         return;
       }
       this.backoff = this.backoffMin;
+      this.consecutiveFailures = 0;
       // 协议 v2：按 host 的 resumeSeq 续接出站序号（与本地持久值取大者）
       this.outSeq.setNext(Math.max(ack.inner.resumeSeq, this.outSeq.peek()));
       // 协议 v3：桌面每次 auth 续发 relay 准入令牌；v1 记录由此升级为 v2
@@ -522,6 +537,14 @@ export class RemoteClient {
 
   private scheduleReconnect(reason: ConnectionDetail, generation: number): void {
     if (this.stopped || generation !== this.generation || this.reconnectTimer) return;
+    this.consecutiveFailures++;
+    // LAN 直连持续失败且 relay 项因令牌过期/缺失被 pickHost 跳过：无限重连不会自愈，
+    // 停驻到 grant_expired 说明真实原因（回到局域网点「重试」即可经 LAN 认证续期）。
+    if (this.consecutiveFailures >= 3 && this.hosts.some(isRelayHost) && !isGrantUsable(this.record.relayGrant)) {
+      this.stopped = true;
+      this.setState("grant_expired");
+      return;
+    }
     this.setState("reconnecting", reason);
     const delay = this.backoff;
     this.backoff = Math.min(this.backoff * 2, this.backoffMax);

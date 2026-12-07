@@ -335,6 +335,23 @@ export const OFFICIAL_RELAY_URL = "wss://spcod-relay.hlt.cab";
 export const OFFICIAL_MOBILE_URL = "https://spcod-relay.hlt.cab/";
 export type RelayMode = "official" | "custom" | "disabled";
 
+/** relay 设备准入令牌有效期默认值（天） */
+export const DEFAULT_DEVICE_GRANT_TTL_DAYS = 7;
+/** relay 设备准入令牌有效期上限（天） */
+export const MAX_DEVICE_GRANT_TTL_DAYS = 365;
+/** 设置页可选档位（天；UI 与校验同源） */
+export const DEVICE_GRANT_TTL_OPTIONS = [7, 30, 90, 180, 365] as const;
+
+/**
+ * 设备准入令牌有效期归一化（fail-safe，与其他安全字段同口径）：
+ * 仅接受 1–365 的整数，其余（含手工改坏 settings.json 的情况）回落默认 7 天。
+ */
+export function normalizeDeviceGrantTtlDays(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_DEVICE_GRANT_TTL_DAYS
+    ? value
+    : DEFAULT_DEVICE_GRANT_TTL_DAYS;
+}
+
 export interface RemoteSettings {
   enabled: boolean;
   /** 局域网监听端口（null = 随机端口） */
@@ -348,6 +365,11 @@ export interface RemoteSettings {
    * host 侧出站连接 wss://<relayUrl>/channel/<channelId>?role=host。
    */
   relayUrl: string | null;
+  /**
+   * relay 设备准入令牌有效期（天，默认 7，范围 1–365，见 DEVICE_GRANT_TTL_OPTIONS）：
+   * 桌面在配对成功及每次 auth 成功时按该时长滚动签发；已签发令牌按原 exp 到期，不追溯。
+   */
+  deviceGrantTtlDays?: number;
   /**
    * Tailscale 直连（M3，默认 false）：开启且检测到 tailscaled 时，
    * 执行 tailscale serve 把局域网端口映射到 tailnet https 地址
