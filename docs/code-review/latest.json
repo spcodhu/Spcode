@@ -1,17 +1,17 @@
 {
   "schema": 1,
   "status": "pass",
-  "reviewedCommit": "2ff45253a677a8d1098faf3b78b00d623d93726c",
-  "baseline": "v1.0.1",
-  "date": "2026-11-28",
+  "reviewedCommit": "b622a7de798616f518195da7a4f4ab34990ad524",
+  "baseline": "v1.1.0",
+  "date": "2026-12-07",
   "reviewer": "agent",
-  "report": "docs/code-review/R10-2026-11-29.md",
+  "report": "docs/code-review/R11-2026-12-07.md",
   "findings": {
     "p0": 0,
     "p1": 0,
-    "p2": 0
+    "p2": 1
   },
   "openP0Accepted": null,
   "openP1Accepted": null,
-  "note": "v1.1.0 稳定版：初审 2 项 P1 与 1 项 P2 经用户确认后全部整改；修复前 4 项回归测试变红，修复后 27/27 转绿。完整 lint/typecheck/桌面与移动单测/移动构建校验/桌面构建/30 条 E2E 全通过；增量终审无新增 P0/P1/P2。"
+  "note": ""
 }
