@@ -1445,6 +1445,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     relayMode: "official",
     relayUrl: null,
     relayAccessKey: null,
+    deviceGrantTtlDays: 7,
     tailscale: false,
     pushEnabled: false,
     feishu: { enabled: false, appId: "", appSecret: "" },

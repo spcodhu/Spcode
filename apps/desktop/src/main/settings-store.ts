@@ -22,6 +22,7 @@ import { resolveLocale } from "@spcode/shared/i18n";
 import { resolveQwenImageGenEndpoint, sanitizeImageGenConfig } from "@spcode/shared/image-gen";
 import { readJsonFile, resolveSpcodeHome, writeJsonFileAtomic } from "@spcode/shared/node";
 import { sanitizeNetworkProxySettings } from "@spcode/shared/proxy";
+import { normalizeDeviceGrantTtlDays } from "@spcode/shared/remote";
 
 /** 设置文件只需是普通对象（字段级宽松：合并到 DEFAULT_SETTINGS 之上，未知/多余字段原样保留） */
 function validateSettings(data: unknown): Partial<AppSettings> | null {
@@ -243,6 +244,8 @@ export class SettingsStore {
         ...loadedRemote,
         relayMode,
         relayAccessKey: loadedRemote.relayAccessKey ?? null,
+        // 设备准入令牌有效期：非法值（含超上限）回落默认 7 天（fail-safe）
+        deviceGrantTtlDays: normalizeDeviceGrantTtlDays(loadedRemote.deviceGrantTtlDays),
         feishu: { ...DEFAULT_SETTINGS.remote.feishu, ...loadedFeishu },
       },
       sandbox: {

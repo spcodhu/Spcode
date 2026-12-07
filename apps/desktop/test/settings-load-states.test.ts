@@ -223,6 +223,24 @@ describe("远程控制状态读取", () => {
     expect(textarea.readOnly).toBe(true);
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("复制失败");
   });
+
+  it("relay 启用时展示设备准入有效期档位，选择后按天数保存", async () => {
+    store.settings = {
+      ...DEFAULT_SETTINGS,
+      remote: { ...DEFAULT_SETTINGS.remote, relayMode: "official", deviceGrantTtlDays: 90 },
+    };
+    Object.assign(window.spcode, { getSettings: vi.fn().mockResolvedValue(store.settings) });
+    remoteStatusQuery.mockResolvedValue({ ...remoteStatus(true), relay: "connected" });
+    await render(createElement(RemotePage));
+
+    const trigger = element("remote-grant-ttl");
+    expect(trigger.dataset.value).toBe("90");
+    await click("remote-grant-ttl");
+    const option = container.querySelector<HTMLButtonElement>('[role="option"][data-value="365"]')!;
+    await act(async () => option.click());
+    expect(store.saveSettings).toHaveBeenCalledTimes(1);
+    expect(store.saveSettings.mock.calls[0]![0].remote.deviceGrantTtlDays).toBe(365);
+  });
 });
 
 describe("开机自动启动", () => {

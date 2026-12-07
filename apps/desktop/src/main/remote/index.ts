@@ -14,8 +14,9 @@
  *   **先解密成功再推进 seq**（未认证帧不得污染持久化的防重放基线），
  *   seq 绑定逻辑连接（LAN = 每条 TCP 连接；relay = 每设备虚拟连接，重 auth 重置入站），
  *   重放/乱序即断开；
- * - relay 启用时，pair_ack / auth_ack 内附 relay 设备准入令牌（协议 v3，7 天滚动续期），
- *   QR 附配对令牌——手机凭令牌向 relay 换票，relay 不再接受匿名 device；
+ * - relay 启用时，pair_ack / auth_ack 内附 relay 设备准入令牌（协议 v3，按设置的
+ *   deviceGrantTtlDays 滚动续期，默认 7 天），QR 附配对令牌——手机凭令牌向 relay 换票，
+ *   relay 不再接受匿名 device；
  * - 事件流由 RemoteEventAggregator 把 bridge 的全量 HostEvent 映射为 RemoteEvent，
  *   广播给所有处于 ready 态的连接（逐连接独立加密）；
  *   session.output 同时写入 SessionOutputLog 环形缓冲，供断线补拉（session.output.since）。
@@ -43,7 +44,7 @@ import type {
 } from "@spcode/shared";
 import type { Locale } from "@spcode/shared/i18n";
 import { networkProxyFingerprint } from "@spcode/shared/proxy";
-import { resolveRelayConfig } from "@spcode/shared/remote";
+import { normalizeDeviceGrantTtlDays, resolveRelayConfig } from "@spcode/shared/remote";
 import { historyToRemotePage } from "@spcode/shared/remote-history";
 import { RemoteEventAggregator } from "./aggregator.js";
 import { type FeishuApi, FeishuChannel } from "./channel/feishu.js";
@@ -101,9 +102,6 @@ function normalizeRelayUrl(url: string | null | undefined): string | null {
   const trimmed = typeof url === "string" ? url.trim() : "";
   return trimmed || null;
 }
-
-/** 设备准入令牌有效期（每次 auth 成功滚动续期；超过未连线需经 LAN 续期或重新扫码） */
-const DEVICE_GRANT_TTL_MS = 7 * 24 * 3600_000;
 
 interface PeerState {
   peer: PeerConnection;
@@ -647,9 +645,10 @@ export class RemoteServer {
     this.sendHello(state);
   }
 
-  /** ack 内层的 relayGrant 字段（relay 未启用 / relayPk 未知时省略） */
+  /** ack 内层的 relayGrant 字段（relay 未启用 / relayPk 未知时省略）；有效期取设置项并再归一化兜底 */
   private grantField(deviceId: string): { relayGrant?: RelayDeviceGrant } {
-    const relayGrant = this.issueDeviceGrant(deviceId, Date.now() + DEVICE_GRANT_TTL_MS);
+    const ttlDays = normalizeDeviceGrantTtlDays(this.deps.settings.get().remote.deviceGrantTtlDays);
+    const relayGrant = this.issueDeviceGrant(deviceId, Date.now() + ttlDays * 24 * 3600_000);
     return relayGrant ? { relayGrant } : {};
   }
 

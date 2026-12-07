@@ -225,7 +225,7 @@ Do not use a path or wildcard. Changing the PWA domain creates a new origin. Exi
 
 ### Migrating existing devices and renewing grants
 
-A protocol v3 device grant is valid for 7 days. The desktop issues a new grant inside the encrypted `pair_ack` / `auth_ack` after successful pairing and every successful authentication, so normal use renews it on a rolling basis.
+A protocol v3 device grant is valid for 7 days by default; on the desktop, **Settings → Remote control → Public relay → Device grant validity** offers 7 / 30 / 90 / 180 / 365 days. The desktop issues a new grant inside the encrypted `pair_ack` / `auth_ack` after successful pairing and every successful authentication, so normal use renews it on a rolling basis. When the grant expires or goes missing, the phone shows an explicit parked notice with a **Retry** action instead of reconnecting forever.
 
 Pairing records from older browser clients (`version:1`) have no relay device grant. Keep the existing record and upgrade it as follows:
 
@@ -257,7 +257,7 @@ A phone cannot renew a missing or expired grant through the relay. If the record
 - Both official and self-hosted relays enforce v3 host proofs, device grants, and single-use tickets. The official relay needs no additional accessKey. A self-hosted accessKey is an additional Bearer requirement, not a substitute for those proofs.
 - The relay can still see metadata such as channel identifiers, deviceId, connection times, frame types, and traffic volume. Its offline queue stores ciphertext and this routing metadata in memory for up to 72 hours by default.
 - A relay can drop frames, block connections, or perform other denial-of-service actions. E2E and v3 admission do not remove these capabilities.
-- Revoking a device does not immediately withdraw an issued grant. The revoked device can still use it to enter the relay until its original expiry, at most 7 days after issuance, but the desktop rejects its authentication and relay admission does not restore control.
+- Revoking a device does not immediately withdraw an issued grant. The revoked device can still use it to enter the relay until its original expiry, at most the configured validity (7 days by default, up to 365 days) after issuance, but the desktop rejects its authentication and relay admission does not restore control.
 - Official and self-hosted relays serve the PWA from the same origin by default. E2E therefore also requires trust in the client-code distribution source. Self-hosting places the relay and PWA distribution under your control, but does not eliminate the risk of a compromised distribution source.
 - Treat pairing payloads and OTPs as sensitive. Payloads containing a self-hosted access key require particular care.
 - Web Push is disabled by default and notifications contain no task data. Camera access, push, and Add to Home Screen may be restricted on LAN HTTP origins.

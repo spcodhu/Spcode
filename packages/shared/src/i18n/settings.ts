@@ -524,6 +524,10 @@ export const zhCN = {
   "remote.relayUrlRequired": "请先填写 relay 地址",
   "remote.relayTestSuccess": "连接成功，relay 配置有效",
   "remote.relayQrSecretWarning": "此二维码包含自托管服务器访问密钥，请勿分享或发送到群聊。",
+  "remote.grantTtl": "设备准入有效期",
+  "remote.grantTtlOption": "{{days}} 天",
+  "remote.grantTtlDescription":
+    "手机经中继连接时凭准入令牌入场，每次连接成功都会按此时长滚动续期；改动对新签发或续期的令牌生效，已连接设备下次认证自动换新。超过有效期未连接的设备，需在与桌面同一局域网内连一次续期，或重新扫码配对。",
   "remote.authFailed": "中继拒绝接入（时钟偏差或中继已更换密钥），将自动重试",
   "remote.tailscale": "Tailscale 直连",
   "remote.tailscaleEnable": "通过 Tailscale 暴露本机",
@@ -1271,6 +1275,10 @@ export const en = {
   "remote.relayUrlRequired": "Enter a relay URL first",
   "remote.relayTestSuccess": "Connected. Relay configuration is valid.",
   "remote.relayQrSecretWarning": "This QR code contains your self-hosted relay access key. Do not share it.",
+  "remote.grantTtl": "Device grant validity",
+  "remote.grantTtlOption": "{{days}} days",
+  "remote.grantTtlDescription":
+    "Phones connecting over the relay enter with an admission grant that renews on a rolling basis for this period on every successful connection. Changes apply to newly issued or renewed grants; connected devices pick them up on their next authentication. A device that stays disconnected past the validity must connect once on the same LAN as the desktop to renew, or pair again.",
   "remote.authFailed": "Relay rejected admission (clock skew or relay key changed); retrying automatically",
   "remote.tailscale": "Tailscale direct connection",
   "remote.tailscaleEnable": "Expose this computer via Tailscale",
