@@ -5,7 +5,8 @@ export const zhCN = {
   "connection.detail": "{{message}}（{{detail}}）",
   "connection.unpaired": "桌面端已移除本设备，请重新扫码配对",
   "connection.incompatible": "桌面端版本过旧，请升级桌面端后重连",
-  "connection.grantExpired": "relay 准入令牌已过期：请在与桌面同一局域网内连接一次以续期，或重新扫码配对",
+  "connection.grantExpired":
+    "无法连接桌面端：relay 准入令牌已过期或被拒。回到与桌面同一局域网后点「重试」即可续期，或重新扫码配对",
   "connection.retry": "重试",
   "connection.repair": "重新配对",
   "connection.localePending": "正在同步桌面语言…",
@@ -255,7 +256,7 @@ export const en = {
   "connection.unpaired": "This device was removed on the desktop. Scan again to pair.",
   "connection.incompatible": "The desktop is too old to resume this connection safely. Upgrade it and reconnect.",
   "connection.grantExpired":
-    "The relay admission grant has expired. Connect once on the same LAN as the desktop to renew it, or pair again.",
+    "Cannot reach the desktop: the relay admission grant has expired or was rejected. Return to the desktop's LAN and tap Retry to renew it, or pair again.",
   "connection.retry": "Retry",
   "connection.repair": "Pair again",
   "connection.localePending": "Syncing desktop language…",

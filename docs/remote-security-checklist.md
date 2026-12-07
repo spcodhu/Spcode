@@ -44,7 +44,7 @@
 | 36 | 默认亮色，暗色完整覆盖；AI 主题核心令牌与 WCAG AA 对比度校验 | `packages/shared/src/theme.ts`、`renderer/theme.ts` | `theme.test.ts`、`theme-appearance.test.ts`、手机 `theme.test.ts` | ✅ |
 | 37 | `pair_ack` / `auth_ack` 成功与失败均由桌面私钥加密到手机声明的公钥；手机忽略无法解密的应答，不接受伪造失败或篡改 `resumeSeq` | `remote/index.ts`:`sendHelloError` / `handleHello` / `handleAuthProof`；手机 `client.ts`:`pairWithQr` / `connectOnce` | `client-relay.test.ts` 伪造 ack、加密失败与加密 `unknown_device` 用例；`remote-lan.test.ts` auth 用例 | ✅ |
 | 38 | device grant 由桌面签发并绑定 channel、deviceId/配对 subject 与 exp；QR v4 的 `relay_grant` 用于配对准入，relay 验证 grant 后才发 device 票据 | `remote/index.ts`:`pairingInfoOf` / `grantField`；`transport/relay.ts`:`issueDeviceGrant`；独立仓库 `src/admission.ts` | `remote-pairing.test.ts` QR v4；独立仓库 `tickets.test.ts` 设备令牌与跨实现向量 | ✅ |
-| 39 | 设备 grant 有效期 7 天并在每次 auth 成功时滚动续期；旧 `version:1` 记录可经可用 LAN 地址 auth 升级；grant 过期后不能经 relay 自续，无可用 LAN 地址时重新扫码 | `remote/index.ts`:`DEVICE_GRANT_TTL_MS` / `grantField`；手机 `client.ts`、`db.ts` | `client-relay.test.ts`「v1 记录经 LAN auth 成功升级 v2」「relay-only 且 grant 过期进入 grant_expired」 | ✅ |
+| 39 | 设备 grant 有效期可配置（默认 7 天，可选 7/30/90/180/365 天，上限 365）并在每次 auth 成功时滚动续期；过期/被拒后不能经 relay 自续，手机停驻到可解释的 grant_expired（LAN 持续失败且令牌不可用时同样停驻，不再无限重连），无可用 LAN 地址时重新扫码 | `remote/index.ts`:`grantField`；`shared/src/remote.ts`:`normalizeDeviceGrantTtlDays`；手机 `client.ts`、`db.ts` | `remote-relay-config.test.ts` 归一化用例；`remote-relay.test.ts` 有效期签发用例；`client-relay.test.ts`「relay-only 且 grant 过期进入 grant_expired」「relay 取票被 401 拒绝进入 grant_expired」「LAN 连续失败且 relay 令牌过期进入 grant_expired」 | ✅ |
 | 40 | relay 身份由持久的 `RELAY_SECRET_KEY` 派生；生产环境缺失即报错，换钥会使已签发 grant 失效并要求 LAN 续期或重新配对 | 独立仓库 `src/admission.ts`:`RelayIdentity.fromEnv`；`deploy.sh` | 独立仓库 `tickets.test.ts` 环境密钥用例；部署时检查 `deploy/relay.env` 持久化 | ✅ |
 | 41 | relay 票据接口按 IP 限流，WebSocket 按 IP 限制并发连接；反代后须正确配置 `TRUST_PROXY` | 独立仓库 `src/index.ts`:`ticketRateAllowed` / `acquireConnSlot` / `requestIp` | 独立仓库 `server.test.ts` per-IP 第 N+1 条拒绝与断开恢复用例 | ✅ |
 | 42 | relay 帧限流按连接隔离：device 独立令牌桶，host 桶按设备数扩容；单设备超限不影响其他设备或 host | 独立仓库 `src/channel.ts`:`buckets` / `message` | 独立仓库 `channel.test.ts`、`server.test.ts` 按连接限流用例 | ✅ |
@@ -54,7 +54,7 @@
 
 - 手机端私钥存 IndexedDB，PWA 无安全 enclave。XSS 或被篡改的客户端代码可读取密钥与明文，设备吊销和 CSP 不能消除该风险。
 - relay 可观察连接时间、channel/deviceId 与流量元数据，并可丢帧、阻断连接或注入无效 pair 帧触发锁定。v3 准入与 E2E 不提供可用性保证；自托管只是转移控制边界。
-- 被吊销设备的已签发 grant 在原过期时间前仍可进入 relay，自签发起最长 7 天；桌面会拒绝其 auth，relay 准入不能绕过桌面授权。
+- 被吊销设备的已签发 grant 在原过期时间前仍可进入 relay，自签发起最长不超过配置的有效期（默认 7 天，上限 365 天）；桌面会拒绝其 auth，relay 准入不能绕过桌面授权。
 - relay 离线队列默认最多 72 小时在内存中保存密文及路由元数据，重启、超时或配额溢出会丢帧。
 - 官方与自托管 relay 默认同源分发 PWA，因此 E2E 还需信任客户端代码分发源。自托管可控制该边界，但不保证分发源不被攻破。
 - 权限 10 分钟超时手机未响应即自动拒绝——一期保持现状，后续可配置。

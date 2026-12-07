@@ -64,6 +64,11 @@ class FakeWs {
     this.emit("open", {});
   }
 
+  /** 连接失败（connectWs 的 error 监听据此 reject） */
+  fail(): void {
+    this.emit("error", {});
+  }
+
   message(frame: unknown): void {
     this.emit("message", { data: JSON.stringify(frame) });
   }
@@ -424,6 +429,67 @@ describe("RemoteClient：relay 通道", () => {
     expect(client.getState()).toBe("grant_expired");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(FakeWs.instances).toHaveLength(0);
+  });
+
+  it("relay 取票被 401 拒绝（令牌失效）进入 grant_expired，不进入无限重连", async () => {
+    fetchMock.mockImplementation(async () => new Response(null, { status: 401 }));
+    client = new RemoteClient(
+      relayRecord(), // 本地 exp 仍有效，但服务端拒绝（relay 换钥/时钟偏差场景）
+      { onEvent: (e) => events.push(e), onState: (s) => states.push(s) },
+      { backoffMinMs: 20, backoffMaxMs: 40 },
+    );
+    client.start();
+    await tick();
+    expect(client.getState()).toBe("grant_expired");
+    expect(states).not.toContain("reconnecting");
+    expect(FakeWs.instances).toHaveLength(0); // 取票即被拒，不会建 WS
+    await tick(100);
+    expect(fetchMock).toHaveBeenCalledTimes(1); // 不重试
+    expect(FakeWs.instances).toHaveLength(0);
+  });
+
+  it("LAN 连续失败且 relay 令牌过期：进入 grant_expired 而非无限重连", async () => {
+    client = new RemoteClient(
+      relayRecord({ hosts: ["http://lan.test", "relay+wss://relay.test"], relayGrant: grant(Date.now() - 1) }),
+      { onEvent: (e) => events.push(e), onState: (s) => states.push(s) },
+      { backoffMinMs: 20, backoffMaxMs: 40 },
+    );
+    client.start();
+    await tick();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const ws = FakeWs.instances.at(-1)!;
+      expect(ws.url).toBe("ws://lan.test/ws"); // relay 因令牌过期被跳过，始终只试 LAN
+      ws.fail();
+      await tick(60); // 等退避后的下一次尝试
+    }
+    expect(client.getState()).toBe("grant_expired");
+    expect(fetchMock).not.toHaveBeenCalled(); // relay 从未被尝试
+    expect(FakeWs.instances).toHaveLength(3);
+    await tick(120);
+    expect(FakeWs.instances).toHaveLength(3); // 不再发起第 4 次连接
+  });
+
+  it("grant 有效时 LAN 失败不误报 grant_expired：轮换到 relay 并持续重连", async () => {
+    client = new RemoteClient(
+      relayRecord({ hosts: ["http://lan.test", "relay+wss://relay.test"] }), // grant 默认有效
+      { onEvent: (e) => events.push(e), onState: (s) => states.push(s) },
+      { backoffMinMs: 20, backoffMaxMs: 40 },
+    );
+    client.start();
+    await tick();
+    // 第 1 次：LAN 失败
+    FakeWs.instances.at(-1)!.fail();
+    await tick(60);
+    // 第 2 次轮换到 relay（令牌有效 → 正常取票建连）
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(FakeWs.instances.at(-1)!.url).toContain("wss://relay.test/channel/");
+    // 再多轮失败也不进入 grant_expired
+    for (let i = 0; i < 4; i++) {
+      FakeWs.instances.at(-1)!.fail();
+      await tick(80);
+    }
+    expect(states).not.toContain("grant_expired");
+    expect(client.getState()).toBe("reconnecting");
   });
 
   it("加密 unknown_device 进入 unpaired，不再重连", async () => {
