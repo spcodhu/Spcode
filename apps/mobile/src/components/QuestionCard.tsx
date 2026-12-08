@@ -11,7 +11,7 @@ import { useTranslation } from "react-i18next";
 import { errorText } from "../lib/i18n";
 import { replyQuestion } from "../state/controller";
 import { useAppStore } from "../state/store";
-import { FullScreenDialog } from "./Sheet";
+import { BottomSheet } from "./Sheet";
 
 export function QuestionCard({ request }: { request: QuestionRequest }) {
   // Reset only for a new request, never for a locale change.
@@ -80,12 +80,14 @@ function QuestionDraft({ request }: { request: QuestionRequest }) {
   };
 
   return (
-    <FullScreenDialog
+    <BottomSheet
       role="alertdialog"
       busy={busy}
       title={t("card.title")}
       description={t("card.session", { title: session?.title ?? request.sessionId })}
       titleClassName="text-accent"
+      layerClassName="mobile-question-layer"
+      panelClassName="mobile-question-panel"
       footer={
         <div className="flex gap-3">
           <button
@@ -179,6 +181,6 @@ function QuestionDraft({ request }: { request: QuestionRequest }) {
           );
         })}
       </div>
-    </FullScreenDialog>
+    </BottomSheet>
   );
 }

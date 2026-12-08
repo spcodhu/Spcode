@@ -265,6 +265,15 @@ pre,
   box-shadow: 0 0 60px rgb(0 0 0 / 45%);
 }
 
+/* 提问卡：轻遮罩让后台运行时间线依稀可见；卡片限高，顶部留出运行状态 */
+.mobile-question-layer {
+  background: rgb(0 0 0 / 38%);
+}
+
+.mobile-question-panel {
+  max-height: min(78dvh, 100%);
+}
+
 .mobile-dialog-header {
   display: flex;
   flex-shrink: 0;

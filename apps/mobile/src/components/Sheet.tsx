@@ -85,6 +85,8 @@ interface ModalSurfaceProps {
   titleClassName?: string;
   panelClassName?: string;
   bodyClassName?: string;
+  /** 自定义遮罩层 class（如提问卡的轻遮罩，让后台运行状态依稀可见） */
+  layerClassName?: string;
 }
 
 function ModalSurface({
@@ -99,6 +101,7 @@ function ModalSurface({
   titleClassName = "",
   panelClassName = "",
   bodyClassName = "",
+  layerClassName = "",
 }: ModalSurfaceProps) {
   const { t } = useTranslation("mobile");
   const titleId = useId();
@@ -174,7 +177,7 @@ function ModalSurface({
   const content = (
     // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: 仅遮罩空白区响应点击；键盘统一由 Dialog 的 Esc 与关闭按钮处理
     <div
-      className={`mobile-modal-layer ${variant === "sheet" ? "mobile-sheet-layer" : "mobile-fullscreen-layer"}`}
+      className={`mobile-modal-layer ${variant === "sheet" ? "mobile-sheet-layer" : "mobile-fullscreen-layer"} ${layerClassName}`}
       data-testid={variant === "sheet" ? "sheet-backdrop" : "fullscreen-dialog-backdrop"}
       onClick={(event) => {
         if (event.target === event.currentTarget) closeFromBackdrop();
@@ -235,4 +238,12 @@ export function Sheet(props: Omit<ModalSurfaceProps, "variant" | "role" | "onClo
 
 export function FullScreenDialog(props: Omit<ModalSurfaceProps, "variant" | "onClose">) {
   return <ModalSurface {...props} variant="fullscreen" />;
+}
+
+/**
+ * 底部弹层（sheet 变体）：内容多时也不会占满整屏，顶部留出后台内容。
+ * onClose 可省略——提问卡这类必须显式裁决的场景不点遮罩/右上角关闭。
+ */
+export function BottomSheet(props: Omit<ModalSurfaceProps, "variant">) {
+  return <ModalSurface {...props} variant="sheet" />;
 }
