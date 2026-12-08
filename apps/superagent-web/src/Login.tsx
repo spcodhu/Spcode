@@ -1,6 +1,7 @@
 import { Alert, Button, Card, Form, Input, Message, Typography } from "@arco-design/web-react";
 import { useState } from "react";
 import { useStore } from "./store";
+import { ThemeToggle } from "./theme";
 
 type LoginErrors = Partial<Record<"username" | "password" | "nextPassword" | "token", string>>;
 
@@ -49,13 +50,17 @@ export function Login({ forceChange = false }: { forceChange?: boolean }) {
   };
 
   return (
-    <div className="flex h-screen items-center justify-center bg-neutral-950 px-4 py-8">
-      <Card className="login-card w-full max-w-md">
-        <div className="mb-6 text-center">
-          <Typography.Title heading={3}>Super Agent</Typography.Title>
-          <Typography.Text type="secondary">
+    <div className="login-page">
+      <div className="login-theme-toggle">
+        <ThemeToggle />
+      </div>
+      <Card className="login-card">
+        <div className="login-brand">
+          <span className="brand-mark">S</span>
+          <h1>Super Agent</h1>
+          <p>
             {forceChange ? "首次登录必须修改初始密码" : health?.authMode === "account" ? "登录控制台" : "本机引导认证"}
-          </Typography.Text>
+          </p>
         </div>
         {error && <Alert data-testid="login-error" className="mb-4" type="error" content={error} />}
         <Form layout="vertical" onSubmit={() => void submit()}>

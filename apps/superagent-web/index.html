@@ -4,8 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Super Agent</title>
+    <script>
+      try {
+        const mode = localStorage.getItem("spcode.superagent.theme") === "dark" ? "dark" : "light";
+        document.documentElement.style.colorScheme = mode;
+        document.addEventListener("DOMContentLoaded", () => {
+          document.body.dataset.theme = mode;
+          if (mode === "dark") document.body.setAttribute("arco-theme", "dark");
+        });
+      } catch {}
+    </script>
   </head>
-  <body>
+  <body data-theme="light">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

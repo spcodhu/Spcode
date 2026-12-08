@@ -7,7 +7,6 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Collapse,
   Empty,
   Form,
@@ -23,13 +22,15 @@ import {
   Tag,
   Typography,
 } from "@arco-design/web-react";
-import { IconPlus, IconRefresh, IconSearch, IconSettings } from "@arco-design/web-react/icon";
+import { IconArrowLeft, IconPlus, IconRefresh, IconSearch } from "@arco-design/web-react/icon";
 import type { AccountUserWire } from "@spcode/shared/control-client";
 import type { TraceSpan } from "@spcode/shared/superagent";
 import { useCallback, useEffect, useState } from "react";
 import { client } from "./api";
 import { ImSection } from "./ImSettings";
+import { SettingsPageHeader, SettingsPanel } from "./settings-ui";
 import { useStore } from "./store";
+import { ThemeToggle } from "./theme";
 
 const SECTIONS = [
   { id: "accounts", label: "账号与角色" },
@@ -171,18 +172,18 @@ function AccountsSection() {
 
   return (
     <div data-testid="settings-accounts">
-      <div className="mb-4 flex items-center justify-between gap-3">
-        <div>
-          <Typography.Title heading={5}>账号与角色</Typography.Title>
-          <Typography.Text type="secondary">viewer 只读，operator 可派活与裁决，admin 可管理系统。</Typography.Text>
-        </div>
-        <Button data-testid="new-user" type="primary" icon={<IconPlus />} onClick={() => setVisible(true)}>
-          新建用户
-        </Button>
-      </div>
-      <Card bodyStyle={{ padding: 0 }}>
+      <SettingsPageHeader
+        title="账号与角色"
+        description="管理控制台账号、角色与启停状态。viewer 只读，operator 可派活与裁决，admin 可管理系统。"
+        actions={
+          <Button data-testid="new-user" type="primary" icon={<IconPlus />} onClick={() => setVisible(true)}>
+            新建用户
+          </Button>
+        }
+      />
+      <SettingsPanel title="账号列表" description={`${users.length} 个账号`} className="flush">
         <Table rowKey="id" columns={columns} data={users} pagination={false} scroll={{ x: 720 }} />
-      </Card>
+      </SettingsPanel>
       <Modal
         title="新建用户"
         visible={visible}
@@ -298,8 +299,9 @@ function ModelsSection() {
   };
 
   return (
-    <div data-testid="settings-models" className="space-y-5">
-      <Card title="默认模型" extra={<Tag>新会话使用</Tag>}>
+    <div data-testid="settings-models">
+      <SettingsPageHeader title="模型与供应商" description="配置数字员工使用的默认模型和 OpenAI 兼容供应商。" />
+      <SettingsPanel title="默认模型" description="新建会话时默认使用，可在会话输入区单独切换。">
         <div className="flex flex-wrap gap-2">
           <Select
             data-testid="default-model"
@@ -329,9 +331,9 @@ function ModelsSection() {
             保存
           </Button>
         </div>
-      </Card>
+      </SettingsPanel>
 
-      <Card title="添加自定义供应商" extra={<Tag>OpenAI 兼容协议</Tag>}>
+      <SettingsPanel title="添加自定义供应商" description="接入 OpenAI 兼容协议；三项均为必填。">
         {formError && <Alert className="mb-4" type="error" content={formError} />}
         <Form layout="vertical" className="provider-form-grid">
           <Form.Item label="供应商标识" required>
@@ -352,9 +354,9 @@ function ModelsSection() {
         <Button data-testid="add-provider" type="primary" icon={<IconPlus />} onClick={() => void addProvider()}>
           添加供应商
         </Button>
-      </Card>
+      </SettingsPanel>
 
-      <Card title="已配置供应商">
+      <SettingsPanel title="已配置供应商" description="更新密钥后立即刷新聊天页模型列表。">
         <List
           dataSource={catalog.filter((entry) => entry.configured)}
           noDataElement={<Empty description="还没有已配置密钥的供应商——添加后数字员工才能思考" />}
@@ -373,7 +375,7 @@ function ModelsSection() {
             </List.Item>
           )}
         />
-      </Card>
+      </SettingsPanel>
 
       <Modal
         title={`为 ${keyTarget?.name ?? "供应商"} 设置 API Key`}
@@ -465,7 +467,8 @@ function ServiceSection() {
   const filteredLogs = logLevel === "all" ? logs : logs.filter((entry) => entry.level === logLevel);
 
   return (
-    <div data-testid="settings-service" className="space-y-5">
+    <div data-testid="settings-service">
+      <SettingsPageHeader title="服务诊断" description="查看运行指标、检索执行轨迹、分析用量并管理服务生命周期。" />
       <section className="metric-grid">
         {[
           ["执行中", health?.activeRuns ?? 0],
@@ -473,13 +476,15 @@ function ServiceSection() {
           ["子进程", health?.children ?? 0],
           ["Outbox 积压", health?.outboxBacklog ?? 0],
         ].map(([label, value]) => (
-          <Card key={String(label)}>
-            <Typography.Text type="secondary">{String(label)}</Typography.Text>
-            <div className="mt-1 text-2xl font-semibold">{String(value)}</div>
-          </Card>
+          <div className="settings-panel" key={String(label)}>
+            <div className="settings-panel-body">
+              <div className="metric-label">{String(label)}</div>
+              <div className="metric-value">{String(value)}</div>
+            </div>
+          </div>
         ))}
       </section>
-      <Card>
+      <SettingsPanel title="服务操作" description="清理和重启均需要二次确认；重启会中断在途轮次。">
         <Space wrap>
           <Popconfirm
             title="重启服务？"
@@ -505,9 +510,9 @@ function ServiceSection() {
             <Button data-testid="prune-traces">清理 30 天前轨迹</Button>
           </Popconfirm>
         </Space>
-      </Card>
+      </SettingsPanel>
 
-      <Card
+      <SettingsPanel
         title="Trace 搜索"
         extra={<Typography.Text type="secondary">飞书 eventId / 会话 id / 轮次 id</Typography.Text>}
       >
@@ -562,13 +567,13 @@ function ServiceSection() {
             ))}
           </Collapse>
         )}
-      </Card>
+      </SettingsPanel>
 
-      <Card title="用量（近 14 天）">
+      <SettingsPanel title="用量（近 14 天）" className="flush">
         <Table rowKey="day" size="small" columns={usageColumns} data={usage} pagination={false} />
-      </Card>
+      </SettingsPanel>
 
-      <Card
+      <SettingsPanel
         title="实时日志"
         extra={
           <Space>
@@ -607,31 +612,31 @@ function ServiceSection() {
           ))}
           {!filteredLogs.length && <Typography.Text type="secondary">暂无匹配日志</Typography.Text>}
         </div>
-      </Card>
+      </SettingsPanel>
     </div>
   );
 }
 
 export function SettingsApp({ route }: { route: string }) {
   const current = (SECTIONS.find((section) => route.includes(section.id))?.id ?? "service") as SectionId;
+  const currentLabel = SECTIONS.find((section) => section.id === current)?.label ?? "系统设置";
   return (
-    <div className="settings-layout flex h-screen bg-neutral-950 text-neutral-100">
-      <aside className="settings-sidebar shrink-0 border-r border-neutral-800 bg-neutral-900 p-3">
-        <Button
-          data-testid="back-to-chat"
-          type="text"
-          className="mb-3"
-          onClick={() => {
-            location.hash = "#/";
-          }}
-        >
-          ← 返回对话
-        </Button>
-        <div className="mb-2 flex items-center gap-2 px-2 text-xs text-neutral-500">
-          <IconSettings /> 系统设置
+    <div className="settings-layout">
+      <aside className="settings-sidebar">
+        <div className="settings-sidebar-header">
+          <Button
+            data-testid="back-to-chat"
+            type="text"
+            icon={<IconArrowLeft />}
+            aria-label="返回对话"
+            onClick={() => {
+              location.hash = "#/";
+            }}
+          />
+          <strong>系统设置</strong>
         </div>
+        <div className="settings-nav-title">工作区管理</div>
         <Menu
-          theme="dark"
           selectedKeys={[current]}
           onClickMenuItem={(key) => {
             location.hash = `#/settings/${key}`;
@@ -644,14 +649,20 @@ export function SettingsApp({ route }: { route: string }) {
           ))}
         </Menu>
       </aside>
-      <main className="min-w-0 flex-1 overflow-y-auto p-6">
-        <div className="mx-auto max-w-5xl">
-          {current === "accounts" && <AccountsSection />}
-          {current === "im" && <ImSection />}
-          {current === "models" && <ModelsSection />}
-          {current === "service" && <ServiceSection />}
-        </div>
-      </main>
+      <div className="settings-workspace">
+        <header className="settings-topbar">
+          <span>{currentLabel}</span>
+          <ThemeToggle />
+        </header>
+        <main className="settings-main">
+          <div className="settings-content">
+            {current === "accounts" && <AccountsSection />}
+            {current === "im" && <ImSection />}
+            {current === "models" && <ModelsSection />}
+            {current === "service" && <ServiceSection />}
+          </div>
+        </main>
+      </div>
     </div>
   );
 }

@@ -1,105 +1,54 @@
-/* Arco 的暗色 token 映射到 Super Agent 现有 neutral 暗色板。 */
+/* Arco 暗色映射到桌面端 spcode-dark，而非另起一套纯黑色板。 */
 body[arco-theme="dark"] {
-  --gray-1: 10, 10, 10;
-  --gray-2: 23, 23, 23;
-  --gray-3: 38, 38, 38;
-  --gray-4: 64, 64, 64;
-  --gray-5: 82, 82, 82;
-  --gray-6: 115, 115, 115;
-  --gray-7: 138, 138, 138;
-  --gray-8: 163, 163, 163;
-  --gray-9: 212, 212, 212;
-  --gray-10: 245, 245, 245;
-  --color-bg-1: #0a0a0a;
-  --color-bg-2: #171717;
-  --color-bg-3: #202020;
-  --color-bg-4: #262626;
-  --color-bg-5: #2e2e2e;
-  --color-bg-white: #171717;
-  --color-border: #262626;
-  --color-border-1: #262626;
-  --color-border-2: #333333;
-  --color-border-3: #404040;
-  --color-border-4: #525252;
-  --color-text-1: #f5f5f5;
-  --color-text-2: #d4d4d4;
-  --color-text-3: #a3a3a3;
-  --color-text-4: #737373;
-  --color-fill-1: #1c1c1c;
-  --color-fill-2: #262626;
-  --color-fill-3: #333333;
-  --color-fill-4: #404040;
-  --color-secondary: #262626;
-  --color-secondary-hover: #333333;
-  --color-secondary-active: #404040;
-  --color-secondary-disabled: #1c1c1c;
-  --color-popup-bg: #202020;
-  --color-tooltip-bg: #262626;
-  --color-mask-bg: rgb(0 0 0 / 72%);
-  --color-spin-layer-bg: rgb(10 10 10 / 70%);
+  --gray-1: 16, 16, 18;
+  --gray-2: 27, 27, 30;
+  --gray-3: 52, 52, 57;
+  --gray-4: 75, 75, 82;
+  --gray-5: 142, 142, 152;
+  --gray-6: 142, 142, 152;
+  --gray-7: 176, 176, 184;
+  --gray-8: 214, 214, 218;
+  --gray-9: 240, 240, 242;
+  --gray-10: 244, 244, 245;
+  --color-white: #18181a;
+  --color-bg-1: #101012;
+  --color-bg-2: #1b1b1e;
+  --color-bg-3: #232327;
+  --color-bg-4: #2a2a2f;
+  --color-bg-5: #333339;
+  --color-bg-white: #1b1b1e;
+  --color-text-1: #f0f0f2;
+  --color-text-2: #b0b0b8;
+  --color-text-3: #8e8e98;
+  --color-text-4: #8e8e98;
+  --color-border: #343439;
+  --color-border-1: #343439;
+  --color-border-2: #343439;
+  --color-border-3: #4b4b52;
+  --color-border-4: #4b4b52;
+  --color-fill-1: #161618;
+  --color-fill-2: #2a2a2f;
+  --color-fill-3: #333339;
+  --color-fill-4: #333339;
+  --color-secondary: #2a2a2f;
+  --color-secondary-hover: #333339;
+  --color-secondary-active: #4b4b52;
+  --color-secondary-disabled: #161618;
+  --color-popup-bg: #232327;
+  --color-tooltip-bg: #232327;
+  --color-mask-bg: rgb(0 0 0 / 65%);
+  --color-spin-layer-bg: rgb(16 16 18 / 72%);
   color-scheme: dark;
-}
-
-body[arco-theme="dark"] .arco-card,
-body[arco-theme="dark"] .arco-modal,
-body[arco-theme="dark"] .arco-drawer,
-body[arco-theme="dark"] .arco-trigger-popup {
-  color: var(--color-text-1);
-}
-
-body[arco-theme="dark"] .arco-modal,
-body[arco-theme="dark"] .arco-drawer {
-  background: var(--color-bg-2);
-}
-
-body[arco-theme="dark"] .arco-select-popup,
-body[arco-theme="dark"] .arco-dropdown-menu,
-body[arco-theme="dark"] .arco-cascader-popup {
-  background: var(--color-bg-3);
-  border-color: var(--color-border-2);
-}
-
-body[arco-theme="dark"] .arco-select-option,
-body[arco-theme="dark"] .arco-dropdown-menu-item {
-  color: var(--color-text-2);
-}
-
-body[arco-theme="dark"] .arco-select-option:hover,
-body[arco-theme="dark"] .arco-select-option-active,
-body[arco-theme="dark"] .arco-dropdown-menu-item:hover {
-  background: var(--color-fill-2);
-  color: var(--color-text-1);
-}
-
-body[arco-theme="dark"] .arco-table-th,
-body[arco-theme="dark"] .arco-table-td,
-body[arco-theme="dark"] .arco-table-tr {
-  background: transparent;
-  border-color: var(--color-border-1);
-}
-
-body[arco-theme="dark"] .arco-table-tr:hover .arco-table-td {
-  background: var(--color-fill-1);
-}
-
-body[arco-theme="dark"] .arco-message {
-  background: #262626;
-  border: 1px solid #404040;
-  box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
-}
-
-body[arco-theme="dark"] .arco-message-content {
-  color: #f5f5f5;
 }
 
 @media (max-width: 640px) {
   body[arco-theme="dark"] .arco-modal {
-    width: calc(100vw - 32px) !important;
-    max-width: calc(100vw - 32px);
-    margin: 16px auto;
+    width: calc(100vw - 28px) !important;
+    max-width: calc(100vw - 28px);
+    margin: 14px auto;
   }
 
   body[arco-theme="dark"] .arco-drawer {
-    width: min(100vw, 480px) !important;
+    width: min(100vw, 520px) !important;
   }
 }

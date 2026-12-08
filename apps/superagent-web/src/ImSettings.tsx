@@ -2,7 +2,6 @@ import {
   Alert,
   Badge,
   Button,
-  Card,
   Collapse,
   Empty,
   Form,
@@ -19,6 +18,7 @@ import { IconClose, IconPlus, IconRefresh } from "@arco-design/web-react/icon";
 import { ControlApiError, type ImChatMember, type ImChatOption } from "@spcode/shared/control-client";
 import { type ReactElement, useCallback, useEffect, useMemo, useState } from "react";
 import { client } from "./api";
+import { SettingsPageHeader, SettingsPanel } from "./settings-ui";
 import { useStore } from "./store";
 
 const CHAT_ID = /^oc_[A-Za-z0-9_-]+$/;
@@ -307,20 +307,11 @@ export function ImSection() {
   );
 
   return (
-    <div data-testid="settings-im" className="space-y-5">
-      {loadError && (
-        <Alert type="error" content={loadError} action={<Button onClick={() => void load()}>重试</Button>} />
-      )}
-
-      <Card>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <Space size="large">
-            <Badge
-              status={status?.connected ? "success" : status?.enabled ? "warning" : "default"}
-              text={status?.connected ? "已连接" : status?.enabled ? "已配置，未连接" : "未配置"}
-            />
-            <Typography.Text type="secondary">飞书长连接与授权配置</Typography.Text>
-          </Space>
+    <div data-testid="settings-im">
+      <SettingsPageHeader
+        title="IM 集成"
+        description="管理飞书连接、应用密钥和群聊/私聊授权。接口异常时仍可手动配置。"
+        actions={
           <Button
             data-testid="im-test"
             onClick={() => {
@@ -330,19 +321,34 @@ export function ImSection() {
           >
             发送测试消息
           </Button>
-        </div>
-      </Card>
+        }
+      />
+      {loadError && (
+        <Alert type="error" content={loadError} action={<Button onClick={() => void load()}>重试</Button>} />
+      )}
 
-      <Card
+      <SettingsPanel title="连接状态" description="飞书长连接与授权配置">
+        <div className="connection-bar">
+          <Badge
+            status={status?.connected ? "success" : status?.enabled ? "warning" : "default"}
+            text={status?.connected ? "已连接" : status?.enabled ? "已配置，未连接" : "未配置"}
+          />
+          <Typography.Text type="secondary">
+            {status?.connected ? "配置已生效，可以接收和发送消息" : "完成密钥配置后自动建立连接"}
+          </Typography.Text>
+        </div>
+      </SettingsPanel>
+
+      <SettingsPanel
         title="应用密钥"
+        description="只写不回显；编辑时留空保留原值。点击状态项可统一维护。"
         extra={
           <Button data-testid="configure-secrets" type="primary" onClick={() => setSecretVisible(true)}>
             配置密钥
           </Button>
         }
       >
-        <Typography.Paragraph type="secondary">只写不回显；编辑时留空保留原值。</Typography.Paragraph>
-        <Space wrap size="medium">
+        <div className="credential-grid">
           {secretCards.map((item) => (
             <Tag
               key={item.key}
@@ -356,66 +362,68 @@ export function ImSection() {
               {item.label} · {item.configured ? "已配置" : "未配置"}
             </Tag>
           ))}
-        </Space>
-      </Card>
-
-      <Card title="授权群" extra={<Tag color="arcoblue">决定哪些群可以 @ 机器人派活</Tag>}>
-        <div data-testid="allowed-chats" className="mb-3 flex min-h-8 flex-wrap gap-2">
-          {allowedChats.map((chatId) => (
-            <Tag key={chatId} data-testid={`allowed-chat-${chatId}`} className="allowlist-tag">
-              <span>{chatNames[chatId] ? `${chatNames[chatId]} · ${chatId}` : chatId}</span>
-              <Popconfirm
-                title="移除这个授权群？"
-                onConfirm={() => setAllowedChats(allowedChats.filter((id) => id !== chatId))}
-              >
-                <Button type="text" size="mini" aria-label={`移除授权群 ${chatId}`} icon={<IconClose />} />
-              </Popconfirm>
-            </Tag>
-          ))}
-          {!allowedChats.length && <Typography.Text type="secondary">尚未添加授权群</Typography.Text>}
         </div>
-        <Button data-testid="add-allowed-chat" icon={<IconPlus />} onClick={openChatModal}>
-          添加授权群
-        </Button>
-      </Card>
+      </SettingsPanel>
 
-      <Card title="授权操作人" extra={<Tag color="green">群聊 @ + 私聊双重权限</Tag>}>
-        <Alert
-          className="mb-3"
-          type="info"
-          content="列表中的用户同时获得群聊 @ 与私聊两种派活权限；私聊授权复用此列表，不需要第二个名单。"
-        />
-        <div data-testid="authorized-operators" className="mb-3 flex min-h-8 flex-wrap gap-2">
-          {authorizedOperators.map((openId) => (
-            <Tag key={openId} data-testid={`authorized-operator-${openId}`} className="allowlist-tag">
-              <span>{operatorNames[openId] ? `${operatorNames[openId]} · ${openId}` : openId}</span>
-              <Popconfirm
-                title="移除这个授权操作人？"
-                content="群聊 @ 与私聊权限会同时移除。"
-                onConfirm={() => setAuthorizedOperators(authorizedOperators.filter((id) => id !== openId))}
-              >
-                <Button type="text" size="mini" aria-label={`移除授权人 ${openId}`} icon={<IconClose />} />
-              </Popconfirm>
-            </Tag>
-          ))}
-          {!authorizedOperators.length && <Typography.Text type="secondary">尚未添加授权操作人</Typography.Text>}
-        </div>
-        <Space wrap>
-          <Button data-testid="add-authorized-operator" icon={<IconPlus />} onClick={openOperatorModal}>
-            添加授权人
+      <div className="authorization-grid">
+        <SettingsPanel title="授权群" description="决定哪些群可以 @ 机器人派活。">
+          <div data-testid="allowed-chats" className="mb-3 flex min-h-8 flex-wrap gap-2">
+            {allowedChats.map((chatId) => (
+              <Tag key={chatId} data-testid={`allowed-chat-${chatId}`} className="allowlist-tag">
+                <span>{chatNames[chatId] ? `${chatNames[chatId]} · ${chatId}` : chatId}</span>
+                <Popconfirm
+                  title="移除这个授权群？"
+                  onConfirm={() => setAllowedChats(allowedChats.filter((id) => id !== chatId))}
+                >
+                  <Button type="text" size="mini" aria-label={`移除授权群 ${chatId}`} icon={<IconClose />} />
+                </Popconfirm>
+              </Tag>
+            ))}
+            {!allowedChats.length && <Typography.Text type="secondary">尚未添加授权群</Typography.Text>}
+          </div>
+          <Button data-testid="add-allowed-chat" icon={<IconPlus />} onClick={openChatModal}>
+            添加授权群
           </Button>
-          <Button
-            data-testid="save-allowlist"
-            type="primary"
-            loading={savingAllowlist}
-            onClick={() => void persistAllowlist(allowedChats, authorizedOperators)}
-          >
-            保存白名单
-          </Button>
-        </Space>
-      </Card>
+        </SettingsPanel>
 
-      <Card
+        <SettingsPanel title="授权操作人" description="群聊 @ 与私聊共用同一授权人列表，同时具备两种派活权限。">
+          <Alert
+            className="mb-3"
+            type="info"
+            content="列表中的用户同时获得群聊 @ 与私聊两种派活权限；私聊授权复用此列表，不需要第二个名单。"
+          />
+          <div data-testid="authorized-operators" className="mb-3 flex min-h-8 flex-wrap gap-2">
+            {authorizedOperators.map((openId) => (
+              <Tag key={openId} data-testid={`authorized-operator-${openId}`} className="allowlist-tag">
+                <span>{operatorNames[openId] ? `${operatorNames[openId]} · ${openId}` : openId}</span>
+                <Popconfirm
+                  title="移除这个授权操作人？"
+                  content="群聊 @ 与私聊权限会同时移除。"
+                  onConfirm={() => setAuthorizedOperators(authorizedOperators.filter((id) => id !== openId))}
+                >
+                  <Button type="text" size="mini" aria-label={`移除授权人 ${openId}`} icon={<IconClose />} />
+                </Popconfirm>
+              </Tag>
+            ))}
+            {!authorizedOperators.length && <Typography.Text type="secondary">尚未添加授权操作人</Typography.Text>}
+          </div>
+          <Space wrap>
+            <Button data-testid="add-authorized-operator" icon={<IconPlus />} onClick={openOperatorModal}>
+              添加授权人
+            </Button>
+            <Button
+              data-testid="save-allowlist"
+              type="primary"
+              loading={savingAllowlist}
+              onClick={() => void persistAllowlist(allowedChats, authorizedOperators)}
+            >
+              保存白名单
+            </Button>
+          </Space>
+        </SettingsPanel>
+      </div>
+
+      <SettingsPanel
         title="最近未授权消息"
         extra={
           <Button icon={<IconRefresh />} onClick={() => void load()}>
@@ -453,7 +461,7 @@ export function ImSection() {
             )}
           />
         </div>
-      </Card>
+      </SettingsPanel>
 
       <Modal
         title="配置飞书密钥"

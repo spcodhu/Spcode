@@ -130,6 +130,38 @@ test("群目录接口降级时显示 Alert 且手动输入可用", async ({ page
   await expect(page.getByTestId("allowed-chat-oc_fallback")).toBeVisible();
 });
 
+test("默认亮色，支持暗色切换并跨刷新持久化", async ({ page }) => {
+  await enter(page);
+  await expect(page.locator("body")).toHaveAttribute("data-theme", "light");
+  await page.getByTestId("theme-toggle").click();
+  await expect(page.locator("body")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("body")).toHaveAttribute("arco-theme", "dark");
+  await page.reload();
+  await expect(page.getByTestId("conv-list")).toBeVisible();
+  await expect(page.locator("body")).toHaveAttribute("data-theme", "dark");
+  await page.getByTestId("theme-toggle").click();
+  await expect(page.locator("body")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("body")).not.toHaveAttribute("arco-theme", "dark");
+});
+
+test("390px 下会话列表与工作区互斥切换且无横向溢出", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await enter(page);
+  await expect(page.getByTestId("conv-list")).toBeVisible();
+  await expect(page.locator(".workspace-main")).toBeHidden();
+  await page.getByTestId("new-chat").click();
+  await expect(page.locator(".chat-sidebar")).toBeHidden();
+  await expect(page.locator(".workspace-main")).toBeVisible();
+  await page.getByTestId("mobile-conv-list").click();
+  await expect(page.getByTestId("conv-list")).toBeVisible();
+  await expect(page.locator(".workspace-main")).toBeHidden();
+  const widths = await page.evaluate(() => ({
+    document: document.documentElement.scrollWidth,
+    body: document.body.scrollWidth,
+  }));
+  expect(widths).toEqual({ document: 390, body: 390 });
+});
+
 test("对话 → 外向确认 → 批准 → 流式回复与产物下载", async ({ page }) => {
   await enter(page);
   await newChatAndSend(page, "写份报告并推送");

@@ -10,10 +10,9 @@ import { ChatApp } from "./Chat";
 import { Login } from "./Login";
 import { SettingsApp } from "./Settings";
 import { useStore } from "./store";
+import { ThemeProvider } from "./theme";
 import "./arco-dark.css";
 import "./styles.css";
-
-document.body.setAttribute("arco-theme", "dark");
 
 function useHashRoute(): string {
   const [route, setRoute] = useState(location.hash || "#/");
@@ -40,7 +39,7 @@ function App() {
 
   if (!authReady || !health) {
     return (
-      <div className="flex h-screen items-center justify-center bg-neutral-950 text-neutral-400" data-testid="loading">
+      <div className="flex h-screen items-center justify-center bg-bg-root text-text-secondary" data-testid="loading">
         <Spin tip="加载中…" />
       </div>
     );
@@ -55,8 +54,10 @@ function App() {
 
 createRoot(document.getElementById("root")!).render(
   <I18nextProvider i18n={i18n}>
-    <ConfigProvider locale={zhCN}>
-      <App />
-    </ConfigProvider>
+    <ThemeProvider>
+      <ConfigProvider locale={zhCN}>
+        <App />
+      </ConfigProvider>
+    </ThemeProvider>
   </I18nextProvider>,
 );
