@@ -17,8 +17,14 @@ import {
 } from "@spcode/superagent";
 import type { ConfigCenter } from "./config-center.js";
 import type { ConversationService, RunOutcome } from "./conversations.js";
-import type { FeishuApi, FeishuCardAction, FeishuInboundMessage } from "./integrations/feishu/api.js";
-import { LarkFeishuApi } from "./integrations/feishu/api.js";
+import type {
+  FeishuApi,
+  FeishuCardAction,
+  FeishuChatMember,
+  FeishuChatOption,
+  FeishuInboundMessage,
+} from "./integrations/feishu/api.js";
+import { FeishuApiError, LarkFeishuApi } from "./integrations/feishu/api.js";
 import { confirmationResolvedCard, fallbackAcceptedText, OutboxDispatcher } from "./integrations/feishu/outbox.js";
 import { createShareLink } from "./share.js";
 import type { SuperAgentStore } from "./store.js";
@@ -121,6 +127,30 @@ export class ImGateway {
     }
   }
 
+  async listChats(): Promise<FeishuChatOption[]> {
+    if (!this.api?.listChats) {
+      throw new FeishuApiError("飞书未连接或当前适配器不支持群列表", { code: "IM_UNAVAILABLE" });
+    }
+    try {
+      return await this.api.listChats();
+    } catch (error) {
+      if (error instanceof FeishuApiError) throw error;
+      throw new FeishuApiError(error instanceof Error ? error.message : String(error), { code: "IM_UNAVAILABLE" });
+    }
+  }
+
+  async listChatMembers(chatId: string): Promise<FeishuChatMember[]> {
+    if (!this.api?.listChatMembers) {
+      throw new FeishuApiError("飞书未连接或当前适配器不支持群成员列表", { code: "IM_UNAVAILABLE" });
+    }
+    try {
+      return await this.api.listChatMembers(chatId);
+    } catch (error) {
+      if (error instanceof FeishuApiError) throw error;
+      throw new FeishuApiError(error instanceof Error ? error.message : String(error), { code: "IM_UNAVAILABLE" });
+    }
+  }
+
   // -------------------------------------------------------------------------
   // 入站消息
   // -------------------------------------------------------------------------
@@ -188,6 +218,7 @@ export class ImGateway {
       eventId: message.eventId,
       chatId: message.chatId,
       operatorOpenId: message.operatorOpenId,
+      chatType: message.chatType,
       authorized,
       snippet: text.slice(0, 120),
       receivedAt: this.now(),

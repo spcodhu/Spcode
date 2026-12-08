@@ -10,6 +10,8 @@ import { ConfigStore } from "../src/config.js";
 import { ConfigCenter } from "../src/config-center.js";
 import { ConversationService } from "../src/conversations.js";
 import { FakeSessionRunner } from "../src/fake-runner.js";
+import { FeishuApiError } from "../src/integrations/feishu/api.js";
+import { FakeFeishu } from "../src/integrations/feishu/fake-api.js";
 import type { PiModelService } from "../src/model-service.js";
 import { SuperAgentServer } from "../src/server.js";
 import { SuperAgentStore } from "../src/store.js";
@@ -20,7 +22,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 let counter = 0;
 
-async function makeServer(options: { publicMode?: boolean; tls?: boolean } = {}) {
+async function makeServer(options: { publicMode?: boolean; tls?: boolean; feishu?: boolean } = {}) {
   const name = `srv_${counter++}`;
   const dataDir = join(dir, name);
   mkdirSync(dataDir, { recursive: true });
@@ -66,6 +68,7 @@ async function makeServer(options: { publicMode?: boolean; tls?: boolean } = {})
       }
     : undefined;
   let restarted = 0;
+  const feishu = options.feishu ? new FakeFeishu() : null;
   server = new SuperAgentServer({
     store,
     service,
@@ -81,6 +84,15 @@ async function makeServer(options: { publicMode?: boolean; tls?: boolean } = {})
     port: 0,
     public: publicOpts,
     version: "test",
+    im: feishu
+      ? {
+          status: () => ({ enabled: true, connected: true, botOpenId: "ou_bot" }),
+          test: async (chatId) => ({ ok: true, messageId: await feishu.sendText(chatId, "test") }),
+          listChats: () => feishu.listChats(),
+          listChatMembers: (chatId) => feishu.listChatMembers(chatId),
+          reload: () => {},
+        }
+      : undefined,
     requestRestart: () => {
       restarted += 1;
     },
@@ -99,6 +111,7 @@ async function makeServer(options: { publicMode?: boolean; tls?: boolean } = {})
     configCenter,
     deviceToken,
     initialAdmin,
+    feishu,
     base,
     port,
     events,
@@ -245,6 +258,7 @@ describe("account mode (public)", () => {
     const conv = await call(h.base, "POST", "/api/v1/conversations", { body: {}, cookie: opCookie });
     expect(conv.status).toBe(201);
     expect((await call(h.base, "GET", "/api/v1/admin/users", { cookie: opCookie })).status).toBe(403);
+    expect((await call(h.base, "GET", "/api/v1/admin/im/options", { cookie: opCookie })).status).toBe(403);
     // viewer 只读
     const vLogin = await call(h.base, "POST", "/api/v1/auth/login", {
       body: { username: "view", password: viewer.body.temporaryPassword },
@@ -377,6 +391,50 @@ describe("admin operations", () => {
     expect(restart.status).toBe(200);
     await new Promise((r) => setTimeout(r, 400));
     expect(h.restarted()).toBe(1);
+    await h.cleanup();
+  });
+});
+
+describe("IM directory admin APIs", () => {
+  it("returns deterministic chats and members for administrators", async () => {
+    const h = await makeServer({ feishu: true });
+    expect((await call(h.base, "GET", "/api/v1/admin/im/options")).status).toBe(401);
+    const bootstrap = await call(h.base, "POST", "/api/v1/auth/bootstrap", { body: { token: h.deviceToken } });
+    const cookie = cookieOf(bootstrap.headers);
+    const options = await call(h.base, "GET", "/api/v1/admin/im/options", { cookie });
+    expect(options.status).toBe(200);
+    expect(options.body.botOpenId).toBe("ou_bot");
+    expect(options.body.chats).toHaveLength(2);
+    expect(options.body.chats.map((chat: any) => chat.chatId)).toEqual(["oc_engineering", "oc_operations"]);
+    const members = await call(h.base, "GET", "/api/v1/admin/im/chats/oc_engineering/members", { cookie });
+    expect(members.status).toBe(200);
+    expect(members.body.members).toEqual([
+      { openId: "ou_zhangsan", name: "张三" },
+      { openId: "ou_lisi", name: "李四" },
+    ]);
+    await h.cleanup();
+  });
+
+  it("maps unavailable and missing scope to structured non-500 errors", async () => {
+    const unavailable = await makeServer();
+    const bootstrap = await call(unavailable.base, "POST", "/api/v1/auth/bootstrap", {
+      body: { token: unavailable.deviceToken },
+    });
+    const unavailableResult = await call(unavailable.base, "GET", "/api/v1/admin/im/options", {
+      cookie: cookieOf(bootstrap.headers),
+    });
+    expect(unavailableResult.status).toBe(503);
+    expect(unavailableResult.body.code).toBe("IM_UNAVAILABLE");
+    await unavailable.cleanup();
+
+    const h = await makeServer({ feishu: true });
+    h.feishu!.error = new FeishuApiError("缺少 im:chat:read 权限", { code: "SCOPE_MISSING" });
+    const scopedBootstrap = await call(h.base, "POST", "/api/v1/auth/bootstrap", { body: { token: h.deviceToken } });
+    const scoped = await call(h.base, "GET", "/api/v1/admin/im/options", {
+      cookie: cookieOf(scopedBootstrap.headers),
+    });
+    expect(scoped.status).toBe(403);
+    expect(scoped.body).toEqual({ code: "SCOPE_MISSING", error: "缺少 im:chat:read 权限" });
     await h.cleanup();
   });
 });

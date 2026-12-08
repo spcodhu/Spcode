@@ -68,6 +68,17 @@ export interface ModelInfoWire {
   available: boolean;
 }
 
+export interface ImChatOption {
+  chatId: string;
+  name: string;
+  description?: string;
+}
+
+export interface ImChatMember {
+  openId: string;
+  name: string;
+}
+
 export class ControlClient {
   constructor(private readonly baseUrl = "") {}
 
@@ -216,11 +227,20 @@ export class ControlClient {
       eventId: string;
       chatId: string;
       operatorOpenId: string;
+      chatType: "p2p" | "group";
       snippet: string;
       receivedAt: number;
     }>;
   }> {
     return this.request("GET", "/api/v1/admin/im/status");
+  }
+
+  adminImOptions(): Promise<{ chats: ImChatOption[]; botOpenId: string | null }> {
+    return this.request("GET", "/api/v1/admin/im/options");
+  }
+
+  adminImChatMembers(chatId: string): Promise<{ members: ImChatMember[] }> {
+    return this.request("GET", `/api/v1/admin/im/chats/${encodeURIComponent(chatId)}/members`);
   }
 
   adminImTest(chatId: string): Promise<{ ok: boolean; messageId?: string; error?: string }> {

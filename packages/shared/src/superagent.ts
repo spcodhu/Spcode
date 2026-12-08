@@ -210,6 +210,7 @@ export interface ImEvent {
   eventId: string;
   chatId: string;
   operatorOpenId: string;
+  chatType: "p2p" | "group";
   authorized: boolean;
   snippet: string;
   receivedAt: number;

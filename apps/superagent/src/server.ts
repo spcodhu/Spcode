@@ -27,6 +27,7 @@ import { type AuthService, CONTROL_COOKIE, parseCookies } from "./auth.js";
 import type { ConfigStore } from "./config.js";
 import type { ConfigCenter, IntegrationSecretPatch } from "./config-center.js";
 import type { ConversationService } from "./conversations.js";
+import { FeishuApiError, type FeishuChatMember, type FeishuChatOption } from "./integrations/feishu/api.js";
 import type { PiModelService } from "./model-service.js";
 import {
   assertPublicOptions,
@@ -68,6 +69,8 @@ const startedAt = Date.now();
 export interface ImBridge {
   status(): Record<string, unknown>;
   test(chatId: string): Promise<{ ok: boolean; messageId?: string; error?: string }>;
+  listChats?(): Promise<FeishuChatOption[]>;
+  listChatMembers?(chatId: string): Promise<FeishuChatMember[]>;
   reload(): void;
 }
 
@@ -100,6 +103,15 @@ function json(response: ServerResponse, status: number, body: unknown): undefine
   });
   response.end(payload);
   return undefined;
+}
+
+function imFailure(response: ServerResponse, error: unknown): undefined {
+  const scopeMissing = error instanceof FeishuApiError && error.options.code === "SCOPE_MISSING";
+  const code = scopeMissing ? "SCOPE_MISSING" : "IM_UNAVAILABLE";
+  return json(response, scopeMissing ? 403 : 503, {
+    code,
+    error: error instanceof Error ? error.message : String(error),
+  });
 }
 
 function readBody(request: IncomingMessage): Promise<unknown> {
@@ -619,6 +631,29 @@ export class SuperAgentServer {
     }
     if (pathname === "/api/v1/admin/im/status" && method === "GET") {
       return json(response, 200, this.options.im?.status() ?? { enabled: false, connected: false });
+    }
+    if (pathname === "/api/v1/admin/im/options" && method === "GET") {
+      try {
+        if (!this.options.im?.listChats) {
+          throw new FeishuApiError("飞书未连接或当前适配器不支持群列表", { code: "IM_UNAVAILABLE" });
+        }
+        const chats = await this.options.im.listChats();
+        const botOpenId = this.options.im.status().botOpenId;
+        return json(response, 200, { chats, botOpenId: typeof botOpenId === "string" ? botOpenId : null });
+      } catch (error) {
+        return imFailure(response, error);
+      }
+    }
+    const imMembersMatch = pathname.match(/^\/api\/v1\/admin\/im\/chats\/(oc_[A-Za-z0-9_-]+)\/members$/);
+    if (imMembersMatch && method === "GET") {
+      try {
+        if (!this.options.im?.listChatMembers) {
+          throw new FeishuApiError("飞书未连接或当前适配器不支持群成员列表", { code: "IM_UNAVAILABLE" });
+        }
+        return json(response, 200, { members: await this.options.im.listChatMembers(imMembersMatch[1]!) });
+      } catch (error) {
+        return imFailure(response, error);
+      }
     }
     if (pathname === "/api/v1/admin/im/test" && method === "POST") {
       const body = (await readBody(request)) as { chatId?: unknown };

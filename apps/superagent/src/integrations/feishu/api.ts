@@ -25,6 +25,17 @@ export interface FeishuCardAction {
   value: Record<string, unknown>;
 }
 
+export interface FeishuChatOption {
+  chatId: string;
+  name: string;
+  description?: string;
+}
+
+export interface FeishuChatMember {
+  openId: string;
+  name: string;
+}
+
 export interface FeishuApi {
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -37,12 +48,14 @@ export interface FeishuApi {
   updateCard(messageId: string, card: Record<string, unknown>): Promise<void>;
   sendPrivateText?(openId: string, text: string): Promise<string>;
   sendPrivateCard?(openId: string, card: Record<string, unknown>): Promise<string>;
+  listChats?(): Promise<FeishuChatOption[]>;
+  listChatMembers?(chatId: string): Promise<FeishuChatMember[]>;
 }
 
 export class FeishuApiError extends Error {
   constructor(
     message: string,
-    readonly options: { retryable?: boolean; timeout?: boolean } = {},
+    readonly options: { retryable?: boolean; timeout?: boolean; code?: "IM_UNAVAILABLE" | "SCOPE_MISSING" } = {},
   ) {
     super(message);
     this.name = "FeishuApiError";
@@ -216,6 +229,49 @@ export class LarkFeishuApi implements FeishuApi {
     this.assert(response);
   }
 
+  async listChats(): Promise<FeishuChatOption[]> {
+    const chats: FeishuChatOption[] = [];
+    let pageToken: string | undefined;
+    do {
+      const response = await this.client.im.chat.list({
+        params: { page_size: 100, ...(pageToken ? { page_token: pageToken } : {}) },
+      });
+      this.assert(response);
+      for (const item of response.data?.items ?? []) {
+        if (!item.chat_id) continue;
+        chats.push({
+          chatId: item.chat_id,
+          name: item.name?.trim() || item.chat_id,
+          ...(item.description ? { description: item.description } : {}),
+        });
+      }
+      pageToken = response.data?.has_more ? response.data.page_token : undefined;
+    } while (pageToken);
+    return chats;
+  }
+
+  async listChatMembers(chatId: string): Promise<FeishuChatMember[]> {
+    const members: FeishuChatMember[] = [];
+    let pageToken: string | undefined;
+    do {
+      const response = await this.client.im.chatMembers.get({
+        path: { chat_id: chatId },
+        params: {
+          member_id_type: "open_id",
+          page_size: 100,
+          ...(pageToken ? { page_token: pageToken } : {}),
+        },
+      });
+      this.assert(response);
+      for (const item of response.data?.items ?? []) {
+        if (!item.member_id) continue;
+        members.push({ openId: item.member_id, name: item.name?.trim() || item.member_id });
+      }
+      pageToken = response.data?.has_more ? response.data.page_token : undefined;
+    } while (pageToken);
+    return members;
+  }
+
   private async create(chatId: string, msgType: "text", content: { text: string }): Promise<string> {
     const response = (await this.client.im.message.create({
       params: { receive_id_type: "chat_id" },
@@ -227,7 +283,10 @@ export class LarkFeishuApi implements FeishuApi {
 
   private assert(response: { code?: number; msg?: string }): void {
     if (response.code === 0) return;
+    const message = response.msg ?? `飞书 API code=${response.code}`;
     const retryable = response.code === 429 || (response.code !== undefined && response.code >= 500);
-    throw new FeishuApiError(response.msg ?? `飞书 API code=${response.code}`, { retryable });
+    const scopeMissing =
+      [99991661, 99991663, 99991672, 99991679].includes(response.code ?? 0) || /scope|permission|权限/i.test(message);
+    throw new FeishuApiError(message, { retryable, ...(scopeMissing ? { code: "SCOPE_MISSING" as const } : {}) });
   }
 }

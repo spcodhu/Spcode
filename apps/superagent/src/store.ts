@@ -25,7 +25,7 @@ import type {
   TraceIndexEntry,
 } from "@spcode/shared/superagent";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS metadata (
@@ -128,6 +128,7 @@ CREATE TABLE IF NOT EXISTS im_events (
   event_id TEXT PRIMARY KEY,
   chat_id TEXT NOT NULL,
   operator_open_id TEXT NOT NULL,
+  chat_type TEXT NOT NULL DEFAULT 'group',
   authorized INTEGER NOT NULL,
   snippet TEXT NOT NULL,
   received_at INTEGER NOT NULL
@@ -206,6 +207,10 @@ export class SuperAgentStore {
 
   private migrate(): void {
     this.db.exec(SCHEMA);
+    const imEventColumns = this.db.prepare("PRAGMA table_info(im_events)").all() as Row[];
+    if (!imEventColumns.some((column) => column.name === "chat_type")) {
+      this.db.exec("ALTER TABLE im_events ADD COLUMN chat_type TEXT NOT NULL DEFAULT 'group'");
+    }
     const row = this.db.prepare("SELECT value FROM metadata WHERE key = 'schema.version'").get() as
       | { value: string }
       | undefined;
@@ -862,12 +867,13 @@ export class SuperAgentStore {
   insertImEvent(event: ImEvent): boolean {
     const result = this.db
       .prepare(
-        "INSERT OR IGNORE INTO im_events(event_id, chat_id, operator_open_id, authorized, snippet, received_at) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO im_events(event_id, chat_id, operator_open_id, chat_type, authorized, snippet, received_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       )
       .run(
         event.eventId,
         event.chatId,
         event.operatorOpenId,
+        event.chatType,
         event.authorized ? 1 : 0,
         event.snippet,
         event.receivedAt,
@@ -883,6 +889,7 @@ export class SuperAgentStore {
       eventId: str(row.event_id),
       chatId: str(row.chat_id),
       operatorOpenId: str(row.operator_open_id),
+      chatType: row.chat_type === "p2p" ? "p2p" : "group",
       authorized: num(row.authorized) === 1,
       snippet: str(row.snippet),
       receivedAt: num(row.received_at),

@@ -98,9 +98,9 @@ function outbox(id: string, createdAt: number, overrides: Partial<OutboxRecord> 
 }
 
 describe("schema", () => {
-  it("initializes v1 and records version", () => {
+  it("initializes v2 and records version", () => {
     const store = makeStore("schema");
-    expect(store.getMetadata<number>("schema.version")).toBe(1);
+    expect(store.getMetadata<number>("schema.version")).toBe(2);
     store.close();
   });
 
@@ -246,6 +246,7 @@ describe("im events", () => {
       eventId: "ev_1",
       chatId: "oc_x",
       operatorOpenId: "ou_x",
+      chatType: "p2p" as const,
       authorized: false,
       snippet: "你好",
       receivedAt: 1000,
@@ -253,6 +254,7 @@ describe("im events", () => {
     expect(store.insertImEvent(event)).toBe(true);
     expect(store.insertImEvent(event)).toBe(false);
     expect(store.recentUnauthorized()[0]?.chatId).toBe("oc_x");
+    expect(store.recentUnauthorized()[0]?.chatType).toBe("p2p");
     store.close();
   });
 });

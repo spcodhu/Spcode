@@ -1,4 +1,4 @@
-import type { FeishuApi, FeishuCardAction, FeishuInboundMessage } from "./api.js";
+import type { FeishuApi, FeishuCardAction, FeishuChatMember, FeishuChatOption, FeishuInboundMessage } from "./api.js";
 
 /** 可控 Fake：只替代飞书网络，不替代 Gate、Outbox、Worker 或 Git。 */
 export class FakeFeishu implements FeishuApi {
@@ -42,6 +42,24 @@ export class FakeFeishu implements FeishuApi {
   }
   async updateCard(messageId: string, card: Record<string, unknown>): Promise<void> {
     this.messages.push({ kind: "update", target: messageId, content: card, messageId });
+  }
+  async listChats(): Promise<FeishuChatOption[]> {
+    if (this.error) throw this.error;
+    return [
+      { chatId: "oc_engineering", name: "产品研发群", description: "产品、设计与研发协作" },
+      { chatId: "oc_operations", name: "运营协作群", description: "运营日常协作" },
+    ];
+  }
+  async listChatMembers(chatId: string): Promise<FeishuChatMember[]> {
+    if (this.error) throw this.error;
+    const fixture: Record<string, FeishuChatMember[]> = {
+      oc_engineering: [
+        { openId: "ou_zhangsan", name: "张三" },
+        { openId: "ou_lisi", name: "李四" },
+      ],
+      oc_operations: [{ openId: "ou_wangwu", name: "王五" }],
+    };
+    return fixture[chatId] ?? [];
   }
 
   private async record(kind: string, target: string, content: unknown): Promise<string> {
