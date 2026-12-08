@@ -95,6 +95,13 @@ function decryptedEvents(peer: FakePeer, desktopPk: string, phoneSecret: string)
 }
 
 describe("RemoteRuntimeTracker", () => {
+  it("快照携带注册表中的 planMode 与 planFile，供手机恢复计划状态与查看入口", () => {
+    const tracker = new RemoteRuntimeTracker();
+    expect(tracker.snapshot([{ ...meta, planMode: true, planFile: "/home/u/.spcode/plans/s1.md" }])).toMatchObject({
+      sessions: [{ id: "s1", planMode: true, planFile: "/home/u/.spcode/plans/s1.md" }],
+    });
+  });
+
   it("快照携带注册表中的 Todo 清单，供手机重连恢复进度", () => {
     const tracker = new RemoteRuntimeTracker();
     const todos = [

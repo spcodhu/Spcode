@@ -219,13 +219,14 @@ describe("RemoteEventAggregator", () => {
     ]);
   });
 
-  it("question.request / renamed / planmode / permissionmode / usage / schedule.fired / sessions.changed 透传", () => {
+  it("question.request / renamed / planmode / plan / permissionmode / usage / schedule.fired / sessions.changed 透传", () => {
     const s = setup();
     agg = s.agg;
     const q = { requestId: "q1", sessionId: "s1", questions: [{ question: "继续吗？" }] };
     s.agg.handle({ type: "question.request", request: q });
     s.agg.handle({ type: "session.renamed", sessionId: "s1", title: "新标题" });
     s.agg.handle({ type: "session.planmode", sessionId: "s1", enabled: true });
+    s.agg.handle({ type: "session.plan", sessionId: "s1", path: "/home/u/.spcode/plans/s1.md" });
     s.agg.handle({ type: "session.permissionmode", sessionId: "s1", mode: "never" });
     s.agg.handle({ type: "schedule.fired", taskId: "t1", name: "晨报", sessionId: "s2" });
     s.agg.handle({ type: "sessions.changed" });
@@ -233,6 +234,7 @@ describe("RemoteEventAggregator", () => {
       { type: "question.request", request: q },
       { type: "session.renamed", sessionId: "s1", title: "新标题" },
       { type: "session.planmode", sessionId: "s1", enabled: true },
+      { type: "session.plan", sessionId: "s1", path: "/home/u/.spcode/plans/s1.md" },
       { type: "session.permissionmode", sessionId: "s1", mode: "never" },
       { type: "schedule.fired", taskId: "t1", name: "晨报", sessionId: "s2" },
       { type: "sessions.changed" },
@@ -262,11 +264,10 @@ describe("RemoteEventAggregator", () => {
     ]);
   });
 
-  it("history / plan / ready / response / host.error 不透传", () => {
+  it("history / ready / response / host.error 不透传", () => {
     const s = setup();
     agg = s.agg;
     s.agg.handle({ type: "session.history", sessionId: "s1", messages: [] });
-    s.agg.handle({ type: "session.plan", sessionId: "s1", path: "/x" });
     s.agg.handle({ type: "ready" });
     s.agg.handle({ type: "response", id: "1", success: true });
     s.agg.handle({ type: "host.error", message: "boom" });

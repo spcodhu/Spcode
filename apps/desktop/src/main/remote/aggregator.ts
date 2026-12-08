@@ -71,6 +71,11 @@ export class RemoteEventAggregator {
         this.flush(event.sessionId);
         this.emit({ type: "session.planmode", sessionId: event.sessionId, enabled: event.enabled });
         break;
+      case "session.plan":
+        // WritePlan 落盘：移动端据此更新会话的 planFile（「查看计划」入口）
+        this.flush(event.sessionId);
+        this.emit({ type: "session.plan", sessionId: event.sessionId, path: event.path });
+        break;
       case "session.permissionmode":
         this.flush(event.sessionId);
         this.emit({ type: "session.permissionmode", sessionId: event.sessionId, mode: event.mode });
@@ -104,7 +109,7 @@ export class RemoteEventAggregator {
         this.emit({ type: "sessions.changed" });
         break;
       default:
-        // history / plan / ready / response / host.error 不透传给远程端
+        // history / ready / response / host.error 不透传给远程端
         break;
     }
   }

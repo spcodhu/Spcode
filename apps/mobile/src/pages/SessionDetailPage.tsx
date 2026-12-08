@@ -4,7 +4,7 @@
  */
 
 import type { PermissionMode } from "@spcode/shared";
-import { RunActivityTimeline, type RunSegment, thinkingLevelLabel } from "@spcode/ui";
+import { Markdown, RunActivityTimeline, type RunSegment, thinkingLevelLabel } from "@spcode/ui";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon } from "../components/Icon";
@@ -14,12 +14,14 @@ import { errorText, formatNumber } from "../lib/i18n";
 import {
   abortSession,
   ensureSessionOutput,
+  getSessionPlan,
   loadOlderSessionOutput,
   refreshModels,
   retrySessionOutput,
   sendPrompt,
   setSessionModel,
   setSessionPermissionMode,
+  setSessionPlanMode,
   setSessionThinkingLevel,
 } from "../state/controller";
 import { type OutputChunk, useAppStore } from "../state/store";
@@ -330,6 +332,77 @@ function TodoBar({ sessionId }: { sessionId: string }) {
   );
 }
 
+function PlanSheet({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
+  const { t } = useTranslation("mobile");
+  const themeBase = useAppStore((s) => s.themeBase);
+  const [plan, setPlan] = useState<{ path: string; text: string } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<unknown>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getSessionPlan(sessionId)
+      .then((data) => {
+        if (!cancelled) setPlan(data);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionId]);
+
+  return (
+    <Sheet title={t("session.planTitle")} onClose={onClose} busy={loading}>
+      {loading ? (
+        <div role="status" className="py-8 text-center text-sm text-text-tertiary">
+          {t("session.planLoading")}
+        </div>
+      ) : error != null ? (
+        <div role="alert" className="safe-break text-xs leading-5 text-danger">
+          {errorText(error)}
+        </div>
+      ) : plan == null ? (
+        <div className="py-8 text-center text-sm text-text-tertiary">{t("session.planEmpty")}</div>
+      ) : (
+        <Markdown text={plan.text} themeBase={themeBase} />
+      )}
+    </Sheet>
+  );
+}
+
+function PlanBar({ sessionId, onViewPlan }: { sessionId: string; onViewPlan: () => void }) {
+  const { t } = useTranslation("mobile");
+  const session = useAppStore((s) => s.sessions[sessionId]);
+  const planMode = session?.planMode === true;
+  const hasPlanFile = !!session?.planFile;
+  if (!planMode && !hasPlanFile) return null;
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-t border-border bg-bg-main px-3 py-1.5">
+      {planMode && (
+        <span data-testid="plan-badge" className="shrink-0 text-[11px] font-medium leading-5 text-accent">
+          {t("session.planBadge")}
+        </span>
+      )}
+      <span className="min-w-0 flex-1" />
+      {hasPlanFile && (
+        <button
+          type="button"
+          data-testid="plan-view"
+          onClick={onViewPlan}
+          className="min-h-11 shrink-0 px-1 text-[11px] font-medium leading-5 text-accent underline"
+        >
+          {t("session.planView")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function SessionSettingsSheet({ sessionId, onClose }: { sessionId: string; onClose: () => void }) {
   const { t } = useTranslation("mobile");
   const session = useAppStore((s) => s.sessions[sessionId]);
@@ -436,6 +509,35 @@ function SessionSettingsSheet({ sessionId, onClose }: { sessionId: string; onClo
           </fieldset>
           <p className="mt-1.5 text-[11px] leading-4 text-text-tertiary">{t("session.permissionModeHint")}</p>
         </section>
+        <section>
+          <h3 className="mb-1.5 text-xs font-medium text-text-tertiary">{t("session.planMode")}</h3>
+          <fieldset className="grid min-w-0 grid-cols-2 gap-2" aria-label={t("session.planMode")}>
+            {(
+              [
+                { enabled: false, label: t("session.planModeOff") },
+                { enabled: true, label: t("session.planModeOn") },
+              ] as { enabled: boolean; label: string }[]
+            ).map((option) => (
+              <button
+                key={option.label}
+                type="button"
+                data-testid="plan-mode"
+                data-enabled={option.enabled}
+                aria-pressed={(session?.planMode ?? false) === option.enabled}
+                disabled={busy}
+                onClick={() => void update(() => setSessionPlanMode(sessionId, option.enabled))}
+                className={`min-h-11 rounded-xl border px-2 py-2 text-sm transition-colors disabled:opacity-40 ${
+                  (session?.planMode ?? false) === option.enabled
+                    ? "border-accent bg-accent-soft font-medium text-accent"
+                    : "border-border bg-bg-elevated text-text-secondary active:bg-bg-active"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </fieldset>
+          <p className="mt-1.5 text-[11px] leading-4 text-text-tertiary">{t("session.planModeHint")}</p>
+        </section>
         {error != null && (
           <div role="alert" className="safe-break text-xs leading-5 text-danger">
             {errorText(error)}
@@ -456,6 +558,7 @@ export function SessionDetailPage({ sessionId }: { sessionId: string }) {
   const restoreInputDraft = useAppStore((s) => s.restoreInputDraft);
   const [sending, setSending] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showPlan, setShowPlan] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const sendGeneration = useRef(0);
   const sendLocks = useRef(new Set<string>());
@@ -473,6 +576,7 @@ export function SessionDetailPage({ sessionId }: { sessionId: string }) {
     setSending(false);
     setError(null);
     setShowSettings(false);
+    setShowPlan(false);
     return () => {
       sendGeneration.current++;
     };
@@ -545,6 +649,7 @@ export function SessionDetailPage({ sessionId }: { sessionId: string }) {
       </header>
 
       <OutputView sessionId={sessionId} />
+      <PlanBar sessionId={sessionId} onViewPlan={() => setShowPlan(true)} />
       <TodoBar sessionId={sessionId} />
 
       {error != null && (
@@ -595,6 +700,7 @@ export function SessionDetailPage({ sessionId }: { sessionId: string }) {
       </div>
 
       {showSettings && <SessionSettingsSheet sessionId={sessionId} onClose={() => setShowSettings(false)} />}
+      {showPlan && <PlanSheet sessionId={sessionId} onClose={() => setShowPlan(false)} />}
     </div>
   );
 }

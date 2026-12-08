@@ -47,6 +47,13 @@ export type RemoteCommand =
   | { type: "session.setThinkingLevel"; sessionId: string; level: string }
   /** 切换会话权限模式（三档；与桌面输入框同一套宿主逻辑，运行中切换立即生效） */
   | { type: "session.setPermissionMode"; sessionId: string; mode: PermissionMode }
+  /** 切换会话计划模式（与桌面输入框同一套宿主逻辑；计划态只读，模型产出 PLAN.md） */
+  | { type: "session.setPlanMode"; sessionId: string; enabled: boolean }
+  /**
+   * 读取会话计划文件内容（~/.spcode/plans/<id>.md，经 plan-file 守卫校验；
+   * 尚未落盘时返回 null）
+   */
+  | { type: "session.plan"; sessionId: string }
   /** 订阅某会话事件流（M1：所有事件本就广播给全部已配对设备，返回 ok 即可） */
   | { type: "session.subscribe"; sessionId: string }
   | {
@@ -86,6 +93,10 @@ export interface RemoteSessionSnapshot extends SessionMeta {
   todos?: TodoItem[];
   /** 会话权限模式（注册表持久化）；旧桌面可能不带此字段，移动端按 ask 展示 */
   permissionMode?: PermissionMode;
+  /** 计划模式状态（注册表持久化）；旧桌面可能不带此字段，移动端按关展示 */
+  planMode?: boolean;
+  /** WritePlan 落盘的计划文件路径；null/缺省 = 尚未生成计划 */
+  planFile?: string | null;
 }
 
 /** 桌面 → 手机 */
@@ -124,6 +135,8 @@ export type RemoteEvent =
       supportedThinkingLevels?: string[];
     }
   | { type: "session.planmode"; sessionId: string; enabled: boolean }
+  /** WritePlan 落盘了计划文件（注册表同步回填 planFile；移动端据此更新「查看计划」入口） */
+  | { type: "session.plan"; sessionId: string; path: string }
   /** 权限模式变化（桌面输入框或另一台设备切换后同步；移动端据此更新会话设置页档位） */
   | { type: "session.permissionmode"; sessionId: string; mode: PermissionMode }
   /** 含 risk 级别；danger 级手机端必须强确认 UI */

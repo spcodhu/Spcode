@@ -51,6 +51,10 @@ export interface SessionView extends SessionMeta {
   runStartedAt?: number;
   /** 会话权限模式（注册表权威）；旧桌面不带此字段时 UI 按 ask 展示 */
   permissionMode?: PermissionMode;
+  /** 计划模式状态；旧桌面不带此字段时 UI 按关展示 */
+  planMode?: boolean;
+  /** WritePlan 落盘的计划文件路径；null/缺省 = 尚未生成计划 */
+  planFile?: string | null;
 }
 
 export type OutputSyncState = { status: "loading" } | { status: "loaded" } | { status: "error"; error: unknown };
@@ -107,7 +111,9 @@ interface AppState {
   setRoute(route: Route): void;
   setConn(state: ConnectionState, detail?: ConnectionDetail): void;
   setPairing(record: PairingRecord | null): void;
-  setSessions(metas: Array<SessionMeta & { permissionMode?: PermissionMode }>): void;
+  setSessions(
+    metas: Array<SessionMeta & { permissionMode?: PermissionMode; planMode?: boolean; planFile?: string | null }>,
+  ): void;
   setModels(models: ModelInfo[], defaultModel: ModelRef | null): void;
   applySessionSnapshot(
     metas: RemoteSessionSnapshot[],

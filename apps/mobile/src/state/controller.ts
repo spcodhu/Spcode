@@ -281,8 +281,15 @@ function handleEvent(event: RemoteEventExt): void {
       void resubscribePushIfEnabled(event.vapidPublicKey);
       break;
     case "session.usage":
-    case "session.planmode":
       break; // 暂不展示
+    case "session.planmode":
+      // 桌面输入框或另一台设备切换计划模式后同步本端（计划态只读，模型产出 PLAN.md）
+      s.patchSession(event.sessionId, { planMode: event.enabled });
+      break;
+    case "session.plan":
+      // WritePlan 落盘：更新「查看计划」入口的目标文件
+      s.patchSession(event.sessionId, { planFile: event.path });
+      break;
   }
 }
 
@@ -486,6 +493,17 @@ export async function setSessionThinkingLevel(sessionId: string, level: string):
 export async function setSessionPermissionMode(sessionId: string, mode: PermissionMode): Promise<void> {
   const info = await send<SessionInfo>({ type: "session.setPermissionMode", sessionId, mode });
   useAppStore.getState().patchSession(sessionId, { permissionMode: info.permissionMode ?? mode });
+}
+
+/** 切换会话计划模式；桌面确认后本地生效，其他设备经 session.planmode 事件同步 */
+export async function setSessionPlanMode(sessionId: string, enabled: boolean): Promise<void> {
+  const info = await send<SessionInfo>({ type: "session.setPlanMode", sessionId, enabled });
+  useAppStore.getState().patchSession(sessionId, { planMode: info.planMode ?? enabled });
+}
+
+/** 读取会话计划文件内容；未落盘返回 null（查看计划弹层打开时按需拉取） */
+export async function getSessionPlan(sessionId: string): Promise<{ path: string; text: string } | null> {
+  return send<{ path: string; text: string } | null>({ type: "session.plan", sessionId });
 }
 
 export async function abortSession(sessionId: string): Promise<void> {

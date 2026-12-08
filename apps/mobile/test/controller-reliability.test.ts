@@ -8,6 +8,7 @@ import {
   boot,
   createSession,
   ensureSessionOutput,
+  getSessionPlan,
   loadOlderSessionOutput,
   refreshModels,
   replyPermission,
@@ -15,6 +16,7 @@ import {
   retrySessionOutput,
   setSessionModel,
   setSessionPermissionMode,
+  setSessionPlanMode,
   setSessionThinkingLevel,
   unpair,
   updateRelayConfiguration,
@@ -434,6 +436,48 @@ describe("权限模式与总允许", () => {
       .pushPermission({ requestId: "p2", sessionId: "s1", toolName: "bash", args: {}, risk: "write" });
     await replyPermission("p2", true);
     expect(mocks.command).toHaveBeenCalledWith({ type: "permission.reply", requestId: "p2", approved: true });
+  });
+});
+
+describe("计划模式与计划文件", () => {
+  it("setSessionPlanMode 发送命令并按宿主响应更新计划状态", async () => {
+    attachPairedRecord(record);
+    useAppStore.getState().setSessions([session]);
+    mocks.command.mockImplementation(async (cmd) => {
+      if (cmd.type === "session.setPlanMode") {
+        return { sessionId: cmd.sessionId, planMode: cmd.enabled };
+      }
+      return { ok: true };
+    });
+    await setSessionPlanMode("s1", true);
+    expect(mocks.command).toHaveBeenCalledWith({ type: "session.setPlanMode", sessionId: "s1", enabled: true });
+    expect(useAppStore.getState().sessions.s1?.planMode).toBe(true);
+  });
+
+  it("快照携带 planMode/planFile；planmode/plan 事件同步计划状态与查看入口", () => {
+    attachPairedRecord(record);
+    callback().onEvent({
+      type: "session.snapshot",
+      sessions: [{ ...session, status: "idle", planMode: true, planFile: "/home/u/.spcode/plans/s1.md" }],
+      pendingPermissions: [],
+      pendingQuestions: [],
+    });
+    expect(useAppStore.getState().sessions.s1?.planMode).toBe(true);
+    expect(useAppStore.getState().sessions.s1?.planFile).toBe("/home/u/.spcode/plans/s1.md");
+    callback().onEvent({ type: "session.planmode", sessionId: "s1", enabled: false });
+    expect(useAppStore.getState().sessions.s1?.planMode).toBe(false);
+    callback().onEvent({ type: "session.plan", sessionId: "s1", path: "/home/u/.spcode/plans/s2.md" });
+    expect(useAppStore.getState().sessions.s1?.planFile).toBe("/home/u/.spcode/plans/s2.md");
+  });
+
+  it("getSessionPlan 按需拉取计划文件内容", async () => {
+    attachPairedRecord(record);
+    mocks.command.mockImplementation(async (cmd) => {
+      if (cmd.type === "session.plan") return { path: "/home/u/.spcode/plans/s1.md", text: "# 计划" };
+      return { ok: true };
+    });
+    await expect(getSessionPlan("s1")).resolves.toEqual({ path: "/home/u/.spcode/plans/s1.md", text: "# 计划" });
+    expect(mocks.command).toHaveBeenCalledWith({ type: "session.plan", sessionId: "s1" });
   });
 });
 

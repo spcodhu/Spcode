@@ -66,7 +66,9 @@ export class RemoteRuntimeTracker {
   }
 
   /** 与最新注册表合并，并清掉已被远端删除会话的运行时残留。 */
-  snapshot(metas: Array<SessionMeta & { todos?: TodoItem[] }>): RemoteRuntimeSnapshot {
+  snapshot(
+    metas: Array<SessionMeta & { todos?: TodoItem[]; planMode?: boolean; planFile?: string | null }>,
+  ): RemoteRuntimeSnapshot {
     const ids = new Set(metas.map((meta) => meta.id));
     for (const id of this.running) {
       if (!ids.has(id)) this.running.delete(id);

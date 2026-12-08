@@ -102,6 +102,9 @@ function makeDeps() {
         if (cmd.type === "session.setPermissionMode") {
           return { sessionId: cmd.payload.sessionId, permissionMode: cmd.payload.mode };
         }
+        if (cmd.type === "session.setPlanMode") {
+          return { sessionId: cmd.payload.sessionId, planMode: cmd.payload.enabled };
+        }
         return { ok: true };
       },
       replyPermission: (requestId, approved, by, scope) => permissionReplies.push({ requestId, approved, by, scope }),
@@ -588,6 +591,70 @@ describe("session.setPermissionMode", () => {
     await expect(
       handleRemoteCommand({ type: "session.setPermissionMode", sessionId: "s1", mode: "bogus" as never }, deps),
     ).rejects.toThrow("无效的权限模式");
+  });
+});
+
+describe("session.setPlanMode", () => {
+  it("调宿主切换并回写注册表；广播由宿主 session.planmode 事件负责", async () => {
+    const { deps, registry, bridgeCalls, localEvents } = makeDeps();
+    seedEntry(registry, "s1");
+    const info = await handleRemoteCommand({ type: "session.setPlanMode", sessionId: "s1", enabled: true }, deps);
+    expect(info).toMatchObject({ planMode: true });
+    expect(bridgeCalls[0]).toMatchObject({
+      type: "session.setPlanMode",
+      payload: { sessionId: "s1", enabled: true },
+    });
+    expect(registry.entries.get("s1")?.planMode).toBe(true);
+    expect(localEvents).toEqual([]);
+  });
+
+  it("会话不存在拒绝切换", async () => {
+    const { deps } = makeDeps();
+    await expect(
+      handleRemoteCommand({ type: "session.setPlanMode", sessionId: "missing", enabled: true }, deps),
+    ).rejects.toThrow("会话不存在");
+  });
+});
+
+describe("session.plan", () => {
+  let home = "";
+  afterEach(() => {
+    if (home) rmSync(home, { recursive: true, force: true });
+    home = "";
+    delete process.env.SPCODE_HOME;
+  });
+
+  it("读取注册表 planFile 内容；未落盘返回 null；越界路径拒绝", async () => {
+    home = mkdtempSync(join(tmpdir(), "spcode-remote-plan-"));
+    process.env.SPCODE_HOME = home;
+    mkdirSync(join(home, "plans"), { recursive: true });
+    const planPath = join(home, "plans", "s1.md");
+    writeFileSync(planPath, "# 实施计划\n\n第一步");
+
+    const { deps, registry } = makeDeps();
+    seedEntry(registry, "s1");
+    registry.entries.get("s1")!.planFile = planPath;
+    await expect(handleRemoteCommand({ type: "session.plan", sessionId: "s1" }, deps)).resolves.toEqual({
+      path: planPath,
+      text: "# 实施计划\n\n第一步",
+    });
+
+    // 未落盘：返回 null（移动端显示「计划尚未生成」）
+    registry.entries.get("s1")!.planFile = null;
+    await expect(handleRemoteCommand({ type: "session.plan", sessionId: "s1" }, deps)).resolves.toBeNull();
+
+    // 越界路径：plan-file 守卫拒绝（plans 目录直接子级 Markdown 之外一律非法）
+    registry.entries.get("s1")!.planFile = join(home, "plans", "..", "secret.md");
+    await expect(handleRemoteCommand({ type: "session.plan", sessionId: "s1" }, deps)).rejects.toThrow(
+      "Invalid plan file path",
+    );
+  });
+
+  it("会话不存在报错", async () => {
+    const { deps } = makeDeps();
+    await expect(handleRemoteCommand({ type: "session.plan", sessionId: "missing" }, deps)).rejects.toThrow(
+      "会话不存在",
+    );
   });
 });
 

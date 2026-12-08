@@ -25,6 +25,7 @@ import {
   type SessionMode,
 } from "@spcode/shared";
 import { i18n } from "@spcode/shared/i18n";
+import { readSessionPlan } from "../plan-file.js";
 import {
   backfillSessionFile,
   isDefaultTitle,
@@ -168,6 +169,24 @@ export async function handleRemoteCommand(cmd: RemoteCommand, deps: RemoteHandle
       // 这里再写一次注册表保证档位不依赖事件链（档位未变时宿主不发事件）。
       deps.registry.patch(cmd.sessionId, { permissionMode: mode });
       return info;
+    }
+    case "session.setPlanMode": {
+      const entry = deps.registry.get(cmd.sessionId);
+      if (!entry) throw new Error(i18n.t("integration:session.missing", { id: cmd.sessionId }));
+      const info = await deps.bridge.call<SessionInfo>(
+        withId({ type: "session.setPlanMode", payload: { sessionId: cmd.sessionId, enabled: cmd.enabled } }),
+      );
+      // 宿主会发 session.planmode（主进程持久化 + 聚合器透传各端）；这里再写一次
+      // 注册表兜底，与 setPermissionMode 同口径（模式未变时宿主不发事件）。
+      deps.registry.patch(cmd.sessionId, { planMode: cmd.enabled });
+      return info;
+    }
+    case "session.plan": {
+      // 计划文件读取走 plan-file 守卫（只允许 plans 目录直接子级 Markdown）；未落盘返回 null
+      const entry = deps.registry.get(cmd.sessionId);
+      if (!entry) throw new Error(i18n.t("integration:session.missing", { id: cmd.sessionId }));
+      if (!entry.planFile) return null;
+      return { path: entry.planFile, text: readSessionPlan(entry.planFile) };
     }
     case "session.subscribe":
       // M1：所有 RemoteEvent 本就广播给全部已配对设备，订阅无需登记
