@@ -144,6 +144,23 @@ test("默认亮色，支持暗色切换并跨刷新持久化", async ({ page }) 
   await expect(page.locator("body")).not.toHaveAttribute("arco-theme", "dark");
 });
 
+test("侧栏顶部操作与折叠状态持久化，用户菜单位于右上", async ({ page }) => {
+  await enter(page);
+  const sidebar = page.locator(".chat-sidebar");
+  await expect(sidebar.locator(".sidebar-primary-actions").getByTestId("new-chat")).toBeVisible();
+  await expect(page.locator(".workspace-topbar").getByTestId("user-menu")).toBeVisible();
+  await expect(sidebar.getByTestId("user-menu")).toHaveCount(0);
+  await page.getByTestId("sidebar-collapse").click();
+  await expect(sidebar).toHaveClass(/collapsed/);
+  await expect(page.getByTestId("conv-search")).toBeHidden();
+  await page.reload();
+  await expect(page.getByTestId("conv-list")).toBeVisible();
+  await expect(sidebar).toHaveClass(/collapsed/);
+  await page.getByTestId("sidebar-collapse").click();
+  await expect(sidebar).not.toHaveClass(/collapsed/);
+  await expect(page.getByTestId("conv-search")).toBeVisible();
+});
+
 test("390px 下会话列表与工作区互斥切换且无横向溢出", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 900 });
   await enter(page);
@@ -155,6 +172,7 @@ test("390px 下会话列表与工作区互斥切换且无横向溢出", async ({
   await page.getByTestId("mobile-conv-list").click();
   await expect(page.getByTestId("conv-list")).toBeVisible();
   await expect(page.locator(".workspace-main")).toBeHidden();
+  await expect(page.locator(".conversation-glyph")).toBeHidden();
   const widths = await page.evaluate(() => ({
     document: document.documentElement.scrollWidth,
     body: document.body.scrollWidth,

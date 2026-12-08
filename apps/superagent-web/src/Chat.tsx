@@ -24,10 +24,12 @@ import {
   IconAttachment,
   IconClose,
   IconDelete,
+  IconDown,
   IconDownload,
+  IconExclamationCircleFill,
   IconFolder,
-  IconHome,
-  IconMore,
+  IconMenuFold,
+  IconMenuUnfold,
   IconPlus,
   IconSearch,
   IconSettings,
@@ -69,6 +71,45 @@ function Brand() {
   );
 }
 
+function UserMenu() {
+  const roles = useStore((state) => state.roles);
+  const user = useStore((state) => state.user);
+  const health = useStore((state) => state.health);
+  const logout = useStore((state) => state.logout);
+  const name = user?.username ?? (health?.authMode === "device" ? "本机用户" : "账号");
+  return (
+    <Dropdown
+      trigger="click"
+      position="br"
+      droplist={
+        <Menu
+          onClickMenuItem={(key) => {
+            if (key === "settings") location.hash = "#/settings/service";
+            if (key === "logout") void logout();
+          }}
+        >
+          {roles.includes("admin") && (
+            <Menu.Item key="settings" data-testid="settings-link">
+              系统设置
+            </Menu.Item>
+          )}
+          {health?.authMode === "account" && (
+            <Menu.Item key="logout" data-testid="logout">
+              退出登录
+            </Menu.Item>
+          )}
+        </Menu>
+      }
+    >
+      <Button data-testid="user-menu" type="text" className="topbar-user-menu">
+        <span className="user-avatar">{name.slice(0, 1).toUpperCase()}</span>
+        <span className="topbar-user-name">{name}</span>
+        <IconDown />
+      </Button>
+    </Dropdown>
+  );
+}
+
 function Sidebar() {
   const conversations = useStore((state) => state.conversations);
   const activeId = useStore((state) => state.activeId);
@@ -76,18 +117,59 @@ function Sidebar() {
   const newConversation = useStore((state) => state.newConversation);
   const refreshList = useStore((state) => state.refreshList);
   const roles = useStore((state) => state.roles);
-  const user = useStore((state) => state.user);
-  const health = useStore((state) => state.health);
-  const logout = useStore((state) => state.logout);
   const [query, setQuery] = useState("");
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("spcode.superagent.sidebar.collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCollapsed = () => {
+    setCollapsed((current) => {
+      const next = !current;
+      try {
+        localStorage.setItem("spcode.superagent.sidebar.collapsed", next ? "1" : "0");
+      } catch {
+        // 存储不可用时保持当前会话内状态。
+      }
+      return next;
+    });
+  };
 
   return (
-    <aside className="chat-sidebar">
+    <aside className={`chat-sidebar ${collapsed ? "collapsed" : ""}`}>
       <div className="sidebar-topbar">
         <Brand />
-        <Tooltip content="返回工作台">
-          <Button type="text" icon={<IconHome />} aria-label="返回工作台" onClick={() => void select(null)} />
+        <Tooltip content={collapsed ? "展开侧栏" : "收起侧栏"}>
+          <Button
+            data-testid="sidebar-collapse"
+            type="text"
+            icon={collapsed ? <IconMenuUnfold /> : <IconMenuFold />}
+            aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+            onClick={toggleCollapsed}
+          />
         </Tooltip>
+      </div>
+      <div className="sidebar-primary-actions">
+        <Tooltip content="新建会话">
+          <Button data-testid="new-chat" type="primary" icon={<IconPlus />} onClick={() => void newConversation()}>
+            <span className="sidebar-action-label">新建会话</span>
+          </Button>
+        </Tooltip>
+        {roles.includes("admin") && (
+          <Tooltip content="系统设置">
+            <Button
+              data-testid="settings-shortcut"
+              className="sidebar-settings-button"
+              icon={<IconSettings />}
+              aria-label="系统设置"
+              onClick={() => {
+                location.hash = "#/settings/service";
+              }}
+            />
+          </Tooltip>
+        )}
       </div>
       <div className="sidebar-search">
         <Input
@@ -106,81 +188,44 @@ function Sidebar() {
         <span>{conversations.length}</span>
       </div>
       <div className="sidebar-conversations" data-testid="conv-list">
-        {conversations.map((conversation) => (
-          <Button
-            key={conversation.id}
-            type="text"
-            data-testid={`conv-item-${conversation.id}`}
-            className={`conversation-button ${activeId === conversation.id ? "active" : ""}`}
-            onClick={() => void select(conversation.id)}
-          >
-            <span className="conversation-main-line">
-              <StatusDot status={conversation.status} />
-              <span className="conversation-title">{conversation.title}</span>
-              <span className="conversation-time">{relativeTime(conversation.lastActiveAt)}</span>
-            </span>
-            <span className="conversation-preview">
-              {SOURCE_LABEL[conversation.source] ?? conversation.source}
-              {conversation.lastMessagePreview ? ` · ${conversation.lastMessagePreview}` : ""}
-            </span>
-          </Button>
-        ))}
+        {conversations.map((conversation) => {
+          const preview = conversation.lastMessagePreview ?? "";
+          const failed = /fail|error/i.test(conversation.status) || /失败|错误|No API key/i.test(preview);
+          return (
+            <Button
+              key={conversation.id}
+              type="text"
+              data-testid={`conv-item-${conversation.id}`}
+              className={`conversation-button ${activeId === conversation.id ? "active" : ""}`}
+              title={preview ? `${conversation.title}\n${preview}` : conversation.title}
+              onClick={() => void select(conversation.id)}
+            >
+              <span className="conversation-glyph">{conversation.title.trim().slice(0, 1) || "新"}</span>
+              <span className="conversation-copy">
+                <span className="conversation-main-line">
+                  <StatusDot status={conversation.status} />
+                  <span className="conversation-title">{conversation.title}</span>
+                  <span className="conversation-time">{relativeTime(conversation.lastActiveAt)}</span>
+                </span>
+                <span className="conversation-preview">
+                  <span>{SOURCE_LABEL[conversation.source] ?? conversation.source}</span>
+                  {!failed && preview ? ` · ${preview}` : ""}
+                  {failed && (
+                    <span className="conversation-error" title={preview} role="img" aria-label="执行失败">
+                      <IconExclamationCircleFill />
+                    </span>
+                  )}
+                </span>
+              </span>
+            </Button>
+          );
+        })}
         {!conversations.length && (
           <div className="sidebar-empty">
             <span>还没有会话</span>
             <small>从下方新建一个任务</small>
           </div>
         )}
-      </div>
-      <div className="sidebar-footer">
-        <div className="sidebar-footer-actions">
-          <Button data-testid="new-chat" type="text" icon={<IconPlus />} onClick={() => void newConversation()}>
-            新建会话
-          </Button>
-          {roles.includes("admin") && (
-            <Tooltip content="系统设置">
-              <Button
-                data-testid="settings-shortcut"
-                type="text"
-                icon={<IconSettings />}
-                aria-label="系统设置"
-                onClick={() => {
-                  location.hash = "#/settings/service";
-                }}
-              />
-            </Tooltip>
-          )}
-        </div>
-        <Dropdown
-          trigger="click"
-          position="top"
-          droplist={
-            <Menu
-              onClickMenuItem={(key) => {
-                if (key === "settings") location.hash = "#/settings/service";
-                if (key === "logout") void logout();
-              }}
-            >
-              {roles.includes("admin") && (
-                <Menu.Item key="settings" data-testid="settings-link">
-                  系统设置
-                </Menu.Item>
-              )}
-              {health?.authMode === "account" && (
-                <Menu.Item key="logout" data-testid="logout">
-                  退出登录
-                </Menu.Item>
-              )}
-            </Menu>
-          }
-        >
-          <Button data-testid="user-menu" type="text" className="user-menu-button" icon={<IconMore />}>
-            <span className="user-menu-copy">
-              <strong>{user?.username ?? (health?.authMode === "device" ? "本机用户" : "账号")}</strong>
-              <small>{health?.authMode === "device" ? "本地工作区" : user?.displayName || "工作区成员"}</small>
-            </span>
-          </Button>
-        </Dropdown>
       </div>
     </aside>
   );
@@ -194,6 +239,7 @@ function WorkspaceTopbar({ title = "Agent 工作台" }: { title?: string }) {
       </div>
       <div className="topbar-actions">
         <ThemeToggle />
+        <UserMenu />
       </div>
     </header>
   );
@@ -760,6 +806,7 @@ function ConversationView() {
             </Tooltip>
           </Popconfirm>
           <ThemeToggle />
+          <UserMenu />
         </div>
       </header>
       {conversation.repoUrl && (

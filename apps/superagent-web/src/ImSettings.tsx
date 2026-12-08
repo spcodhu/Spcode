@@ -12,9 +12,10 @@ import {
   Select,
   Space,
   Tag,
+  Tooltip,
   Typography,
 } from "@arco-design/web-react";
-import { IconClose, IconPlus, IconRefresh } from "@arco-design/web-react/icon";
+import { IconClose, IconInfo, IconPlus, IconRefresh } from "@arco-design/web-react/icon";
 import { ControlApiError, type ImChatMember, type ImChatOption } from "@spcode/shared/control-client";
 import { type ReactElement, useCallback, useEffect, useMemo, useState } from "react";
 import { client } from "./api";
@@ -386,12 +387,17 @@ export function ImSection() {
           </Button>
         </SettingsPanel>
 
-        <SettingsPanel title="授权操作人" description="群聊 @ 与私聊共用同一授权人列表，同时具备两种派活权限。">
-          <Alert
-            className="mb-3"
-            type="info"
-            content="列表中的用户同时获得群聊 @ 与私聊两种派活权限；私聊授权复用此列表，不需要第二个名单。"
-          />
+        <SettingsPanel
+          title="授权操作人"
+          description="管理可同时发起群聊与私聊任务的用户。"
+          extra={
+            <Tooltip content="列表中的用户同时获得群聊 @ 与私聊两种派活权限；私聊授权复用此列表，不需要第二个名单。">
+              <button type="button" className="info-hint" aria-label="授权操作人说明">
+                <IconInfo />
+              </button>
+            </Tooltip>
+          }
+        >
           <div data-testid="authorized-operators" className="mb-3 flex min-h-8 flex-wrap gap-2">
             {authorizedOperators.map((openId) => (
               <Tag key={openId} data-testid={`authorized-operator-${openId}`} className="allowlist-tag">

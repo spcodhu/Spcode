@@ -22,7 +22,16 @@ import {
   Tag,
   Typography,
 } from "@arco-design/web-react";
-import { IconArrowLeft, IconPlus, IconRefresh, IconSearch } from "@arco-design/web-react/icon";
+import {
+  IconArrowLeft,
+  IconCloud,
+  IconDashboard,
+  IconMessage,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+  IconUserGroup,
+} from "@arco-design/web-react/icon";
 import type { AccountUserWire } from "@spcode/shared/control-client";
 import type { TraceSpan } from "@spcode/shared/superagent";
 import { useCallback, useEffect, useState } from "react";
@@ -33,10 +42,10 @@ import { useStore } from "./store";
 import { ThemeToggle } from "./theme";
 
 const SECTIONS = [
-  { id: "accounts", label: "账号与角色" },
-  { id: "im", label: "IM 集成" },
-  { id: "models", label: "模型与供应商" },
-  { id: "service", label: "服务诊断" },
+  { id: "accounts", label: "账号与角色", icon: IconUserGroup },
+  { id: "im", label: "IM 集成", icon: IconMessage },
+  { id: "models", label: "模型与供应商", icon: IconCloud },
+  { id: "service", label: "服务诊断", icon: IconDashboard },
 ] as const;
 
 type SectionId = (typeof SECTIONS)[number]["id"];
@@ -516,7 +525,7 @@ function ServiceSection() {
         title="Trace 搜索"
         extra={<Typography.Text type="secondary">飞书 eventId / 会话 id / 轮次 id</Typography.Text>}
       >
-        <div className="flex w-full items-start">
+        <div className="trace-search-row">
           <Input
             data-testid="trace-search-input"
             placeholder="ev_... / cv_... / run_..."
@@ -642,11 +651,17 @@ export function SettingsApp({ route }: { route: string }) {
             location.hash = `#/settings/${key}`;
           }}
         >
-          {SECTIONS.map((section) => (
-            <Menu.Item key={section.id} data-testid={`settings-tab-${section.id}`}>
-              {section.label}
-            </Menu.Item>
-          ))}
+          {SECTIONS.map((section) => {
+            const NavIcon = section.icon;
+            return (
+              <Menu.Item key={section.id} data-testid={`settings-tab-${section.id}`}>
+                <span className="settings-nav-item">
+                  <NavIcon />
+                  <span>{section.label}</span>
+                </span>
+              </Menu.Item>
+            );
+          })}
         </Menu>
       </aside>
       <div className="settings-workspace">
