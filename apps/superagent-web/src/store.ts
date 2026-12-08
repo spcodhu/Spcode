@@ -3,9 +3,11 @@
  * 实时活动（流式文本/工具时间线）按轮次累积，轮次终态后以持久化消息为准。
  */
 
+import { Message } from "@arco-design/web-react";
 import type { AccountUserWire, ControlHealth, ConversationDetail, ModelInfoWire } from "@spcode/shared/control-client";
 import { ControlApiError } from "@spcode/shared/control-client";
 import type { Confirmation, ConversationSummary, SuperAgentEvent } from "@spcode/shared/superagent";
+import { createElement } from "react";
 import { create } from "zustand";
 import { client } from "./api";
 
@@ -33,7 +35,6 @@ interface StoreState {
   detail: ConversationDetail | null;
   live: Record<string, LiveRun>;
   models: ModelInfoWire[];
-  toast: string | null;
   traceRunId: string | null;
 
   init: () => Promise<void>;
@@ -68,7 +69,6 @@ function summarizeArgs(args: unknown): string {
 
 let refreshQueued = false;
 let refreshInFlight = false;
-let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let unsubscribe: (() => void) | null = null;
 
 export const useStore = create<StoreState>((set, get) => ({
@@ -82,7 +82,6 @@ export const useStore = create<StoreState>((set, get) => ({
   detail: null,
   live: {},
   models: [],
-  toast: null,
   traceRunId: null,
 
   init: async () => {
@@ -255,9 +254,11 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   showToast: (message) => {
-    set({ toast: message });
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => set({ toast: null }), 3500);
+    Message.info({
+      content: createElement("span", { "data-testid": "toast" }, message),
+      duration: 3500,
+      position: "bottom",
+    });
   },
 
   openTrace: (runId) => set({ traceRunId: runId }),

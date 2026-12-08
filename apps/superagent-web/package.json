@@ -11,6 +11,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@arco-design/web-react": "2.66.19",
     "@spcode/shared": "workspace:*",
     "@spcode/ui": "workspace:*",
     "i18next": "^26.5.5",

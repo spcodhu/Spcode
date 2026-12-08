@@ -1,1 +1,157 @@
 @import "tailwindcss";
+
+html,
+body,
+#root {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: #0a0a0a;
+  font-family:
+    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei",
+    sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+.settings-sidebar {
+  width: 224px;
+}
+
+.settings-sidebar .arco-menu {
+  background: transparent;
+  border-right: 0;
+}
+
+.settings-sidebar .arco-menu-item {
+  margin: 2px 0;
+}
+
+.provider-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.secret-tag-configured,
+.secret-tag-empty {
+  min-height: 36px;
+  padding: 6px 14px;
+  cursor: pointer;
+}
+
+.secret-tag-configured {
+  border-color: rgb(74 222 128 / 35%);
+}
+
+.secret-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  background: #525252;
+  border-radius: 999px;
+}
+
+.secret-dot.configured {
+  background: #4ade80;
+  box-shadow: 0 0 8px rgb(74 222 128 / 35%);
+}
+
+.allowlist-tag .arco-tag-content {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.log-panel {
+  max-height: 288px;
+  padding: 10px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.7;
+  background: #0a0a0a;
+  border: 1px solid #262626;
+  border-radius: 8px;
+}
+
+.arco-list-item {
+  min-width: 0;
+}
+
+.arco-list-item-content {
+  min-width: 0;
+}
+
+@media (max-width: 800px) {
+  .metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .provider-form-grid {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .settings-layout {
+    flex-direction: column;
+  }
+
+  .settings-sidebar {
+    width: 100%;
+    padding: 8px;
+    border-right: 0;
+    border-bottom: 1px solid #262626;
+  }
+
+  .settings-sidebar .arco-menu {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
+  }
+
+  .settings-sidebar .arco-menu-item {
+    margin: 0;
+    text-align: center;
+  }
+
+  .settings-layout main {
+    padding: 16px;
+  }
+
+  .arco-card-header,
+  .arco-card-body {
+    padding-right: 16px;
+    padding-left: 16px;
+  }
+
+  .arco-card-header {
+    align-items: flex-start;
+  }
+
+  .arco-card-header-extra {
+    max-width: 55%;
+    text-align: right;
+  }
+
+  .arco-modal-footer .arco-space,
+  .arco-modal-footer > .arco-space {
+    flex-wrap: wrap;
+  }
+}
