@@ -12,6 +12,20 @@ async function enter(page: Page): Promise<void> {
   await expect(page.getByTestId("conv-list")).toBeVisible();
 }
 
+async function openSettings(page: Page, section: "im" | "service" | "accounts" = "im"): Promise<void> {
+  await page.getByTestId("user-menu").click();
+  await page.getByTestId("settings-link").click();
+  await page.getByTestId(`settings-tab-${section}`).click();
+}
+
+function latestToast(page: Page) {
+  return page.getByTestId("toast").last();
+}
+
+async function confirmPopconfirm(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "确定", exact: true }).last().click();
+}
+
 async function newChatAndSend(page: Page, text: string): Promise<void> {
   await page.getByTestId("new-chat").click();
   await expect(page.getByTestId("composer-input")).toBeVisible();
@@ -19,15 +33,110 @@ async function newChatAndSend(page: Page, text: string): Promise<void> {
   await page.getByTestId("send-button").click();
 }
 
+test("密钥标签：未配置 → 保存 → 已配置 → 清除并恢复", async ({ page }) => {
+  await enter(page);
+  await openSettings(page);
+  for (const key of ["app-id", "app-secret", "bot-open-id"]) {
+    await expect(page.getByTestId(`secret-status-${key}`)).toContainText("未配置");
+  }
+
+  await page.getByTestId("configure-secrets").click();
+  await page.getByTestId("feishu-app-id").fill("cli_e2e");
+  await page.getByTestId("feishu-app-secret").fill("e2e-secret");
+  await page.getByTestId("feishu-bot-open-id").fill("ou_e2e_bot");
+  await page.getByTestId("save-secrets").click();
+  await expect(latestToast(page)).toContainText("密钥已保存");
+  for (const key of ["app-id", "app-secret", "bot-open-id"]) {
+    await expect(page.getByTestId(`secret-status-${key}`)).toContainText("已配置");
+  }
+  await expect(page.getByTestId("settings-im").getByText("已连接", { exact: true })).toBeVisible();
+
+  await page.getByTestId("configure-secrets").click();
+  await page.getByTestId("clear-feishu-bot-open-id").click();
+  await confirmPopconfirm(page);
+  await expect(page.getByTestId("secret-status-bot-open-id")).toContainText("未配置");
+  await page.getByTestId("feishu-bot-open-id").fill("ou_e2e_bot");
+  await page.getByTestId("save-secrets").click();
+  await expect(page.getByTestId("secret-status-bot-open-id")).toContainText("已配置");
+  await expect(page.getByTestId("settings-im").getByText("已连接", { exact: true })).toBeVisible();
+});
+
+test("授权群可从 Fake 群目录搜索并加入标签列表", async ({ page }) => {
+  await enter(page);
+  await openSettings(page);
+  await expect(page.getByTestId("settings-im").getByText("已连接", { exact: true })).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId("add-allowed-chat").click();
+  await page.getByTestId("chat-options").click();
+  await page.getByRole("option", { name: /产品研发群/ }).click();
+  await page.getByTestId("confirm-add-chat").click();
+  await expect(page.getByTestId("allowed-chat-oc_engineering")).toContainText("产品研发群");
+  await page.getByTestId("save-allowlist").click();
+  await expect(latestToast(page)).toContainText("授权白名单已保存");
+});
+
+test("授权人可从已授权群成员中勾选", async ({ page }) => {
+  await enter(page);
+  await openSettings(page);
+  await expect(page.getByTestId("settings-im").getByText("已连接", { exact: true })).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId("add-authorized-operator").click();
+  await page.getByTestId("member-group").click();
+  await page.getByRole("option", { name: /oc_engineering/ }).click();
+  await page.getByTestId("member-options").click();
+  await page.getByRole("option", { name: /张三/ }).click();
+  await page.getByTestId("confirm-add-operator").click();
+  await expect(page.getByTestId("authorized-operator-ou_zhangsan")).toContainText("张三");
+  await page.getByTestId("save-allowlist").click();
+  await expect(latestToast(page)).toContainText("授权白名单已保存");
+});
+
+test("私聊一键加白只添加操作人，不污染授权群", async ({ page }) => {
+  await enter(page);
+  await openSettings(page);
+  const event = page.getByTestId("unauthorized-ev_e2e_private");
+  await expect(event).toContainText("私聊");
+  await expect(event).toContainText("ou_e2e_private");
+  await page.getByTestId("allow-ev_e2e_private").click();
+  await expect(latestToast(page)).toContainText("未修改授权群");
+  await expect(page.getByTestId("authorized-operator-ou_e2e_private")).toBeVisible();
+  await expect(page.getByTestId("allowed-chat-oc_e2e_p2p")).toHaveCount(0);
+});
+
+test("群消息一键加白分别添加授权群与操作人", async ({ page }) => {
+  await enter(page);
+  await openSettings(page);
+  const event = page.getByTestId("unauthorized-ev_e2e_group");
+  await expect(event).toContainText("群聊");
+  await page.getByTestId("allow-ev_e2e_group").click();
+  await expect(latestToast(page)).toContainText("授权群与操作人已加白");
+  await expect(page.getByTestId("allowed-chat-oc_e2e_group")).toBeVisible();
+  await expect(page.getByTestId("authorized-operator-ou_e2e_group")).toBeVisible();
+});
+
+test("群目录接口降级时显示 Alert 且手动输入可用", async ({ page }) => {
+  await page.route("**/api/v1/admin/im/options", async (route) => {
+    await route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ code: "IM_UNAVAILABLE", error: "E2E 模拟飞书未连接" }),
+    });
+  });
+  await enter(page);
+  await openSettings(page);
+  await page.getByTestId("add-allowed-chat").click();
+  await expect(page.locator(".arco-alert").filter({ hasText: "E2E 模拟飞书未连接" })).toBeVisible();
+  await expect(page.getByTestId("chat-options")).toHaveCount(0);
+  await page.getByTestId("manual-chat-id").fill("oc_fallback");
+  await page.getByTestId("confirm-add-chat").click();
+  await expect(page.getByTestId("allowed-chat-oc_fallback")).toBeVisible();
+});
+
 test("对话 → 外向确认 → 批准 → 流式回复与产物下载", async ({ page }) => {
   await enter(page);
   await newChatAndSend(page, "写份报告并推送");
-  // 确认卡（fake 注入 outward 权限请求）
   const confirmation = page.locator("[data-testid^='confirmation-']");
   await expect(confirmation).toBeVisible();
   await expect(confirmation).toContainText("git push origin main");
   await page.getByTestId("approve-button").click();
-  // 助手回复 + 活动摘要 + 产物
   await expect(page.locator("[data-testid^='message-']").filter({ hasText: "好的，已完成。" }).first()).toBeVisible();
   const artifact = page.locator("[data-testid^='artifact-']");
   await expect(artifact).toBeVisible();
@@ -37,7 +146,6 @@ test("对话 → 外向确认 → 批准 → 流式回复与产物下载", async
   const download = await page.request.get(href!);
   expect(download.status()).toBe(200);
   expect(await download.text()).toContain("E2E 报告");
-  // 执行轨迹抽屉
   await page.getByTestId("trace-button").click();
   const panel = page.getByTestId("trace-panel");
   await expect(panel).toBeVisible();
@@ -56,37 +164,40 @@ test("拒绝确认同样自然收尾", async ({ page }) => {
   await expect(page.locator("[data-testid^='message-']").filter({ hasText: "好的，已完成。" }).first()).toBeVisible();
 });
 
-test("系统设置：IM 白名单、trace 搜索、日志与账号创建", async ({ page }) => {
+test("系统设置：手动白名单、trace 搜索、日志与 Modal 账号创建", async ({ page }) => {
   await enter(page);
   await newChatAndSend(page, "搜索用任务");
   await expect(page.locator("[data-testid^='confirmation-']")).toBeVisible();
   await page.getByTestId("approve-button").click();
   await expect(page.locator("[data-testid^='message-']").filter({ hasText: "好的，已完成。" }).first()).toBeVisible();
-  // 取会话 id
   const convItem = page.locator("[data-testid^='conv-item-']").first();
   const testId = (await convItem.getAttribute("data-testid")) ?? "";
   const conversationId = testId.replace("conv-item-", "");
 
-  await page.getByTestId("settings-link").click();
-  // IM 白名单保存
-  await page.getByTestId("settings-tab-im").click();
-  await page.getByTestId("allowed-chats").fill("oc_e2e");
-  await page.getByTestId("authorized-operators").fill("ou_e2e");
+  await openSettings(page);
+  await page.getByTestId("add-allowed-chat").click();
+  await page.getByTestId("manual-chat-id").fill("oc_e2e");
+  await page.getByTestId("confirm-add-chat").click();
+  await page.getByTestId("add-authorized-operator").click();
+  await page.getByTestId("manual-operator-open-id").fill("ou_e2e");
+  await page.getByTestId("confirm-add-operator").click();
   await page.getByTestId("save-allowlist").click();
-  await expect(page.getByTestId("toast")).toContainText("白名单已保存");
-  // 服务诊断：trace 搜索 + 日志
+  await expect(latestToast(page)).toContainText("白名单已保存");
+  await expect(page.getByTestId("allowed-chat-oc_e2e")).toBeVisible();
+  await expect(page.getByTestId("authorized-operator-ou_e2e")).toBeVisible();
+
   await page.getByTestId("settings-tab-service").click();
   await expect(page.getByTestId("log-lines")).not.toBeEmpty();
   await page.getByTestId("trace-search-input").fill(conversationId);
   await page.getByTestId("trace-search-button").click();
   await expect(page.getByTestId("trace-results")).toContainText("run_");
-  // 账号创建
+
   await page.getByTestId("settings-tab-accounts").click();
+  await page.getByTestId("new-user").click();
   await page.getByTestId("new-username").fill("e2e-operator");
   await page.getByTestId("create-user").click();
-  await expect(page.getByTestId("toast")).toContainText("一次性密码");
+  await expect(latestToast(page)).toContainText("一次性密码");
   await expect(page.getByTestId("user-e2e-operator")).toBeVisible();
-  // 返回对话
   await page.getByTestId("back-to-chat").click();
   await expect(page.getByTestId("conv-list")).toBeVisible();
 });

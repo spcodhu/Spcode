@@ -19,6 +19,7 @@ import { ConfigCenter } from "./config-center.js";
 import { ConversationService } from "./conversations.js";
 import { FakeSessionRunner } from "./fake-runner.js";
 import { ImGateway } from "./im-gateway.js";
+import type { FeishuInboundMessage } from "./integrations/feishu/api.js";
 import { FakeFeishu } from "./integrations/feishu/fake-api.js";
 import { PiModelService } from "./model-service.js";
 import { SuperAgentServer } from "./server.js";
@@ -191,26 +192,39 @@ async function main(): Promise<void> {
     console.error(`[feishu] 启动失败（不影响 Web）：${error instanceof Error ? error.message : String(error)}`);
   });
   if (fakeFeishu) {
-    await fakeFeishu.emitMessage({
-      eventId: "ev_e2e_private",
-      messageId: "om_e2e_private",
-      chatId: "oc_e2e_p2p",
-      chatType: "p2p",
-      operatorOpenId: "ou_e2e_private",
-      text: "请帮我处理一个私聊任务",
-      mentions: [],
-      fromBot: false,
-    });
-    await fakeFeishu.emitMessage({
-      eventId: "ev_e2e_group",
-      messageId: "om_e2e_group",
-      chatId: "oc_e2e_group",
-      chatType: "group",
-      operatorOpenId: "ou_e2e_group",
-      text: "请帮我处理一个群任务",
-      mentions: [],
-      fromBot: false,
-    });
+    const fixtures: FeishuInboundMessage[] = [
+      {
+        eventId: "ev_e2e_private",
+        messageId: "om_e2e_private",
+        chatId: "oc_e2e_p2p",
+        chatType: "p2p",
+        operatorOpenId: "ou_e2e_private",
+        text: "请帮我处理一个私聊任务",
+        mentions: [],
+        fromBot: false,
+      },
+      {
+        eventId: "ev_e2e_group",
+        messageId: "om_e2e_group",
+        chatId: "oc_e2e_group",
+        chatType: "group",
+        operatorOpenId: "ou_e2e_group",
+        text: "请帮我处理一个群任务",
+        mentions: [],
+        fromBot: false,
+      },
+    ];
+    for (const message of fixtures) {
+      if (gateway.status().connected) await fakeFeishu.emitMessage(message);
+      else {
+        store.insertImEvent({
+          ...message,
+          authorized: false,
+          snippet: message.text,
+          receivedAt: Date.now(),
+        });
+      }
+    }
   }
   const localUrl = `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`;
   console.info("┌──────────────────────────────────────────────────────────────");

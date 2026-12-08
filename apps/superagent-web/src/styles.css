@@ -142,6 +142,10 @@ body {
   overflow-x: auto;
 }
 
+.chat-main .arco-select {
+  width: auto;
+}
+
 @media (max-width: 800px) {
   .metric-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

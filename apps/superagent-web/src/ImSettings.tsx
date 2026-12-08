@@ -95,6 +95,38 @@ export function ImSection() {
     void load();
   }, [load]);
 
+  const enabled = !!status?.enabled;
+  const connected = !!status?.connected;
+  useEffect(() => {
+    if (!enabled || connected) return;
+    const timer = setInterval(() => {
+      void client
+        .adminImStatus()
+        .then(setStatus)
+        .catch(() => {});
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [connected, enabled]);
+
+  useEffect(() => {
+    if (!connected) return;
+    let active = true;
+    void client
+      .adminImOptions()
+      .then((result) => {
+        if (!active) return;
+        setChatOptions(result.chats);
+        setChatNames((current) => ({
+          ...current,
+          ...Object.fromEntries(result.chats.map((chat) => [chat.chatId, chat.name])),
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [connected]);
+
   const persistAllowlist = useCallback(
     async (chats: string[], operators: string[], message = "授权白名单已保存") => {
       setSavingAllowlist(true);
@@ -554,7 +586,7 @@ export function ImSection() {
             </Form.Item>
           </Form>
         )}
-        <Collapse bordered={false} defaultActiveKey={chatError ? ["manual"] : []}>
+        <Collapse bordered={false} defaultActiveKey={["manual"]}>
           <Collapse.Item header="手动输入（接口不可用时使用）" name="manual">
             <Input
               data-testid="manual-chat-id"
@@ -634,7 +666,7 @@ export function ImSection() {
             )}
           </Form>
         )}
-        <Collapse bordered={false} defaultActiveKey={["private", ...(operatorError ? ["manual"] : [])]}>
+        <Collapse bordered={false} defaultActiveKey={["private", "manual"]}>
           <Collapse.Item header="② 私聊后一键加白" name="private">
             <Typography.Text type="secondary">
               让 TA 私聊机器人发一条消息，关闭此窗口后在“最近未授权消息”中点击“加白”。私聊只会添加操作人。

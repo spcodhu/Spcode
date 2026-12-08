@@ -29,6 +29,7 @@ export default defineConfig({
       SPCODE_SUPERAGENT_FAKE_RUNNER: "1",
       SPCODE_FAKE_PERMISSION: "1",
       SPCODE_FAKE_OUTBOX: "1",
+      SPCODE_FAKE_FEISHU: "1",
       SPCODE_WORKBENCH_DIR: resolve(root, "dist"),
     },
   },

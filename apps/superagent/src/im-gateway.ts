@@ -70,6 +70,8 @@ export class ImGateway {
       const feishu = this.deps.configCenter.feishuConfig();
       if (!feishu) {
         this.connected = false;
+        // 记录“未配置”快照，否则清除后恢复同一组密钥会被误判为无需重连。
+        this.signature = this.configSignature();
         return;
       }
       const factory = this.deps.apiFactory ?? ((config) => LarkFeishuApi.create(config));

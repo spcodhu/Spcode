@@ -92,6 +92,7 @@ async function makeHarness(options: { config?: Partial<SuperAgentConfig>; secret
     fake,
     gateway,
     config,
+    configCenter,
     dataDir,
     async waitFor(predicate: () => boolean, timeoutMs = 4000) {
       const deadline = Date.now() + timeoutMs;
@@ -294,6 +295,19 @@ describe("reliability", () => {
     const content = JSON.stringify(result.content);
     expect(content).toContain("周报.md");
     expect(content).toContain("/api/v1/share/");
+    await h.cleanup();
+  });
+
+  it("reconnects when the same secrets are restored after being cleared", async () => {
+    const h = await makeHarness();
+    expect(h.gateway.status().connected).toBe(true);
+    h.configCenter.updateSecrets({ SPCODE_FEISHU_BOT_OPEN_ID: { clear: true } }, "test");
+    h.gateway.reload();
+    await h.waitFor(() => h.gateway.status().connected === false);
+    h.configCenter.updateSecrets({ SPCODE_FEISHU_BOT_OPEN_ID: { value: "ou_bot" } }, "test");
+    h.gateway.reload();
+    await h.waitFor(() => h.gateway.status().connected === true);
+    await expect(h.gateway.listChats()).resolves.toHaveLength(2);
     await h.cleanup();
   });
 
