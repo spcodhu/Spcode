@@ -173,9 +173,11 @@ const pendingQuestions = new Map<
   }
 >();
 
-/** 权限 10 分钟无人裁决按拒绝收尾；提问 30 分钟无人回答按"用户未答"收尾（防工具调用永久挂死） */
+/** 权限 10 分钟无人裁决按拒绝收尾；提问 12 小时无人回答按"用户未答"收尾（防工具调用永久挂死）。
+ * 提问窗口远长于权限：手机远程端常锁屏/切后台，重连靠快照恢复待答卡片——
+ * 30 分钟即超时会把这种正当场景打成 dismissed，窗口放到 12h 覆盖跨时段回答。 */
 const PERMISSION_TIMEOUT_MS = 10 * 60_000;
-const QUESTION_TIMEOUT_MS = 30 * 60_000;
+const QUESTION_TIMEOUT_MS = 12 * 60 * 60_000;
 
 async function getRuntime(): Promise<ModelRuntime> {
   if (!modelRuntime) {
