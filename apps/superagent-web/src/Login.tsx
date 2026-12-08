@@ -1,5 +1,8 @@
+import { Alert, Button, Card, Form, Input, Message, Typography } from "@arco-design/web-react";
 import { useState } from "react";
 import { useStore } from "./store";
+
+type LoginErrors = Partial<Record<"username" | "password" | "nextPassword" | "token", string>>;
 
 export function Login({ forceChange = false }: { forceChange?: boolean }) {
   const { health, login, bootstrap, changePassword, user } = useStore();
@@ -8,100 +11,140 @@ export function Login({ forceChange = false }: { forceChange?: boolean }) {
   const [nextPassword, setNextPassword] = useState("");
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
+  const [errors, setErrors] = useState<LoginErrors>({});
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
+    const nextErrors: LoginErrors = {};
+    if (forceChange) {
+      if (!password) nextErrors.password = "请输入当前密码";
+      if (nextPassword.length < 12) nextErrors.nextPassword = "新密码至少 12 位";
+      if (password && nextPassword === password) nextErrors.nextPassword = "新密码不能与当前密码相同";
+    } else if (health?.authMode === "account") {
+      if (!username.trim()) nextErrors.username = "请输入用户名";
+      if (!password) nextErrors.password = "请输入密码";
+    } else if (!token.trim()) {
+      nextErrors.token = "请输入引导令牌";
+    }
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length) return;
+
     setBusy(true);
     setError("");
     try {
       if (forceChange) {
         await changePassword(password, nextPassword);
       } else if (health?.authMode === "account") {
-        await login(username, password);
+        await login(username.trim(), password);
       } else {
-        await bootstrap(token);
+        await bootstrap(token.trim());
       }
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setError(message);
+      Message.error(message);
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="flex h-screen items-center justify-center bg-neutral-950 px-4">
-      <div className="w-full max-w-sm rounded-2xl border border-neutral-800 bg-neutral-900 p-8">
-        <h1 className="mb-1 text-xl font-semibold text-neutral-100">Super Agent</h1>
-        <p className="mb-6 text-sm text-neutral-500">
-          {forceChange ? "首次登录必须修改初始密码" : health?.authMode === "account" ? "登录控制台" : "本机引导认证"}
-        </p>
-        {forceChange ? (
-          <div className="space-y-3">
-            <p className="text-xs text-neutral-500">账号：{user?.username}</p>
-            <input
-              data-testid="current-password"
-              type="password"
-              className="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-sm text-neutral-100"
-              placeholder="当前密码"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-            />
-            <input
-              data-testid="new-password"
-              type="password"
-              className="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-sm text-neutral-100"
-              placeholder="新密码（至少 12 位）"
-              value={nextPassword}
-              onChange={(event) => setNextPassword(event.target.value)}
-            />
-          </div>
-        ) : health?.authMode === "account" ? (
-          <div className="space-y-3">
-            <input
-              data-testid="login-username"
-              className="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-sm text-neutral-100"
-              placeholder="用户名"
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-            />
-            <input
-              data-testid="login-password"
-              type="password"
-              className="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-sm text-neutral-100"
-              placeholder="密码"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              onKeyDown={(event) => event.key === "Enter" && void submit()}
-            />
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <p className="text-xs text-neutral-500">粘贴服务启动日志中的引导令牌（#bootstrap= 后的值）</p>
-            <input
-              data-testid="bootstrap-token"
-              className="w-full rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-sm text-neutral-100"
-              placeholder="引导令牌"
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              onKeyDown={(event) => event.key === "Enter" && void submit()}
-            />
-          </div>
-        )}
-        {error && (
-          <p data-testid="login-error" className="mt-3 text-sm text-red-400">
-            {error}
-          </p>
-        )}
-        <button
-          type="button"
-          data-testid="login-submit"
-          disabled={busy}
-          onClick={() => void submit()}
-          className="mt-5 w-full rounded-lg bg-blue-600 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
-        >
-          {busy ? "处理中…" : forceChange ? "修改密码" : "进入"}
-        </button>
-      </div>
+    <div className="flex h-screen items-center justify-center bg-neutral-950 px-4 py-8">
+      <Card className="login-card w-full max-w-md">
+        <div className="mb-6 text-center">
+          <Typography.Title heading={3}>Super Agent</Typography.Title>
+          <Typography.Text type="secondary">
+            {forceChange ? "首次登录必须修改初始密码" : health?.authMode === "account" ? "登录控制台" : "本机引导认证"}
+          </Typography.Text>
+        </div>
+        {error && <Alert data-testid="login-error" className="mb-4" type="error" content={error} />}
+        <Form layout="vertical" onSubmit={() => void submit()}>
+          {forceChange ? (
+            <>
+              <Typography.Paragraph type="secondary">账号：{user?.username}</Typography.Paragraph>
+              <Form.Item
+                label="当前密码"
+                required
+                validateStatus={errors.password ? "error" : undefined}
+                help={errors.password}
+              >
+                <Input.Password
+                  data-testid="current-password"
+                  placeholder="当前密码"
+                  value={password}
+                  onChange={setPassword}
+                  onPressEnter={() => void submit()}
+                />
+              </Form.Item>
+              <Form.Item
+                label="新密码"
+                required
+                validateStatus={errors.nextPassword ? "error" : undefined}
+                help={errors.nextPassword}
+              >
+                <Input.Password
+                  data-testid="new-password"
+                  placeholder="新密码（至少 12 位）"
+                  value={nextPassword}
+                  onChange={setNextPassword}
+                  onPressEnter={() => void submit()}
+                />
+              </Form.Item>
+            </>
+          ) : health?.authMode === "account" ? (
+            <>
+              <Form.Item
+                label="用户名"
+                required
+                validateStatus={errors.username ? "error" : undefined}
+                help={errors.username}
+              >
+                <Input
+                  data-testid="login-username"
+                  placeholder="用户名"
+                  autoComplete="username"
+                  value={username}
+                  onChange={setUsername}
+                  onPressEnter={() => void submit()}
+                />
+              </Form.Item>
+              <Form.Item
+                label="密码"
+                required
+                validateStatus={errors.password ? "error" : undefined}
+                help={errors.password}
+              >
+                <Input.Password
+                  data-testid="login-password"
+                  placeholder="密码"
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={setPassword}
+                  onPressEnter={() => void submit()}
+                />
+              </Form.Item>
+            </>
+          ) : (
+            <Form.Item
+              label="引导令牌"
+              required
+              validateStatus={errors.token ? "error" : undefined}
+              help={errors.token ?? "粘贴服务启动日志中 #bootstrap= 后的值"}
+            >
+              <Input.Password
+                data-testid="bootstrap-token"
+                placeholder="引导令牌"
+                value={token}
+                onChange={setToken}
+                onPressEnter={() => void submit()}
+              />
+            </Form.Item>
+          )}
+          <Button data-testid="login-submit" htmlType="submit" type="primary" long size="large" loading={busy}>
+            {busy ? "处理中…" : forceChange ? "修改密码" : "进入"}
+          </Button>
+        </Form>
+      </Card>
     </div>
   );
 }

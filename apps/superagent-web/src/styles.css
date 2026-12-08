@@ -97,6 +97,51 @@ body {
   min-width: 0;
 }
 
+.chat-sidebar {
+  width: 288px;
+}
+
+.conversation-list-item {
+  padding: 0 !important;
+  border: 0 !important;
+}
+
+.conversation-list-item .arco-list-item-content {
+  display: block;
+  width: 100%;
+}
+
+.conversation-button {
+  display: flex;
+  width: 100%;
+  height: auto;
+  min-height: 58px;
+  padding: 8px 12px;
+  white-space: normal;
+  text-align: left;
+}
+
+.conversation-button > span {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+.mobile-only {
+  display: none;
+}
+
+.login-card {
+  border-radius: 16px;
+  box-shadow: 0 24px 80px rgb(0 0 0 / 35%);
+}
+
+[data-streamdown] pre,
+[data-streamdown] table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 @media (max-width: 800px) {
   .metric-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -109,6 +154,34 @@ body {
 }
 
 @media (max-width: 640px) {
+  .chat-sidebar {
+    width: 100%;
+    border-right: 0;
+  }
+
+  .chat-layout.has-active .chat-sidebar {
+    display: none;
+  }
+
+  .chat-main {
+    width: 100%;
+  }
+
+  .mobile-only {
+    display: inline-flex;
+  }
+
+  .conversation-header {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .conversation-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
   .settings-layout {
     flex-direction: column;
   }

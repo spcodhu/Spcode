@@ -1,7 +1,33 @@
-/**
- * Chat-first 主界面：会话列表 + 聊天区（流式/活动/确认/产物）+ 执行轨迹抽屉。
- */
+/** Chat-first 主界面：会话列表 + 消息/确认/产物 + Arco 执行轨迹抽屉。 */
 
+import {
+  Button,
+  Card,
+  Collapse,
+  Drawer,
+  Dropdown,
+  Empty,
+  Form,
+  Input,
+  List,
+  Menu,
+  Modal,
+  Popconfirm,
+  Select,
+  Space,
+  Tag,
+  Typography,
+  Upload,
+} from "@arco-design/web-react";
+import {
+  IconArrowLeft,
+  IconAttachment,
+  IconDownload,
+  IconMore,
+  IconPlus,
+  IconShareAlt,
+  IconStop,
+} from "@arco-design/web-react/icon";
 import type { Confirmation, Message, TraceSpan } from "@spcode/shared/superagent";
 import { Markdown } from "@spcode/ui";
 import { useEffect, useRef, useState } from "react";
@@ -17,181 +43,185 @@ const SOURCE_LABEL: Record<string, string> = {
 function StatusDot({ status }: { status: string }) {
   const color =
     status === "running" ? "bg-green-400 animate-pulse" : status === "waiting" ? "bg-amber-400" : "bg-neutral-600";
-  return <span className={`inline-block h-2 w-2 rounded-full ${color}`} />;
+  return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${color}`} />;
 }
 
 function Sidebar() {
-  const conversations = useStore((s) => s.conversations);
-  const activeId = useStore((s) => s.activeId);
-  const select = useStore((s) => s.select);
-  const newConversation = useStore((s) => s.newConversation);
-  const refreshList = useStore((s) => s.refreshList);
-  const roles = useStore((s) => s.roles);
-  const user = useStore((s) => s.user);
-  const health = useStore((s) => s.health);
-  const logout = useStore((s) => s.logout);
+  const conversations = useStore((state) => state.conversations);
+  const activeId = useStore((state) => state.activeId);
+  const select = useStore((state) => state.select);
+  const newConversation = useStore((state) => state.newConversation);
+  const refreshList = useStore((state) => state.refreshList);
+  const roles = useStore((state) => state.roles);
+  const user = useStore((state) => state.user);
+  const health = useStore((state) => state.health);
+  const logout = useStore((state) => state.logout);
   const [query, setQuery] = useState("");
 
   return (
-    <aside className="flex w-72 shrink-0 flex-col border-r border-neutral-800 bg-neutral-900">
+    <aside className="chat-sidebar flex shrink-0 flex-col border-r border-neutral-800 bg-neutral-900">
       <div className="flex items-center justify-between px-4 py-3">
-        <span className="text-sm font-semibold text-neutral-100">Super Agent</span>
-        <button
-          type="button"
+        <Typography.Text className="font-semibold">Super Agent</Typography.Text>
+        <Button
           data-testid="new-chat"
+          type="primary"
+          size="small"
+          icon={<IconPlus />}
           onClick={() => void newConversation()}
-          className="rounded-lg bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-500"
         >
           新会话
-        </button>
+        </Button>
       </div>
       <div className="px-3 pb-2">
-        <input
+        <Input
           data-testid="conv-search"
-          className="w-full rounded-lg border border-neutral-800 bg-neutral-800 px-3 py-1.5 text-xs text-neutral-200"
           placeholder="搜索会话"
           value={query}
-          onChange={(event) => {
-            setQuery(event.target.value);
-            void refreshList(event.target.value || undefined);
+          onChange={(value) => {
+            setQuery(value);
+            void refreshList(value || undefined);
           }}
         />
       </div>
-      <nav className="flex-1 overflow-y-auto px-2" data-testid="conv-list">
-        {conversations.map((conversation) => (
-          <button
-            type="button"
-            key={conversation.id}
-            data-testid={`conv-item-${conversation.id}`}
-            onClick={() => void select(conversation.id)}
-            className={`mb-1 w-full rounded-lg px-3 py-2 text-left ${
-              activeId === conversation.id ? "bg-neutral-800" : "hover:bg-neutral-800/50"
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              <StatusDot status={conversation.status} />
-              <span className="truncate text-sm text-neutral-200">{conversation.title}</span>
-            </div>
-            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-neutral-500">
-              <span>{SOURCE_LABEL[conversation.source] ?? conversation.source}</span>
-              {conversation.lastMessagePreview && <span className="truncate">{conversation.lastMessagePreview}</span>}
-            </div>
-          </button>
-        ))}
-        {conversations.length === 0 && <p className="px-3 py-6 text-center text-xs text-neutral-600">还没有会话</p>}
-      </nav>
-      <div className="border-t border-neutral-800 px-3 py-2">
-        {roles.includes("admin") && (
-          <a
-            data-testid="settings-link"
-            href="#/settings/service"
-            className="mb-1 block rounded-lg px-2 py-1.5 text-xs text-neutral-400 hover:bg-neutral-800"
-          >
-            系统设置
-          </a>
-        )}
-        <div className="flex items-center justify-between px-2 py-1">
-          <span className="text-xs text-neutral-500">
-            {user?.username ?? (health?.authMode === "device" ? "本机用户" : "")}
-          </span>
-          {health?.authMode === "account" && (
-            <button
-              type="button"
-              data-testid="logout"
-              onClick={() => void logout()}
-              className="text-xs text-neutral-500 hover:text-neutral-300"
-            >
-              退出
-            </button>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2" data-testid="conv-list">
+        <List
+          bordered={false}
+          split={false}
+          dataSource={conversations}
+          noDataElement={<Empty description="还没有会话" />}
+          render={(conversation) => (
+            <List.Item key={conversation.id} className="conversation-list-item">
+              <Button
+                type={activeId === conversation.id ? "secondary" : "text"}
+                data-testid={`conv-item-${conversation.id}`}
+                className="conversation-button"
+                onClick={() => void select(conversation.id)}
+              >
+                <div className="flex w-full items-center gap-2">
+                  <StatusDot status={conversation.status} />
+                  <span className="truncate text-sm">{conversation.title}</span>
+                </div>
+                <div className="mt-1 flex w-full items-center gap-2 text-[11px] text-neutral-500">
+                  <span>{SOURCE_LABEL[conversation.source] ?? conversation.source}</span>
+                  {conversation.lastMessagePreview && (
+                    <span className="truncate">{conversation.lastMessagePreview}</span>
+                  )}
+                </div>
+              </Button>
+            </List.Item>
           )}
-        </div>
+        />
+      </div>
+      <div className="border-t border-neutral-800 p-3">
+        <Dropdown
+          trigger="click"
+          position="top"
+          droplist={
+            <Menu
+              onClickMenuItem={(key) => {
+                if (key === "settings") location.hash = "#/settings/service";
+                if (key === "logout") void logout();
+              }}
+            >
+              {roles.includes("admin") && (
+                <Menu.Item key="settings" data-testid="settings-link">
+                  系统设置
+                </Menu.Item>
+              )}
+              {health?.authMode === "account" && (
+                <Menu.Item key="logout" data-testid="logout">
+                  退出登录
+                </Menu.Item>
+              )}
+            </Menu>
+          }
+        >
+          <Button data-testid="user-menu" type="text" long icon={<IconMore />}>
+            {user?.username ?? (health?.authMode === "device" ? "本机用户" : "账号")}
+          </Button>
+        </Dropdown>
       </div>
     </aside>
   );
 }
 
 function ConfirmationCard({ confirmation }: { confirmation: Confirmation }) {
-  const decide = useStore((s) => s.decide);
+  const decide = useStore((state) => state.decide);
   const [answer, setAnswer] = useState("");
   const payload = confirmation.payload;
   const command =
     payload.args && typeof payload.args === "object" && "command" in (payload.args as Record<string, unknown>)
       ? String((payload.args as Record<string, unknown>).command ?? "")
       : "";
+
   return (
-    <div
+    <Card
       data-testid={`confirmation-${confirmation.id}`}
-      className="my-3 rounded-xl border border-amber-700/50 bg-amber-950/30 p-4"
+      className="my-3 border-amber-700/50 bg-amber-950/30"
+      title={confirmation.kind === "permission" ? "需要你的确认" : "需要补充信息"}
     >
       {confirmation.kind === "permission" ? (
         <>
-          <p className="text-sm font-medium text-amber-200">
-            需要确认：{payload.toolName ?? "操作"}（{payload.risk === "danger" ? "高风险" : "外向动作"}）
-          </p>
+          <Typography.Text className="text-amber-200">
+            {payload.toolName ?? "操作"}（{payload.risk === "danger" ? "高风险" : "外向动作"}）
+          </Typography.Text>
           {command && (
-            <pre className="mt-2 overflow-x-auto rounded bg-neutral-900 p-2 text-xs text-neutral-300">{command}</pre>
+            <pre className="mt-3 overflow-x-auto rounded bg-neutral-900 p-3 text-xs text-neutral-300">{command}</pre>
           )}
-          <div className="mt-3 flex gap-2">
-            <button
-              type="button"
+          <Space className="mt-4">
+            <Button
               data-testid="approve-button"
+              status="success"
+              type="primary"
               onClick={() => void decide(confirmation.id, true)}
-              className="rounded-lg bg-green-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-green-500"
             >
               同意执行
-            </button>
-            <button
-              type="button"
-              data-testid="deny-button"
-              onClick={() => void decide(confirmation.id, false)}
-              className="rounded-lg bg-neutral-700 px-4 py-1.5 text-xs font-medium text-white hover:bg-neutral-600"
-            >
+            </Button>
+            <Button data-testid="deny-button" onClick={() => void decide(confirmation.id, false)}>
               拒绝
-            </button>
-          </div>
+            </Button>
+          </Space>
         </>
       ) : (
         <>
-          <p className="text-sm font-medium text-blue-200">{payload.questions?.[0]?.question ?? "需要你补充信息"}</p>
-          <div className="mt-2 flex flex-wrap gap-2">
+          <Typography.Paragraph>{payload.questions?.[0]?.question ?? "需要你补充信息"}</Typography.Paragraph>
+          <Space wrap>
             {(payload.questions?.[0]?.options ?? []).map((option) => (
-              <button
-                type="button"
+              <Button
                 key={option}
                 data-testid={`option-${option}`}
                 onClick={() => void decide(confirmation.id, true, { "0": option })}
-                className="rounded-lg border border-neutral-600 px-3 py-1 text-xs text-neutral-200 hover:bg-neutral-800"
               >
                 {option}
-              </button>
+              </Button>
             ))}
-          </div>
-          <div className="mt-2 flex gap-2">
-            <input
+          </Space>
+          <div className="mt-3 flex gap-2">
+            <Input
               data-testid="question-answer"
-              className="flex-1 rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-1.5 text-xs text-neutral-200"
               placeholder="输入答案"
               value={answer}
-              onChange={(event) => setAnswer(event.target.value)}
+              onChange={setAnswer}
+              onPressEnter={() => answer.trim() && void decide(confirmation.id, true, { "0": answer })}
             />
-            <button
-              type="button"
+            <Button
               data-testid="question-submit"
-              onClick={() => answer.trim() && void decide(confirmation.id, true, { "0": answer })}
-              className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs text-white"
+              type="primary"
+              disabled={!answer.trim()}
+              onClick={() => void decide(confirmation.id, true, { "0": answer })}
             >
               回答
-            </button>
+            </Button>
           </div>
         </>
       )}
-    </div>
+    </Card>
   );
 }
 
 function ArtifactChips({ artifactIds }: { artifactIds: string[] }) {
-  const artifacts = useStore((s) => s.detail?.artifacts ?? []);
-  const showToast = useStore((s) => s.showToast);
+  const artifacts = useStore((state) => state.detail?.artifacts ?? []);
+  const showToast = useStore((state) => state.showToast);
   const share = async (id: string) => {
     try {
       const link = await client.shareArtifact(id);
@@ -201,35 +231,41 @@ function ArtifactChips({ artifactIds }: { artifactIds: string[] }) {
       showToast(error instanceof Error ? error.message : String(error));
     }
   };
+
   return (
-    <div className="my-2 flex flex-wrap gap-2">
+    <div className="my-2 grid gap-2 sm:grid-cols-2">
       {artifactIds.map((id) => {
         const artifact = artifacts.find((item) => item.id === id);
         if (!artifact) return null;
         return (
-          <div
-            key={id}
-            data-testid={`artifact-${id}`}
-            className="flex items-center gap-2 rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-1.5"
-          >
-            <span className="text-xs text-neutral-200">{artifact.name}</span>
-            <span className="text-[10px] text-neutral-500">{(artifact.size / 1024).toFixed(1)}KB</span>
-            <a
-              data-testid={`download-${id}`}
-              href={client.artifactDownloadUrl(id)}
-              className="text-xs text-blue-400 hover:underline"
-            >
-              下载
-            </a>
-            <button
-              type="button"
-              data-testid={`share-${id}`}
-              onClick={() => void share(id)}
-              className="text-xs text-blue-400 hover:underline"
-            >
-              分享
-            </button>
-          </div>
+          <Card key={id} size="small" data-testid={`artifact-${id}`}>
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm">{artifact.name}</div>
+                <Typography.Text type="secondary" className="text-xs">
+                  {(artifact.size / 1024).toFixed(1)} KB
+                </Typography.Text>
+              </div>
+              <Button
+                data-testid={`download-${id}`}
+                href={client.artifactDownloadUrl(id)}
+                type="text"
+                icon={<IconDownload />}
+                aria-label={`下载 ${artifact.name}`}
+              >
+                下载
+              </Button>
+              <Button
+                data-testid={`share-${id}`}
+                type="text"
+                icon={<IconShareAlt />}
+                onClick={() => void share(id)}
+                aria-label={`分享 ${artifact.name}`}
+              >
+                分享
+              </Button>
+            </div>
+          </Card>
         );
       })}
     </div>
@@ -240,7 +276,7 @@ function MessageItem({ message }: { message: Message }) {
   if (message.role === "user") {
     return (
       <div className="mb-4 flex justify-end" data-testid={`message-${message.id}`}>
-        <div className="max-w-[80%] rounded-2xl bg-blue-600 px-4 py-2.5 text-sm text-white">
+        <div className="max-w-[85%] rounded-2xl bg-blue-600 px-4 py-2.5 text-sm text-white">
           <p className="whitespace-pre-wrap">{message.content.text}</p>
           {message.content.attachments?.map((attachment) => (
             <span key={attachment.url} className="mt-1 block text-[11px] text-blue-200">
@@ -273,7 +309,7 @@ function MessageItem({ message }: { message: Message }) {
     );
   }
   return (
-    <div className="mb-4 max-w-[85%]" data-testid={`message-${message.id}`}>
+    <div className="mb-4 max-w-[90%]" data-testid={`message-${message.id}`}>
       <div className="prose-invert rounded-2xl bg-neutral-800 px-4 py-2.5 text-sm text-neutral-100">
         <Markdown text={message.content.text ?? ""} themeBase="dark" />
       </div>
@@ -283,11 +319,11 @@ function MessageItem({ message }: { message: Message }) {
 
 function LiveActivity({ live }: { live: LiveRun }) {
   return (
-    <div className="mb-4 max-w-[85%]" data-testid="live-activity">
+    <div className="mb-4 max-w-[90%]" data-testid="live-activity">
       {live.tools.length > 0 && (
-        <div className="mb-2 space-y-1 rounded-xl border border-neutral-800 bg-neutral-900 p-3">
+        <Card size="small" className="mb-2">
           {live.tools.map((tool) => (
-            <div key={tool.id} className="flex items-center gap-2 text-xs">
+            <div key={tool.id} className="flex items-center gap-2 py-1 text-xs">
               <span
                 className={
                   tool.status === "running"
@@ -303,7 +339,7 @@ function LiveActivity({ live }: { live: LiveRun }) {
               <span className="truncate text-neutral-500">{tool.summary}</span>
             </div>
           ))}
-        </div>
+        </Card>
       )}
       {live.text && (
         <div className="rounded-2xl bg-neutral-800 px-4 py-2.5 text-sm text-neutral-100">
@@ -316,73 +352,72 @@ function LiveActivity({ live }: { live: LiveRun }) {
 }
 
 function TraceDrawer({ conversationId, runId }: { conversationId: string; runId: string }) {
-  const openTrace = useStore((s) => s.openTrace);
+  const openTrace = useStore((state) => state.openTrace);
   const [spans, setSpans] = useState<TraceSpan[]>([]);
-  const [expanded, setExpanded] = useState<string | null>(null);
   useEffect(() => {
     void client
       .runTrace(conversationId, runId)
       .then((result) => setSpans(result.spans))
       .catch(() => setSpans([]));
   }, [conversationId, runId]);
+
   return (
-    <div
-      className="fixed inset-y-0 right-0 z-40 w-[480px] overflow-y-auto border-l border-neutral-800 bg-neutral-900 p-4"
-      data-testid="trace-panel"
+    <Drawer
+      visible
+      width={480}
+      title={`执行轨迹 · ${runId.slice(0, 12)}`}
+      footer={null}
+      onCancel={() => openTrace(null)}
+      closable={false}
     >
-      <div className="mb-3 flex items-center justify-between">
-        <h3 className="text-sm font-semibold text-neutral-100">执行轨迹 · {runId.slice(0, 12)}</h3>
-        <button
-          type="button"
-          data-testid="trace-close"
-          onClick={() => openTrace(null)}
-          className="text-xs text-neutral-500 hover:text-neutral-300"
-        >
+      <div data-testid="trace-panel">
+        <Button data-testid="trace-close" className="mb-3" onClick={() => openTrace(null)}>
           关闭
-        </button>
-      </div>
-      <div className="space-y-1">
-        {spans.map((span) => (
-          <div key={span.spanId} className="rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-1.5">
-            <button
-              type="button"
-              className="flex w-full items-center gap-2 text-left"
-              onClick={() => setExpanded(expanded === span.spanId ? null : span.spanId)}
-            >
-              <span
-                className={`text-[10px] ${span.level === "error" ? "text-red-400" : span.level === "warn" ? "text-amber-400" : "text-neutral-500"}`}
+        </Button>
+        {spans.length ? (
+          <Collapse>
+            {spans.map((span) => (
+              <Collapse.Item
+                key={span.spanId}
+                name={span.spanId}
+                header={
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={`text-[10px] ${span.level === "error" ? "text-red-400" : span.level === "warn" ? "text-amber-400" : "text-neutral-500"}`}
+                    >
+                      {new Date(span.ts).toLocaleTimeString()}
+                    </span>
+                    <span className="text-xs font-medium">{span.stage}</span>
+                    <span className="truncate text-xs text-neutral-500">{span.event}</span>
+                    {span.durationMs !== undefined && (
+                      <span className="text-[10px] text-neutral-600">{span.durationMs}ms</span>
+                    )}
+                  </span>
+                }
               >
-                {new Date(span.ts).toLocaleTimeString()}
-              </span>
-              <span className="text-xs font-medium text-neutral-300">{span.stage}</span>
-              <span className="truncate text-xs text-neutral-500">{span.event}</span>
-              {span.durationMs !== undefined && (
-                <span className="ml-auto text-[10px] text-neutral-600">{span.durationMs}ms</span>
-              )}
-            </button>
-            {expanded === span.spanId && span.data && (
-              <pre className="mt-1 overflow-x-auto rounded bg-neutral-900 p-2 text-[10px] text-neutral-400">
-                {JSON.stringify(span.data, null, 2)}
-              </pre>
-            )}
-          </div>
-        ))}
-        {spans.length === 0 && <p className="text-xs text-neutral-600">暂无轨迹</p>}
+                <pre className="overflow-x-auto rounded bg-neutral-950 p-2 text-[10px] text-neutral-400">
+                  {JSON.stringify(span.data ?? {}, null, 2)}
+                </pre>
+              </Collapse.Item>
+            ))}
+          </Collapse>
+        ) : (
+          <Empty description="暂无轨迹" />
+        )}
       </div>
-    </div>
+    </Drawer>
   );
 }
 
 function Composer() {
-  const send = useStore((s) => s.send);
-  const stop = useStore((s) => s.stop);
-  const detail = useStore((s) => s.detail);
-  const models = useStore((s) => s.models);
-  const patchConversation = useStore((s) => s.patchConversation);
+  const send = useStore((state) => state.send);
+  const stop = useStore((state) => state.stop);
+  const detail = useStore((state) => state.detail);
+  const models = useStore((state) => state.models);
+  const patchConversation = useStore((state) => state.patchConversation);
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
   const running = !!detail?.activeRun && detail.activeRun.status !== "queued";
   const conversation = detail?.conversation;
 
@@ -401,50 +436,43 @@ function Composer() {
   return (
     <div className="border-t border-neutral-800 bg-neutral-900 p-3">
       {files.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-2">
+        <Space wrap className="mb-2">
           {files.map((file, index) => (
-            <span
-              key={`${file.name}-${file.size}`}
-              className="rounded bg-neutral-800 px-2 py-1 text-[11px] text-neutral-300"
+            <Tag
+              key={`${file.name}-${file.size}-${file.lastModified}`}
+              closable
+              onClose={() => setFiles(files.filter((_, i) => i !== index))}
             >
               📎 {file.name}
-              <button
-                type="button"
-                className="ml-1 text-neutral-500"
-                onClick={() => setFiles(files.filter((_, i) => i !== index))}
-              >
-                ✕
-              </button>
-            </span>
+            </Tag>
           ))}
-        </div>
+        </Space>
       )}
       <div className="flex items-end gap-2">
-        <button
-          type="button"
-          data-testid="attach-button"
-          onClick={() => fileRef.current?.click()}
-          className="rounded-lg border border-neutral-700 px-3 py-2 text-sm text-neutral-400 hover:bg-neutral-800"
-        >
-          📎
-        </button>
-        <input
-          ref={fileRef}
-          type="file"
-          multiple
-          className="hidden"
+        <Upload
           data-testid="file-input"
-          onChange={(event) => setFiles([...files, ...Array.from(event.target.files ?? [])])}
-        />
-        <textarea
+          multiple
+          autoUpload={false}
+          showUploadList={false}
+          fileList={files.map((file) => ({
+            uid: `${file.name}-${file.size}-${file.lastModified}`,
+            name: file.name,
+            originFile: file,
+            status: "init" as const,
+          }))}
+          onChange={(items) => setFiles(items.map((item) => item.originFile).filter((file): file is File => !!file))}
+        >
+          <Button data-testid="attach-button" icon={<IconAttachment />} aria-label="添加附件" />
+        </Upload>
+        <Input.TextArea
           data-testid="composer-input"
-          rows={2}
-          className="flex-1 resize-none rounded-xl border border-neutral-700 bg-neutral-800 px-3 py-2 text-sm text-neutral-100"
+          autoSize={{ minRows: 2, maxRows: 6 }}
+          className="flex-1"
           placeholder={
-            detail?.pendingConfirmations.some((c) => c.kind === "question") ? "输入答案…" : "下达任务或继续对话…"
+            detail?.pendingConfirmations.some((item) => item.kind === "question") ? "输入答案…" : "下达任务或继续对话…"
           }
           value={text}
-          onChange={(event) => setText(event.target.value)}
+          onChange={setText}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
@@ -453,61 +481,56 @@ function Composer() {
           }}
         />
         {running ? (
-          <button
-            type="button"
+          <Button
             data-testid="stop-button"
+            type="primary"
+            status="danger"
+            icon={<IconStop />}
             onClick={() => void stop()}
-            className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-500"
           >
             停止
-          </button>
+          </Button>
         ) : (
-          <button
-            type="button"
-            data-testid="send-button"
-            disabled={busy}
-            onClick={() => void submit()}
-            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-50"
-          >
+          <Button data-testid="send-button" type="primary" loading={busy} onClick={() => void submit()}>
             发送
-          </button>
+          </Button>
         )}
       </div>
       {conversation && (
-        <div className="mt-2 flex items-center gap-3 text-[11px] text-neutral-500">
-          <select
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <Select
             data-testid="model-select"
-            className="rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-[11px] text-neutral-300"
+            size="small"
+            className="min-w-36"
             value={
               conversation.modelProvider && conversation.modelId
                 ? `${conversation.modelProvider}/${conversation.modelId}`
                 : ""
             }
-            onChange={(event) => {
-              const [provider, modelId] = event.target.value.split("/");
+            onChange={(value) => {
+              const [provider, modelId] = String(value ?? "").split("/");
               void patchConversation(
                 conversation.id,
                 provider && modelId ? { modelProvider: provider, modelId } : { modelProvider: null, modelId: null },
               );
             }}
-          >
-            <option value="">默认模型</option>
-            {models.map((model) => (
-              <option key={`${model.provider}/${model.modelId}`} value={`${model.provider}/${model.modelId}`}>
-                {model.displayName}
-              </option>
-            ))}
-          </select>
-          <select
+            options={[
+              { value: "", label: "默认模型" },
+              ...models.map((model) => ({ value: `${model.provider}/${model.modelId}`, label: model.displayName })),
+            ]}
+          />
+          <Select
             data-testid="permission-select"
-            className="rounded border border-neutral-700 bg-neutral-800 px-2 py-1 text-[11px] text-neutral-300"
+            size="small"
+            className="min-w-44"
             value={conversation.permissionMode}
-            onChange={(event) => void patchConversation(conversation.id, { permissionMode: event.target.value })}
-          >
-            <option value="auto">沙盒自动+外向确认</option>
-            <option value="never">信任模式（全自动）</option>
-            <option value="ask">全部确认</option>
-          </select>
+            onChange={(value) => void patchConversation(conversation.id, { permissionMode: String(value) })}
+            options={[
+              { value: "auto", label: "沙盒自动+外向确认" },
+              { value: "never", label: "信任模式（全自动）" },
+              { value: "ask", label: "全部确认" },
+            ]}
+          />
         </div>
       )}
     </div>
@@ -515,74 +538,106 @@ function Composer() {
 }
 
 function ConversationView() {
-  const detail = useStore((s) => s.detail);
-  const live = useStore((s) => s.live);
-  const traceRunId = useStore((s) => s.traceRunId);
-  const openTrace = useStore((s) => s.openTrace);
-  const deleteConversation = useStore((s) => s.deleteConversation);
-  const patchConversation = useStore((s) => s.patchConversation);
-  const showToast = useStore((s) => s.showToast);
+  const detail = useStore((state) => state.detail);
+  const live = useStore((state) => state.live);
+  const traceRunId = useStore((state) => state.traceRunId);
+  const openTrace = useStore((state) => state.openTrace);
+  const select = useStore((state) => state.select);
+  const deleteConversation = useStore((state) => state.deleteConversation);
+  const patchConversation = useStore((state) => state.patchConversation);
+  const showToast = useStore((state) => state.showToast);
+  const [repoVisible, setRepoVisible] = useState(false);
+  const [repoUrl, setRepoUrl] = useState("");
+  const [savingRepo, setSavingRepo] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
-  const _messageCount = detail?.messages.length ?? 0;
-  const _liveText = Object.values(live)
+  const messageCount = detail?.messages.length ?? 0;
+  const liveText = Object.values(live)
     .map((run) => run.text)
     .join("");
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, []);
+    if (messageCount >= 0 || liveText) bottomRef.current?.scrollIntoView({ block: "end" });
+  }, [messageCount, liveText]);
 
-  if (!detail) return <div className="flex flex-1 items-center justify-center text-sm text-neutral-600">加载中…</div>;
+  if (!detail) {
+    return (
+      <main className="chat-main flex min-w-0 flex-1 items-center justify-center">
+        <Typography.Text type="secondary">加载中…</Typography.Text>
+      </main>
+    );
+  }
   const conversation = detail.conversation;
   const activeLive = detail.activeRun ? live[detail.activeRun.id] : undefined;
   const latestRun = detail.runs[0];
 
+  const saveRepo = async () => {
+    setSavingRepo(true);
+    try {
+      await patchConversation(conversation.id, { repoUrl: repoUrl.trim() || null });
+      setRepoVisible(false);
+      showToast("仓库设置已保存");
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSavingRepo(false);
+    }
+  };
+
   return (
-    <main className="relative flex min-w-0 flex-1 flex-col bg-neutral-950">
-      <header className="flex items-center gap-3 border-b border-neutral-800 px-4 py-2.5">
+    <main className="chat-main relative flex min-w-0 flex-1 flex-col bg-neutral-950">
+      <header className="conversation-header flex items-center gap-3 border-b border-neutral-800 px-4 py-2.5">
+        <Button
+          data-testid="mobile-conv-list"
+          className="mobile-only"
+          type="text"
+          icon={<IconArrowLeft />}
+          onClick={() => void select(null)}
+        />
         <StatusDot status={conversation.status} />
-        <h2 className="truncate text-sm font-medium text-neutral-100" data-testid="conv-title">
-          {conversation.title}
-        </h2>
-        <span className="text-[11px] text-neutral-500">{SOURCE_LABEL[conversation.source]}</span>
-        {conversation.repoUrl && <span className="truncate text-[11px] text-neutral-600">{conversation.repoUrl}</span>}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <Typography.Title heading={6} data-testid="conv-title" ellipsis>
+            {conversation.title}
+          </Typography.Title>
+          <Space size="small">
+            <Tag size="small">{SOURCE_LABEL[conversation.source]}</Tag>
+            {conversation.repoUrl && (
+              <Typography.Text type="secondary" ellipsis className="max-w-64 text-xs">
+                {conversation.repoUrl}
+              </Typography.Text>
+            )}
+          </Space>
+        </div>
+        <Space className="conversation-actions">
           {latestRun && (
-            <button
-              type="button"
-              data-testid="trace-button"
-              onClick={() => openTrace(latestRun.id)}
-              className="rounded-lg border border-neutral-700 px-2 py-1 text-[11px] text-neutral-400 hover:bg-neutral-800"
-            >
+            <Button data-testid="trace-button" size="small" onClick={() => openTrace(latestRun.id)}>
               执行轨迹
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
+          <Button
             data-testid="bind-repo"
+            size="small"
             onClick={() => {
-              const url = window.prompt("绑定 Git 仓库 URL（https，克隆到会话工作区）", conversation.repoUrl ?? "");
-              if (url !== null) void patchConversation(conversation.id, { repoUrl: url || null });
+              setRepoUrl(conversation.repoUrl ?? "");
+              setRepoVisible(true);
             }}
-            className="rounded-lg border border-neutral-700 px-2 py-1 text-[11px] text-neutral-400 hover:bg-neutral-800"
           >
             仓库
-          </button>
-          <button
-            type="button"
-            data-testid="delete-conv"
-            onClick={() => {
-              if (window.confirm("删除会话？历史与产物保留在服务器数据目录。")) {
-                void deleteConversation(conversation.id).then(() => showToast("会话已删除"));
-              }
+          </Button>
+          <Popconfirm
+            title="删除会话？"
+            content="历史与产物保留在服务器数据目录。"
+            onConfirm={async () => {
+              await deleteConversation(conversation.id);
+              showToast("会话已删除");
             }}
-            className="rounded-lg border border-neutral-700 px-2 py-1 text-[11px] text-red-400 hover:bg-neutral-800"
           >
-            删除
-          </button>
-        </div>
+            <Button data-testid="delete-conv" size="small" status="danger">
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>
       </header>
-      <div className="flex-1 overflow-y-auto px-6 py-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6">
         <div className="mx-auto max-w-3xl">
           {detail.messages.map((message) => (
             <MessageItem key={message.id} message={message} />
@@ -596,32 +651,59 @@ function ConversationView() {
       </div>
       <Composer />
       {traceRunId && <TraceDrawer conversationId={conversation.id} runId={traceRunId} />}
+
+      <Modal
+        title="绑定 Git 仓库"
+        visible={repoVisible}
+        onCancel={() => setRepoVisible(false)}
+        unmountOnExit
+        footer={
+          <Space>
+            <Button onClick={() => setRepoVisible(false)}>取消</Button>
+            <Button data-testid="save-repo" type="primary" loading={savingRepo} onClick={() => void saveRepo()}>
+              保存
+            </Button>
+          </Space>
+        }
+      >
+        <Form layout="vertical">
+          <Form.Item label="仓库 URL" help="使用 HTTPS URL；留空可解除绑定。仓库会克隆到会话工作区。">
+            <Input
+              data-testid="repo-url-input"
+              placeholder="https://github.com/owner/repo.git"
+              value={repoUrl}
+              onChange={setRepoUrl}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
     </main>
   );
 }
 
 export function ChatApp() {
-  const activeId = useStore((s) => s.activeId);
-  const newConversation = useStore((s) => s.newConversation);
+  const activeId = useStore((state) => state.activeId);
+  const newConversation = useStore((state) => state.newConversation);
   return (
-    <div className="flex h-screen bg-neutral-950 text-neutral-100">
+    <div className={`chat-layout flex h-screen bg-neutral-950 text-neutral-100 ${activeId ? "has-active" : ""}`}>
       <Sidebar />
       {activeId ? (
         <ConversationView />
       ) : (
-        <main className="flex flex-1 flex-col items-center justify-center gap-4">
-          <p className="text-lg text-neutral-400">你的数字员工已就绪</p>
-          <p className="max-w-md text-center text-sm text-neutral-600">
+        <main className="chat-empty flex min-w-0 flex-1 flex-col items-center justify-center gap-4 px-6">
+          <Empty description="你的数字员工已就绪" />
+          <Typography.Paragraph type="secondary" className="max-w-md text-center">
             新建会话下达任务，或在飞书授权群 @ 机器人直接派活。执行过程、确认与产物都在这里。
-          </p>
-          <button
-            type="button"
+          </Typography.Paragraph>
+          <Button
             data-testid="empty-new-chat"
+            type="primary"
+            size="large"
+            icon={<IconPlus />}
             onClick={() => void newConversation()}
-            className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-500"
           >
             新建会话
-          </button>
+          </Button>
         </main>
       )}
     </div>
