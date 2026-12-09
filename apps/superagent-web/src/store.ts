@@ -10,6 +10,7 @@ import type { Confirmation, ConversationSummary, SuperAgentEvent } from "@spcode
 import { createElement } from "react";
 import { create } from "zustand";
 import { client } from "./api";
+import { clearCache, invalidateCache, SETTINGS_KEYS } from "./settings-cache";
 
 export interface LiveTool {
   id: string;
@@ -34,6 +35,8 @@ interface StoreState {
   conversations: ConversationSummary[];
   activeId: string | null;
   detail: ConversationDetail | null;
+  /** 会话详情快照：切回会话先回填再拉新，消灭空白闪烁 */
+  detailCache: Record<string, ConversationDetail>;
   live: Record<string, LiveRun>;
   models: ModelInfoWire[];
   modelsRevision: number;
@@ -83,6 +86,7 @@ export const useStore = create<StoreState>((set, get) => ({
   conversations: [],
   activeId: null,
   detail: null,
+  detailCache: {},
   live: {},
   models: [],
   modelsRevision: 0,
@@ -109,8 +113,7 @@ export const useStore = create<StoreState>((set, get) => ({
         authReady: true,
       });
       if (!me.user?.mustChangePassword) {
-        await get().refreshList();
-        await get().loadModels();
+        await Promise.all([get().refreshList(), get().loadModels()]);
       }
     } catch (error) {
       if (error instanceof ControlApiError && error.status === 401) {
@@ -128,8 +131,7 @@ export const useStore = create<StoreState>((set, get) => ({
     const result = await client.login(username, password);
     set({ user: result.user, roles: result.user.roles, mustChangePassword: result.mustChangePassword });
     if (!result.mustChangePassword) {
-      await get().refreshList();
-      await get().loadModels();
+      await Promise.all([get().refreshList(), get().loadModels()]);
     }
   },
 
@@ -137,20 +139,19 @@ export const useStore = create<StoreState>((set, get) => ({
     await client.bootstrap(token);
     const me = await client.me();
     set({ user: me.user, roles: me.principal.roles, authReady: true });
-    await get().refreshList();
-    await get().loadModels();
+    await Promise.all([get().refreshList(), get().loadModels()]);
   },
 
   logout: async () => {
     await client.logout().catch(() => {});
-    set({ user: null, roles: [], conversations: [], activeId: null, detail: null, live: {} });
+    clearCache();
+    set({ user: null, roles: [], conversations: [], activeId: null, detail: null, detailCache: {}, live: {} });
   },
 
   changePassword: async (current, next) => {
     const result = await client.changePassword(current, next);
     set({ user: result.user, roles: result.user.roles, mustChangePassword: false });
-    await get().refreshList();
-    await get().loadModels();
+    await Promise.all([get().refreshList(), get().loadModels()]);
   },
 
   refreshList: async (query) => {
@@ -159,10 +160,11 @@ export const useStore = create<StoreState>((set, get) => ({
   },
 
   select: async (id) => {
-    set({ activeId: id, detail: null, traceRunId: null });
+    const cached = id ? get().detailCache[id] : undefined;
+    set({ activeId: id, detail: cached ?? null, traceRunId: null });
     if (!id) return;
     const detail = await client.getConversation(id);
-    if (get().activeId === id) set({ detail });
+    if (get().activeId === id) set({ detail, detailCache: { ...get().detailCache, [id]: detail } });
   },
 
   refreshDetail: async () => {
@@ -176,7 +178,7 @@ export const useStore = create<StoreState>((set, get) => ({
     try {
       const detail = await client.getConversation(id);
       if (get().activeId === id) {
-        set({ detail });
+        set({ detail, detailCache: { ...get().detailCache, [id]: detail } });
         // 终态轮次的实时缓存清理
         const activeIds = new Set(
           detail.runs.filter((r) => ["queued", "running", "waiting_confirmation"].includes(r.status)).map((r) => r.id),
@@ -202,7 +204,10 @@ export const useStore = create<StoreState>((set, get) => ({
 
   deleteConversation: async (id) => {
     await client.deleteConversation(id);
-    if (get().activeId === id) set({ activeId: null, detail: null });
+    const detailCache = { ...get().detailCache };
+    delete detailCache[id];
+    if (get().activeId === id) set({ activeId: null, detail: null, detailCache });
+    else set({ detailCache });
     await get().refreshList();
   },
 
@@ -277,10 +282,16 @@ export const useStore = create<StoreState>((set, get) => ({
         set({ conversations: [event.conversation, ...rest].sort((a, b) => b.lastActiveAt - a.lastActiveAt) });
         break;
       }
-      case "conversation.deleted":
-        set({ conversations: state.conversations.filter((c) => c.id !== event.conversationId) });
+      case "conversation.deleted": {
+        const detailCache = { ...state.detailCache };
+        delete detailCache[event.conversationId];
+        set({
+          conversations: state.conversations.filter((c) => c.id !== event.conversationId),
+          detailCache,
+        });
         if (state.activeId === event.conversationId) set({ activeId: null, detail: null });
         break;
+      }
       case "message.appended":
         if (state.detail?.conversation.id === event.conversationId) {
           if (!state.detail.messages.some((m) => m.id === event.message.id)) {
@@ -374,10 +385,12 @@ export const useStore = create<StoreState>((set, get) => ({
         break;
       case "models.changed":
         set({ modelsRevision: event.revision });
+        invalidateCache(SETTINGS_KEYS.models);
         void get().loadModels();
         break;
       case "plugins.changed":
         set({ pluginsRevision: event.revision });
+        invalidateCache(SETTINGS_KEYS.plugins);
         break;
       default:
         break;

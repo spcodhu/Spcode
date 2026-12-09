@@ -13,6 +13,7 @@ import {
   Popconfirm,
   Select,
   Space,
+  Spin,
   Tag,
   Tooltip,
   Typography,
@@ -736,7 +737,9 @@ function ConversationView() {
     return (
       <main className="workspace-main">
         <WorkspaceTopbar title="加载会话" />
-        <div className="empty-inline">加载中…</div>
+        <div className="empty-inline" data-testid="detail-loading">
+          <Spin tip="加载会话中…" />
+        </div>
       </main>
     );
   }
