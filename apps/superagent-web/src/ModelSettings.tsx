@@ -4,7 +4,6 @@ import {
   Empty,
   Form,
   Input,
-  List,
   Modal,
   Pagination,
   Popconfirm,
@@ -14,7 +13,7 @@ import {
   Tag,
   Typography,
 } from "@arco-design/web-react";
-import { IconPlus, IconRefresh, IconSearch } from "@arco-design/web-react/icon";
+import { IconCloud, IconPlus, IconRefresh, IconRight, IconRobot, IconSearch } from "@arco-design/web-react/icon";
 import type {
   AddCustomModelInput,
   CatalogModel,
@@ -305,40 +304,70 @@ export function ModelSettings() {
                     title={configured ? "已配置供应商" : "未配置供应商"}
                     description={configured ? `${providers.length} 个` : "保存密钥后即可选择模型"}
                   >
-                    <List
-                      dataSource={providers}
-                      noDataElement={
+                    <div
+                      className="provider-list"
+                      data-testid={configured ? "configured-providers" : "unconfigured-providers"}
+                    >
+                      {providers.length === 0 && (
                         <Empty description={configured ? "还没有已配置密钥的供应商" : "所有目录供应商均已配置"} />
-                      }
-                      render={(provider) => (
-                        <List.Item key={provider.provider} data-testid="provider-row" data-provider={provider.provider}>
-                          <List.Item.Meta
-                            title={
-                              <Space>
-                                <Button
-                                  type="text"
-                                  data-testid="provider-open"
-                                  onClick={() => setDetail(provider.provider)}
-                                >
-                                  {provider.name}
-                                </Button>
-                                {provider.custom && <Tag size="small">自定义</Tag>}
-                              </Space>
-                            }
-                            description={`${provider.provider} · ${provider.models.length} 个模型`}
-                          />
-                          {provider.configured ? (
-                            <Switch
-                              data-testid={`provider-enabled-${provider.provider}`}
-                              checked={!disabledProviders.has(provider.provider)}
-                              onChange={(checked) => toggleProvider(provider.provider, checked)}
-                            />
-                          ) : (
-                            <Button onClick={() => setDetail(provider.provider)}>配置</Button>
-                          )}
-                        </List.Item>
                       )}
-                    />
+                      {providers.map((provider) => {
+                        const enabledCount = provider.models.filter(
+                          (model) => !disabledModels.has(modelKey(provider.provider, model.modelId)),
+                        ).length;
+                        const providerEnabled = !disabledProviders.has(provider.provider);
+                        return (
+                          <div
+                            key={provider.provider}
+                            className="provider-row"
+                            data-testid="provider-row"
+                            data-provider={provider.provider}
+                          >
+                            <span className="provider-row-glyph" aria-hidden>
+                              <IconCloud />
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="provider-open"
+                              className="provider-row-name"
+                              onClick={() => setDetail(provider.provider)}
+                            >
+                              {provider.name}
+                            </button>
+                            {provider.custom && (
+                              <Tag size="small" className="provider-row-tag">
+                                自定义
+                              </Tag>
+                            )}
+                            <span className="provider-row-meta">
+                              {provider.provider} · {provider.models.length} 个模型
+                            </span>
+                            {provider.configured && providerEnabled && (
+                              <span className="provider-row-count">已启用 {enabledCount} 个</span>
+                            )}
+                            {provider.configured ? (
+                              <Switch
+                                data-testid={`provider-enabled-${provider.provider}`}
+                                checked={providerEnabled}
+                                onChange={(checked) => toggleProvider(provider.provider, checked)}
+                              />
+                            ) : (
+                              <Button size="small" onClick={() => setDetail(provider.provider)}>
+                                配置
+                              </Button>
+                            )}
+                            <button
+                              type="button"
+                              className="provider-row-chevron"
+                              aria-label={`打开 ${provider.name}`}
+                              onClick={() => setDetail(provider.provider)}
+                            >
+                              <IconRight />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </SettingsPanel>
                 );
               })}
@@ -517,32 +546,41 @@ function ProviderDetail({
             }}
           />
         )}
-        <List
-          dataSource={filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)}
-          noDataElement={<Empty description={provider.models.length ? "没有匹配模型" : "尚未添加模型"} />}
-          render={(model) => {
+        <div className="model-list">
+          {filtered.length === 0 && <Empty description={provider.models.length ? "没有匹配模型" : "尚未添加模型"} />}
+          {filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((model) => {
             const key = modelKey(provider.provider, model.modelId);
+            const enabled = !disabledModels.has(key);
             return (
               <div key={key}>
-                <List.Item data-testid="model-row" data-model={key}>
-                  <List.Item.Meta
-                    title={
-                      <Space>
-                        <span>{model.displayName}</span>
-                        {model.source === "custom" && <Tag size="small">自定义</Tag>}
-                        {model.reasoning && (
-                          <Tag size="small" color="arcoblue">
-                            推理
-                          </Tag>
-                        )}
-                      </Space>
-                    }
-                    description={`${model.modelId} · 上下文 ${model.contextWindow} · 输出 ${model.maxTokens}`}
-                  />
-                  <Space wrap>
-                    <Button
-                      size="small"
+                <div className="model-row" data-testid="model-row" data-model={key}>
+                  <span className="model-row-glyph" aria-hidden>
+                    <IconRobot />
+                  </span>
+                  <div className="model-row-copy">
+                    <div className="model-row-title">
+                      <span className="model-row-name">{model.displayName}</span>
+                      {model.source === "custom" && (
+                        <Tag size="small" className="model-row-tag">
+                          自定义
+                        </Tag>
+                      )}
+                      {model.reasoning && (
+                        <Tag size="small" color="arcoblue" className="model-row-tag">
+                          推理
+                        </Tag>
+                      )}
+                    </div>
+                    <div className="model-row-meta">
+                      {model.modelId} · 上下文 {model.contextWindow} · 输出 {model.maxTokens}
+                    </div>
+                  </div>
+                  <div className="model-row-actions">
+                    <button
+                      type="button"
+                      className="model-row-link"
                       data-testid="model-pricing-toggle"
+                      aria-expanded={pricing?.provider === model.provider && pricing.modelId === model.modelId}
                       onClick={() =>
                         setPricing(
                           pricing?.modelId === model.modelId && pricing.provider === model.provider ? null : model,
@@ -550,12 +588,13 @@ function ProviderDetail({
                       }
                     >
                       价格
-                    </Button>
+                    </button>
                     {model.removable && (
                       <>
                         <Button
                           size="small"
                           data-testid="model-edit"
+                          aria-expanded={editing?.provider === model.provider && editing.modelId === model.modelId}
                           onClick={() =>
                             setEditing(
                               editing?.modelId === model.modelId && editing.provider === model.provider ? null : model,
@@ -583,13 +622,19 @@ function ProviderDetail({
                         </Popconfirm>
                       </>
                     )}
-                    <Switch
+                    <button
+                      type="button"
+                      role="switch"
                       data-testid="model-enabled-toggle"
-                      checked={!disabledModels.has(key)}
-                      onChange={(checked) => onToggleModels([key], checked)}
-                    />
-                  </Space>
-                </List.Item>
+                      aria-checked={enabled}
+                      aria-label={`${enabled ? "停用" : "启用"}模型 ${model.displayName}`}
+                      className={`model-toggle ${enabled ? "enabled" : ""}`}
+                      onClick={() => onToggleModels([key], !enabled)}
+                    >
+                      {enabled ? "已启用" : "已停用"}
+                    </button>
+                  </div>
+                </div>
                 {pricing?.provider === model.provider && pricing.modelId === model.modelId && (
                   <PricingEditor model={model} config={config} onSave={onSaveConfig} />
                 )}
@@ -606,8 +651,8 @@ function ProviderDetail({
                 )}
               </div>
             );
-          }}
-        />
+          })}
+        </div>
         <Pagination
           className="mt-3"
           current={page}

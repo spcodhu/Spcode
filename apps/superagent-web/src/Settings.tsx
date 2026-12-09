@@ -11,7 +11,6 @@ import {
   Form,
   Input,
   List,
-  Menu,
   Modal,
   Popconfirm,
   Select,
@@ -510,29 +509,35 @@ export function SettingsApp({ route }: { route: string }) {
           />
           <strong>系统设置</strong>
         </div>
-        <div className="settings-nav-title">工作区管理</div>
-        <Menu
-          selectedKeys={[current]}
-          onClickMenuItem={(key) => {
-            location.hash = `#/settings/${key}`;
-          }}
-        >
+        <nav className="settings-nav" aria-label="设置分区">
           {SECTIONS.map((section) => {
             const NavIcon = section.icon;
+            const active = current === section.id;
             return (
-              <Menu.Item key={section.id} data-testid={`settings-tab-${section.id}`}>
-                <span className="settings-nav-item">
-                  <NavIcon />
-                  <span>{section.label}</span>
-                </span>
-              </Menu.Item>
+              <button
+                key={section.id}
+                type="button"
+                data-testid={`settings-tab-${section.id}`}
+                aria-current={active ? "page" : undefined}
+                className={`settings-nav-button ${active ? "active" : ""}`}
+                onClick={() => {
+                  location.hash = `#/settings/${section.id}`;
+                }}
+              >
+                <NavIcon />
+                <span>{section.label}</span>
+              </button>
             );
           })}
-        </Menu>
+        </nav>
       </aside>
       <div className="settings-workspace">
         <header className="settings-topbar">
-          <span>{currentLabel}</span>
+          <span className="settings-breadcrumb">
+            <span>系统设置</span>
+            <span className="settings-breadcrumb-sep">/</span>
+            <strong>{currentLabel}</strong>
+          </span>
           <ThemeToggle />
         </header>
         <main className="settings-main">

@@ -31,6 +31,7 @@ import {
   IconFolder,
   IconMenuFold,
   IconMenuUnfold,
+  IconMore,
   IconPlus,
   IconSearch,
   IconSettings,
@@ -117,6 +118,8 @@ function Sidebar() {
   const select = useStore((state) => state.select);
   const newConversation = useStore((state) => state.newConversation);
   const refreshList = useStore((state) => state.refreshList);
+  const deleteConversation = useStore((state) => state.deleteConversation);
+  const showToast = useStore((state) => state.showToast);
   const roles = useStore((state) => state.roles);
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState(() => {
@@ -193,13 +196,21 @@ function Sidebar() {
           const preview = conversation.lastMessagePreview ?? "";
           const failed = /fail|error/i.test(conversation.status) || /失败|错误|No API key/i.test(preview);
           return (
-            <Button
+            // biome-ignore lint/a11y/useSemanticElements: 行内含嵌套按钮（菜单触发器），原生 button 不能嵌套交互元素；role+键盘事件补齐可访问性
+            <div
               key={conversation.id}
-              type="text"
+              role="button"
+              tabIndex={0}
               data-testid={`conv-item-${conversation.id}`}
               className={`conversation-button ${activeId === conversation.id ? "active" : ""}`}
               title={preview ? `${conversation.title}\n${preview}` : conversation.title}
               onClick={() => void select(conversation.id)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  void select(conversation.id);
+                }
+              }}
             >
               <span className="conversation-glyph">{conversation.title.trim().slice(0, 1) || "新"}</span>
               <span className="conversation-copy">
@@ -210,7 +221,7 @@ function Sidebar() {
                 </span>
                 <span className="conversation-preview">
                   <span>{SOURCE_LABEL[conversation.source] ?? conversation.source}</span>
-                  {!failed && preview ? ` · ${preview}` : ""}
+                  {!failed && preview ? <span className="conversation-preview-text">{` · ${preview}`}</span> : null}
                   {failed && (
                     <span className="conversation-error" title={preview} role="img" aria-label="执行失败">
                       <IconExclamationCircleFill />
@@ -218,7 +229,47 @@ function Sidebar() {
                   )}
                 </span>
               </span>
-            </Button>
+              {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: 事件隔离容器，阻止冒泡到行点击，本身不是控件 */}
+              <span className="conversation-actions" onClick={(event) => event.stopPropagation()}>
+                <Dropdown
+                  trigger="click"
+                  position="br"
+                  droplist={
+                    <Menu
+                      onClickMenuItem={(key) => {
+                        if (key !== "delete") return;
+                        Modal.confirm({
+                          title: "删除会话？",
+                          content: `「${conversation.title}」将被删除；历史与产物保留在服务器数据目录。`,
+                          okText: "删除",
+                          cancelText: "取消",
+                          okButtonProps: { status: "danger" },
+                          onOk: async () => {
+                            await deleteConversation(conversation.id);
+                            showToast("会话已删除");
+                          },
+                        });
+                      }}
+                    >
+                      <Menu.Item key="delete" data-testid={`conv-delete-${conversation.id}`}>
+                        <span className="conversation-menu-delete">
+                          <IconDelete /> 删除会话
+                        </span>
+                      </Menu.Item>
+                    </Menu>
+                  }
+                >
+                  <button
+                    type="button"
+                    className="conversation-menu-trigger"
+                    data-testid={`conv-menu-${conversation.id}`}
+                    aria-label={`会话操作：${conversation.title}`}
+                  >
+                    <IconMore />
+                  </button>
+                </Dropdown>
+              </span>
+            </div>
           );
         })}
         {!conversations.length && (
@@ -422,11 +473,24 @@ function MessageItem({ message }: { message: Message }) {
       <div className="message-row user" data-testid={`message-${message.id}`}>
         <div className="user-bubble">
           <p>{message.content.text}</p>
-          {message.content.attachments?.map((attachment) => (
-            <span key={attachment.url} className="message-attachment">
-              📎 {attachment.name}
-            </span>
-          ))}
+          {message.content.attachments?.map((attachment) =>
+            attachment.mimeType.startsWith("image/") && attachment.url ? (
+              <a
+                key={attachment.url}
+                href={attachment.url}
+                target="_blank"
+                rel="noreferrer"
+                className="message-attachment-image"
+                aria-label={`查看图片 ${attachment.name}`}
+              >
+                <img src={attachment.url} alt={attachment.name} loading="lazy" />
+              </a>
+            ) : (
+              <span key={attachment.url ?? attachment.name} className="message-attachment">
+                📎 {attachment.name}
+              </span>
+            ),
+          )}
         </div>
       </div>
     );
@@ -642,6 +706,7 @@ function Composer() {
                   size="small"
                   className="composer-select"
                   value={conversation.permissionMode}
+                  triggerProps={{ popupStyle: { minWidth: 240 } }}
                   onChange={(value) => void patchConversation(conversation.id, { permissionMode: String(value) })}
                   options={[
                     { value: "auto", label: "沙盒自动 + 外向确认" },
@@ -659,6 +724,12 @@ function Composer() {
                       : ""
                   }
                   showSearch
+                  triggerProps={{ popupStyle: { minWidth: 360, maxWidth: 520 } }}
+                  renderFormat={(option) => {
+                    const raw = String((option as { value?: unknown } | null)?.value ?? "");
+                    const found = models.find((model) => `${model.provider}/${model.modelId}` === raw);
+                    return found ? found.displayName : "默认模型";
+                  }}
                   onChange={(value) => {
                     const raw = String(value ?? "");
                     const separator = raw.indexOf("/");
