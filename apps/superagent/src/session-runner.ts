@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import type { HostCommand, HostEvent, ModelPricingOverrides, ModelRef, QuestionAnswers } from "@spcode/shared";
 import { DEFAULT_COMPACTION_SETTINGS, DEFAULT_SANDBOX_SETTINGS } from "@spcode/shared";
 import type { ConversationPermissionMode } from "@spcode/shared/superagent";
+import type { SuperAgentPluginSnapshot } from "@spcode/shared/superagent-plugin";
 import { sessionEnvironment } from "./env.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -33,6 +34,7 @@ export interface SessionStartInput {
   /** 控制面配置快照；revision 不同则不得复用旧子进程 */
   configRevision: number;
   modelPricing: ModelPricingOverrides;
+  pluginSnapshot: SuperAgentPluginSnapshot;
   homeDir: string;
   logFile: string;
 }
@@ -94,6 +96,7 @@ export class NodeSessionRunner implements SessionRunner {
       env: sessionEnvironment({
         SPCODE_HOME: input.homeDir,
         SPCODE_SUPERAGENT_CONVERSATION: input.conversationId,
+        SPCODE_SUPERAGENT_PLUGIN_SNAPSHOT: JSON.stringify(input.pluginSnapshot),
         ...this.extraEnv,
       }),
       stdio: ["ignore", "pipe", "pipe", "ipc"],
@@ -316,6 +319,8 @@ export class NodeSessionRunner implements SessionRunner {
         turnReject?.(error instanceof Error ? error : new Error(String(error)));
         handlers.onExit({ code: null, signal: null, unexpected: true });
       });
+      // 插件/会话初始化失败也必须回收子进程，不能把 ready 前的失败变成孤儿进程。
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
     });
 
     return { handle, started };

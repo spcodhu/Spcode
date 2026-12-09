@@ -97,7 +97,7 @@ export function estimateContextBreakdown(session: AgentSession, settings?: Setti
   const branch = manager.getBranch();
   let providerInput = unknown();
   // After a compaction there is no trustworthy provider total until a new successful response.
-  for (const entry of branch.toReversed()) {
+  for (const entry of [...branch].reverse()) {
     if (entry.type === "compaction") break;
     if (entry.type !== "message" || entry.message.role !== "assistant") continue;
     const message = entry.message;

@@ -9,7 +9,14 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { getSupportedThinkingLevels, type Model } from "@earendil-works/pi-ai";
-import type { AgentSession, AgentSessionEvent, ModelRuntime, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentSession,
+  AgentSessionEvent,
+  ExtensionError,
+  ExtensionUIContext,
+  ModelRuntime,
+  ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { createAgentSession, SessionManager, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import type {
   AdvancedSearchConfig,
@@ -40,6 +47,7 @@ import { isAdvancedSearchReady } from "@spcode/shared/advanced-search";
 import { getLocale } from "@spcode/shared/i18n";
 import { isImageGenReady } from "@spcode/shared/image-gen";
 import { resolveSpcodeHome } from "@spcode/shared/node";
+import type { SuperAgentPluginSnapshot } from "@spcode/shared/superagent-plugin";
 import { estimateContextBreakdown, installContextBudgetObserver } from "./context-budget.js";
 import { createContextEvidence } from "./context-evidence.js";
 import { installSessionContextPolicy } from "./context-policy.js";
@@ -57,6 +65,7 @@ import {
   PLAN_MODE_ON_MESSAGE,
   PLAN_MODE_TOOLS,
 } from "./plan-mode.js";
+import { createSuperAgentPluginGuard } from "./plugin-contract.js";
 import { RunGuard } from "./run-guard.js";
 import { createSandboxedBashTool } from "./sandbox/bash-tool.js";
 import { createGuardedFsTools, type FsGuardPolicy } from "./sandbox/fs-guard.js";
@@ -249,6 +258,11 @@ export interface SessionControllerOptions {
   getWebFetchConfig?: () => WebFetchConfig | null;
   /** 沙盒设置（主进程设置页下发，实时读取；enabled 且平台可用时 bash 走 OS 级沙盒） */
   getSandboxSettings?: () => SandboxSettings;
+  /** Super-agent 管理员批准的不可变插件快照；缺省保持桌面端原生资源发现 */
+  pluginSnapshot?: SuperAgentPluginSnapshot;
+  /** Web/IM 扩展提问桥；缺省时插件处于无 UI 模式 */
+  extensionUi?: ExtensionUIContext;
+  onPluginError?: (error: ExtensionError) => void;
   /** MCP 工具表快照（评审 R3-F3；会话创建时取，mcp__server__tool 经权限网关） */
   getMcpTools?: () => ToolDefinition[];
   /**
@@ -406,6 +420,16 @@ You are executing inside an isolated worktree under an approved control-plane wo
           ...(workerBlock ? [workerBlock] : []),
           ...(memoryBlock ? [memoryBlock] : []),
         ],
+        ...(opts.pluginSnapshot
+          ? {
+              noExtensions: true,
+              noSkills: true,
+              noPromptTemplates: true,
+              noThemes: true,
+              additionalExtensionPaths: opts.pluginSnapshot.packages.map((record) => record.path),
+              extensionsOverride: createSuperAgentPluginGuard(opts.pluginSnapshot),
+            }
+          : {}),
       },
       {
         sessionId: opts.sessionId,
@@ -425,6 +449,16 @@ You are executing inside an isolated worktree under an approved control-plane wo
       },
     );
     await resourceLoader.reload();
+    if (opts.pluginSnapshot) {
+      const loaded = resourceLoader.getExtensions();
+      for (const path of loaded.errors) {
+        opts.onPluginError?.({ extensionPath: path.path, event: "load", error: path.error });
+      }
+      if (loaded.errors.length) {
+        const detail = loaded.errors.map((error) => `${error.path}: ${error.error}`).join("\n");
+        throw new Error(`插件快照加载失败：\n${detail}`);
+      }
+    }
 
     const mcpTools = opts.getMcpTools?.() ?? [];
     const baseTools =
@@ -471,7 +505,7 @@ You are executing inside an isolated worktree under an approved control-plane wo
       createEvidenceTool: (refs) => evidence.readTool(refs),
       publishEvidence: (taskId, entries) => evidence.publishTask(taskId, entries),
     });
-    const { session } = await createAgentSession({
+    const { session, extensionsResult } = await createAgentSession({
       cwd,
       agentDir: opts.agentDir,
       modelRuntime: opts.modelRuntime,
@@ -528,6 +562,14 @@ You are executing inside an isolated worktree under an approved control-plane wo
       ],
     });
     sessionHolder = session;
+    if (opts.pluginSnapshot) {
+      await session.bindExtensions({
+        mode: "rpc",
+        ...(opts.extensionUi ? { uiContext: opts.extensionUi } : {}),
+        ...(opts.onPluginError ? { onError: opts.onPluginError } : {}),
+      });
+      if (extensionsResult.errors.length) throw new Error("插件绑定失败");
+    }
     installLanguagePolicy(session.agent);
     installSubagentPolicy(session.agent, () => opts.getSubagentMode?.() ?? DEFAULT_SUBAGENT_MODE);
     installSessionContextPolicy(session.agent, () => ({

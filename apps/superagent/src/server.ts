@@ -30,6 +30,7 @@ import type { ConfigCenter, IntegrationSecretPatch } from "./config-center.js";
 import type { ConversationService } from "./conversations.js";
 import { FeishuApiError, type FeishuChatMember, type FeishuChatOption } from "./integrations/feishu/api.js";
 import { isModelMutation, type PiModelService } from "./model-service.js";
+import type { PluginManager } from "./plugin-manager.js";
 import {
   assertPublicOptions,
   isPublicDeployment,
@@ -84,6 +85,7 @@ export interface ServerOptions {
   accounts: AccountAuthService;
   deviceAuth: AuthService | null;
   models: PiModelService;
+  plugins: PluginManager;
   logSink: LogSink;
   workbenchDir: string;
   dataDir: string;
@@ -563,7 +565,7 @@ export class SuperAgentServer {
     response: ServerResponse,
     actor: string,
   ): Promise<void> {
-    const { store, accounts, config, configCenter, models, trace, service, logSink } = this.options;
+    const { store, accounts, config, configCenter, models, plugins, trace, service, logSink } = this.options;
 
     if (pathname === "/api/v1/admin/users" && method === "GET") {
       return json(response, 200, { users: accounts.listUsers() });
@@ -663,6 +665,63 @@ export class SuperAgentServer {
           });
         }
         return json(response, 200, result);
+      } catch (error) {
+        return json(response, 400, { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    if (pathname === "/api/v1/admin/plugins" && method === "GET") {
+      return json(response, 200, { plugins: plugins.list(), snapshot: plugins.snapshot() });
+    }
+    if (pathname === "/api/v1/admin/plugins/install" && method === "POST") {
+      const body = (await readBody(request)) as { source?: unknown };
+      if (typeof body.source !== "string" || !body.source.trim() || body.source.length > 4096) {
+        return json(response, 400, { error: "插件来源不能为空且最长 4096 字符" });
+      }
+      try {
+        const record = await plugins.install(body.source);
+        store.appendAudit(actor, "plugin.installed", {
+          pluginId: record.id,
+          version: record.version,
+          digest: record.digest,
+        });
+        return json(response, 201, { plugin: record, snapshot: plugins.snapshot() });
+      } catch (error) {
+        return json(response, 400, { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    if (pathname === "/api/v1/admin/plugins/order" && method === "POST") {
+      const body = (await readBody(request)) as { ids?: unknown };
+      if (!Array.isArray(body.ids) || body.ids.some((id) => typeof id !== "string")) {
+        return json(response, 400, { error: "ids 必须是插件 ID 数组" });
+      }
+      try {
+        await plugins.setOrder(body.ids);
+        store.appendAudit(actor, "plugin.reordered", { ids: body.ids });
+        return json(response, 200, { plugins: plugins.list(), snapshot: plugins.snapshot() });
+      } catch (error) {
+        return json(response, 400, { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    const pluginEnableMatch = pathname.match(/^\/api\/v1\/admin\/plugins\/([^/]+)\/enable$/);
+    if (pluginEnableMatch && method === "POST") {
+      const body = (await readBody(request)) as { enabled?: unknown };
+      if (typeof body.enabled !== "boolean") return json(response, 400, { error: "enabled 必须是布尔值" });
+      try {
+        const id = decodeURIComponent(pluginEnableMatch[1]!);
+        const record = await plugins.setEnabled(id, body.enabled);
+        store.appendAudit(actor, body.enabled ? "plugin.enabled" : "plugin.disabled", { pluginId: id });
+        return json(response, 200, { plugin: record, snapshot: plugins.snapshot() });
+      } catch (error) {
+        return json(response, 400, { error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    const pluginRemoveMatch = pathname.match(/^\/api\/v1\/admin\/plugins\/([^/]+)\/remove$/);
+    if (pluginRemoveMatch && method === "POST") {
+      try {
+        const id = decodeURIComponent(pluginRemoveMatch[1]!);
+        await plugins.remove(id);
+        store.appendAudit(actor, "plugin.removed", { pluginId: id });
+        return json(response, 200, { plugins: plugins.list(), snapshot: plugins.snapshot() });
       } catch (error) {
         return json(response, 400, { error: error instanceof Error ? error.message : String(error) });
       }

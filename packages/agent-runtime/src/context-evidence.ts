@@ -95,7 +95,7 @@ function provenanceOf(entries: readonly SessionEntry[], entry: ToolEntry, text: 
       ),
   );
   if (!hasCall) return null;
-  for (const item of path.toReversed()) {
+  for (const item of [...path].reverse()) {
     if (item.type !== "custom" || item.customType !== EVIDENCE_PROVENANCE_TYPE) continue;
     const proof = item.data as Provenance | undefined;
     if (

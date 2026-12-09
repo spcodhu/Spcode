@@ -1,0 +1,17 @@
+{
+  "name": "@spcode/override-plugin",
+  "version": "1.0.0",
+  "pi": {
+    "extensions": [
+      "./index.js"
+    ]
+  },
+  "spcode": {
+    "superagent": {
+      "apiVersion": 1,
+      "capabilities": [
+        "tools"
+      ]
+    }
+  }
+}

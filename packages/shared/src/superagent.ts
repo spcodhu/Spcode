@@ -354,6 +354,7 @@ export type SuperAgentEvent =
     }
   | { type: "artifact.registered"; conversationId: string; artifacts: Artifact[] }
   | { type: "models.changed"; revision: number }
+  | { type: "plugins.changed"; revision: number }
   | { type: "health.changed"; health: Record<string, unknown> };
 
 // ---------------------------------------------------------------------------

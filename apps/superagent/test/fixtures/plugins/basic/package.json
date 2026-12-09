@@ -1,0 +1,21 @@
+{
+  "name": "@spcode/e2e-plugin",
+  "version": "1.0.0",
+  "description": "Super-agent controlled loading fixture",
+  "pi": {
+    "extensions": [
+      "./index.js"
+    ]
+  },
+  "spcode": {
+    "superagent": {
+      "apiVersion": 1,
+      "displayName": "E2E 受控插件",
+      "description": "注册一个只读示例工具和附加系统 section",
+      "capabilities": [
+        "tools",
+        "context.append"
+      ]
+    }
+  }
+}

@@ -28,6 +28,7 @@ import type {
   SuperAgentConfig,
   SuperAgentEvent,
 } from "@spcode/shared/superagent";
+import { EMPTY_SUPERAGENT_PLUGIN_SNAPSHOT, type SuperAgentPluginSnapshot } from "@spcode/shared/superagent-plugin";
 import {
   assertConversationOperable,
   deriveConversationStatus,
@@ -63,6 +64,8 @@ export interface ServiceDeps {
   runner: SessionRunner;
   /** 控制面用实时 Pi 目录解析模型；测试缺省时只按启停配置判断 */
   resolveModel?: (requested: ModelRef | null, explicit: boolean) => Promise<ModelRef | null>;
+  plugins?: () => SuperAgentPluginSnapshot;
+  onPluginDiagnostic?: (error: { extensionPath: string; event: string; error: string; stack?: string }) => void;
   emit?: (event: SuperAgentEvent) => void;
   hooks?: ServiceHooks;
   getGithubToken?: () => string | undefined;
@@ -214,6 +217,17 @@ export class ConversationService {
     if (isModelEnabled(candidate, config.disabledProviders, config.disabledModels)) return candidate;
     if (explicit && requested) throw new Error("所选模型不存在或已停用，请重新选择");
     return null;
+  }
+
+  /** 插件启停/顺序/版本变化：旧轮次继续，空闲/下一轮子进程使用新快照。 */
+  notePluginConfigChanged(): number {
+    this.configRevision += 1;
+    for (const [conversationId, entry] of [...this.children]) {
+      const running = this.store.activeRuns(conversationId).some((run) => run.status !== "queued");
+      if (!running) void this.retireChild(conversationId, entry);
+    }
+    this.emit({ type: "plugins.changed", revision: this.configRevision });
+    return this.configRevision;
   }
 
   /** 模型目录或凭证变化：旧轮次继续，空闲/下一轮子进程使用新快照。 */
@@ -532,6 +546,7 @@ export class ConversationService {
       ? { provider: conversation.modelProvider!, modelId: conversation.modelId! }
       : null;
     const model = await this.resolveModelSelection(requested, explicit);
+    const pluginSnapshot = this.deps.plugins?.() ?? EMPTY_SUPERAGENT_PLUGIN_SNAPSHOT;
     const spawnSpan = this.trace.startSpan({
       traceId: runId,
       stage: "child.spawn",
@@ -543,6 +558,8 @@ export class ConversationService {
         model,
         permissionMode: conversation.permissionMode,
         configRevision: this.configRevision,
+        pluginRevision: pluginSnapshot.revision,
+        pluginIds: pluginSnapshot.packages.map((record) => `${record.id}@${record.version}`),
       },
     });
     const token = {};
@@ -556,6 +573,7 @@ export class ConversationService {
         maxTurns: config.maxTurns,
         configRevision: this.configRevision,
         modelPricing: config.modelPricing,
+        pluginSnapshot,
         homeDir: this.deps.dataDir,
         logFile: join(this.deps.dataDir, "logs", `child-${conversation.id}.log`),
       },
@@ -647,6 +665,31 @@ export class ConversationService {
             });
           }
         }
+        break;
+      }
+      case "plugin.activity": {
+        this.trace.emit({
+          traceId: runId ?? conversationId,
+          stage: "plugin.activity",
+          event: String(event.activity.type ?? "event"),
+          conversationId,
+          ...(runId ? { runId } : {}),
+          data: event.activity,
+        });
+        if (runId) this.emit({ type: "run.activity", conversationId, runId, event: event.activity });
+        break;
+      }
+      case "plugin.diagnostic": {
+        this.deps.onPluginDiagnostic?.(event.error);
+        this.trace.emit({
+          traceId: runId ?? conversationId,
+          stage: "plugin.diagnostic",
+          event: event.error.event,
+          level: "warn",
+          conversationId,
+          ...(runId ? { runId } : {}),
+          data: { extensionPath: event.error.extensionPath, error: event.error.error },
+        });
         break;
       }
       case "session.renamed": {

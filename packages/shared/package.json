@@ -23,7 +23,8 @@
     "./context": "./src/context.ts",
     "./logger": "./src/logger.ts",
     "./control-client": "./src/control-client.ts",
-    "./superagent": "./src/superagent.ts"
+    "./superagent": "./src/superagent.ts",
+    "./superagent-plugin": "./src/superagent-plugin.ts"
   },
   "dependencies": {
     "i18next": "^26.5.5",

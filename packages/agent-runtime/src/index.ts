@@ -46,6 +46,7 @@ import {
 import { getLocale, i18n, setLocale } from "@spcode/shared/i18n";
 import { isImageGenReady } from "@spcode/shared/image-gen";
 import { resolveSpcodeHome, writeJsonFileAtomic } from "@spcode/shared/node";
+import type { SuperAgentPluginSnapshot } from "@spcode/shared/superagent-plugin";
 import { exportSessionContext } from "./export-context.js";
 import { HibernationManager } from "./hibernation.js";
 import { getMcpManager } from "./mcp.js";
@@ -67,6 +68,7 @@ import {
 } from "./model-overlay.js";
 import { configureNetworkProxy } from "./network-proxy.js";
 import { createSpcodeSettingsManager } from "./pi-session-config.js";
+import { createSuperAgentExtensionUi } from "./plugin-ui.js";
 import { getSandboxService } from "./sandbox/manager.js";
 import { SessionController } from "./session-controller.js";
 import { getOrCreateOpenedController } from "./session-open.js";
@@ -93,6 +95,7 @@ function respond(id: string, success: boolean, data?: unknown, error?: string): 
 
 const SPCODE_HOME = resolveSpcodeHome();
 const AGENT_DIR = join(SPCODE_HOME, "agent");
+const SUPERAGENT_PLUGIN_SNAPSHOT = readPluginSnapshot(process.env.SPCODE_SUPERAGENT_PLUGIN_SNAPSHOT);
 const WORKER_ROLE: "plan" | "execute" | "respond" | null =
   process.env.SPCODE_WORKER_ROLE === "plan" ||
   process.env.SPCODE_WORKER_ROLE === "execute" ||
@@ -259,6 +262,20 @@ async function persistApiKey(rt: ModelRuntime, provider: string, apiKey: string)
 function getMemoryStore(): MemoryStore {
   if (!memoryStore) memoryStore = new MemoryStore(SPCODE_HOME);
   return memoryStore;
+}
+
+function readPluginSnapshot(raw: string | undefined): SuperAgentPluginSnapshot | undefined {
+  if (!raw) return undefined;
+  const parsed = JSON.parse(raw) as SuperAgentPluginSnapshot;
+  if (!Number.isSafeInteger(parsed.revision) || !Array.isArray(parsed.packages)) {
+    throw new Error("Super-agent 插件快照格式无效");
+  }
+  for (const record of parsed.packages) {
+    if (!record.id || !record.version || !record.path || !record.digest || !Array.isArray(record.capabilities)) {
+      throw new Error("Super-agent 插件包快照格式无效");
+    }
+  }
+  return parsed;
 }
 
 function toModelInfo(m: {
@@ -474,6 +491,17 @@ async function createController(params: {
     planMode: params.planMode,
     permissionMode: params.permissionMode,
     noTitleAutomation: params.noTitleAutomation || WORKER_ROLE !== null,
+    ...(SUPERAGENT_PLUGIN_SNAPSHOT
+      ? {
+          pluginSnapshot: SUPERAGENT_PLUGIN_SNAPSHOT,
+          extensionUi: createSuperAgentExtensionUi({
+            sessionId: params.sessionId,
+            askQuestion,
+            emit: (activity) => emit({ type: "plugin.activity", sessionId: params.sessionId, activity }),
+          }),
+          onPluginError: (error) => emit({ type: "plugin.diagnostic", sessionId: params.sessionId, error }),
+        }
+      : {}),
     ...(WORKER_ROLE
       ? {
           worker: {

@@ -18,6 +18,7 @@ import type {
   SuperAgentEvent,
   TraceSpan,
 } from "./superagent.js";
+import type { SuperAgentPluginRecord, SuperAgentPluginSnapshot } from "./superagent-plugin.js";
 
 export class ControlApiError extends Error {
   constructor(
@@ -249,6 +250,31 @@ export class ControlClient {
 
   adminModels<T = unknown>(input: unknown): Promise<T> {
     return this.request("POST", "/api/v1/admin/models", input);
+  }
+
+  adminPlugins(): Promise<{ plugins: SuperAgentPluginRecord[]; snapshot: SuperAgentPluginSnapshot }> {
+    return this.request("GET", "/api/v1/admin/plugins");
+  }
+
+  adminInstallPlugin(source: string): Promise<{ plugin: SuperAgentPluginRecord; snapshot: SuperAgentPluginSnapshot }> {
+    return this.request("POST", "/api/v1/admin/plugins/install", { source });
+  }
+
+  adminSetPluginEnabled(
+    id: string,
+    enabled: boolean,
+  ): Promise<{ plugin: SuperAgentPluginRecord; snapshot: SuperAgentPluginSnapshot }> {
+    return this.request("POST", `/api/v1/admin/plugins/${encodeURIComponent(id)}/enable`, { enabled });
+  }
+
+  adminRemovePlugin(id: string): Promise<{ plugins: SuperAgentPluginRecord[]; snapshot: SuperAgentPluginSnapshot }> {
+    return this.request("POST", `/api/v1/admin/plugins/${encodeURIComponent(id)}/remove`);
+  }
+
+  adminSetPluginOrder(
+    ids: string[],
+  ): Promise<{ plugins: SuperAgentPluginRecord[]; snapshot: SuperAgentPluginSnapshot }> {
+    return this.request("POST", "/api/v1/admin/plugins/order", { ids });
   }
 
   adminHealth(): Promise<Record<string, unknown>> {

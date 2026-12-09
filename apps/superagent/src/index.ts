@@ -23,6 +23,7 @@ import { ImGateway } from "./im-gateway.js";
 import type { FeishuInboundMessage } from "./integrations/feishu/api.js";
 import { FakeFeishu } from "./integrations/feishu/fake-api.js";
 import { PiModelService } from "./model-service.js";
+import { PluginManager } from "./plugin-manager.js";
 import { SuperAgentServer } from "./server.js";
 import { NodeSessionRunner } from "./session-runner.js";
 import { SuperAgentStore } from "./store.js";
@@ -118,13 +119,24 @@ async function main(): Promise<void> {
 
   let server: SuperAgentServer;
   let gateway: ImGateway;
+  let service: ConversationService;
+  const plugins = new PluginManager({
+    baseDir,
+    store,
+    onChange: () => service.notePluginConfigChanged(),
+  });
   const fakeFeishu = process.env.SPCODE_FAKE_FEISHU === "1" ? new FakeFeishu() : null;
-  const service = new ConversationService({
+  service = new ConversationService({
     store,
     trace,
     config: () => config.get(),
     dataDir: baseDir,
     runner,
+    plugins: () => plugins.snapshot(),
+    onPluginDiagnostic: (error) => {
+      const record = plugins.list().find((candidate) => error.extensionPath.startsWith(candidate.path));
+      if (record) plugins.reportError(record.id, error.error);
+    },
     resolveModel: async (requested, explicit) => {
       const current = config.get();
       const available = filterEnabledModels(
@@ -180,6 +192,7 @@ async function main(): Promise<void> {
     accounts,
     deviceAuth,
     models,
+    plugins,
     logSink,
     workbenchDir: process.env.SPCODE_WORKBENCH_DIR ?? resolve(here, "../../superagent-web/dist"),
     dataDir: baseDir,

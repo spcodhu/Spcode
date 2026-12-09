@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { LogSink } from "@spcode/shared/logger";
 import { DEFAULT_SUPERAGENT_CONFIG, type SuperAgentEvent } from "@spcode/shared/superagent";
 import { afterAll, describe, expect, it } from "vitest";
@@ -13,6 +13,7 @@ import { FakeSessionRunner } from "../src/fake-runner.js";
 import { FeishuApiError } from "../src/integrations/feishu/api.js";
 import { FakeFeishu } from "../src/integrations/feishu/fake-api.js";
 import type { PiModelService } from "../src/model-service.js";
+import { PluginManager } from "../src/plugin-manager.js";
 import { SuperAgentServer } from "../src/server.js";
 import { SuperAgentStore } from "../src/store.js";
 import { TraceRecorder } from "../src/trace.js";
@@ -22,7 +23,9 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 let counter = 0;
 
-async function makeServer(options: { publicMode?: boolean; tls?: boolean; feishu?: boolean } = {}) {
+async function makeServer(
+  options: { publicMode?: boolean; tls?: boolean; feishu?: boolean; realPlugins?: boolean } = {},
+) {
   const name = `srv_${counter++}`;
   const dataDir = join(dir, name);
   mkdirSync(dataDir, { recursive: true });
@@ -82,6 +85,12 @@ async function makeServer(options: { publicMode?: boolean; tls?: boolean; feishu
     : undefined;
   let restarted = 0;
   const feishu = options.feishu ? new FakeFeishu() : null;
+  const plugins = options.realPlugins
+    ? new PluginManager({ baseDir: dataDir, store, onChange: () => service.notePluginConfigChanged() })
+    : ({
+        list: () => [],
+        snapshot: () => ({ revision: 0, packages: [] }),
+      } as unknown as PluginManager);
   server = new SuperAgentServer({
     store,
     service,
@@ -91,6 +100,7 @@ async function makeServer(options: { publicMode?: boolean; tls?: boolean; feishu
     accounts,
     deviceAuth,
     models,
+    plugins,
     logSink: new LogSink({ ringSize: 100, terminal: false }),
     workbenchDir,
     dataDir,
@@ -130,6 +140,7 @@ async function makeServer(options: { publicMode?: boolean; tls?: boolean; feishu
     events,
     dataDir,
     modelCommands,
+    plugins,
     restarted: () => restarted,
     async cleanup() {
       await server.stop();
@@ -451,6 +462,42 @@ describe("model administration", () => {
     expect(JSON.stringify(added.body)).not.toContain("not-in-response");
     expect(h.events.some((event) => event.type === "models.changed" && event.revision === 2)).toBe(true);
     expect(h.modelCommands.some((input) => (input as { type?: string }).type === "models.addProvider")).toBe(true);
+    await h.cleanup();
+  });
+});
+
+describe("plugin administration", () => {
+  it("installs, enables, orders and removes a trusted local Pi package", async () => {
+    const h = await makeServer({ realPlugins: true });
+    const bootstrap = await call(h.base, "POST", "/api/v1/auth/bootstrap", { body: { token: h.deviceToken } });
+    const cookie = cookieOf(bootstrap.headers);
+    expect((await call(h.base, "GET", "/api/v1/admin/plugins", { cookie })).body.plugins).toEqual([]);
+    const installed = await call(h.base, "POST", "/api/v1/admin/plugins/install", {
+      body: { source: resolve("test/fixtures/plugins/basic") },
+      cookie,
+    });
+    expect(installed.status).toBe(201);
+    expect(installed.body.plugin.id).toBe("@spcode/e2e-plugin");
+    expect(installed.body.plugin.enabled).toBe(false);
+    const enabled = await call(h.base, "POST", "/api/v1/admin/plugins/%40spcode%2Fe2e-plugin/enable", {
+      body: { enabled: true },
+      cookie,
+    });
+    expect(enabled.status).toBe(200);
+    expect(enabled.body.snapshot.packages).toHaveLength(1);
+    expect(h.events.some((event) => event.type === "plugins.changed")).toBe(true);
+    const ordered = await call(h.base, "POST", "/api/v1/admin/plugins/order", {
+      body: { ids: ["@spcode/e2e-plugin"] },
+      cookie,
+    });
+    expect(ordered.status).toBe(200);
+    const removed = await call(h.base, "POST", "/api/v1/admin/plugins/%40spcode%2Fe2e-plugin/remove", {
+      body: {},
+      cookie,
+    });
+    expect(removed.status).toBe(200);
+    expect(removed.body.plugins).toEqual([]);
+    expect(removed.body.snapshot.packages).toEqual([]);
     await h.cleanup();
   });
 });
