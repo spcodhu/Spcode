@@ -1,9 +1,9 @@
 /**
- * 飞书 IM Gateway：授权群 @ 与授权私聊 → 会话引擎；受理/结果/确认卡经 Outbox 可靠投递。
+ * 飞书 IM Gateway：授权群 @ 与授权私聊 → 会话引擎；回复/确认卡经 Outbox 可靠投递。
  *
  * - Gate 确定性授权（移植 isAuthorizedSource 语义）；未授权消息落 im_events 供一键加白。
  * - 会话映射：普通群共享一个会话，话题群按 threadId 独立，私聊按 operator 持久。
- * - 每轮最多两条 IM 消息（口语化受理 + 结果）；确认/提问另发卡并更新终态。
+ * - 普通聊天只回一条文本；首次工具调用才进入任务模式，发送受理回执与结果卡。
  * - 全链 trace：im.inbound/im.gate/im.dedup 落 im_<eventId>，受理之后落轮次 trace。
  */
 
@@ -36,8 +36,6 @@ export interface ImGatewayDeps {
   service: ConversationService;
   config: () => SuperAgentConfig;
   configCenter: ConfigCenter;
-  /** 口语化受理生成（assistant.compose）；失败回退模板 */
-  compose?: (instruction: string) => Promise<string | null>;
   apiFactory?: (config: { appId: string; appSecret: string; botOpenId: string }) => Promise<FeishuApi>;
   now?: () => number;
 }
@@ -50,6 +48,10 @@ export class ImGateway {
   private starting = false;
   /** 会话 → 最近触发消息：结果/确认卡回复到原消息（话题内聚） */
   private readonly lastTrigger = new Map<string, string>();
+  /** 轮次 → 飞书触发消息：排队时也不会把受理/结果回复到后一条消息。 */
+  private readonly runTriggers = new Map<string, { chatId: string; replyTo: string }>();
+  /** 已进入任务模式的轮次：受理回执每轮最多一次。 */
+  private readonly acknowledgedRuns = new Set<string>();
 
   constructor(private readonly deps: ImGatewayDeps) {}
 
@@ -306,7 +308,6 @@ export class ImGateway {
     const promptText =
       target.source === "feishu_group" ? prefixGroupMessage(promptBase, message.operatorOpenId) : promptBase;
     this.lastTrigger.set(conversation.id, message.messageId);
-    const queued = this.deps.store.activeRuns(conversation.id).length > 0;
     const { run } = this.deps.service.sendMessage(
       conversation.id,
       { text: promptText, ...(attachments.length ? { attachments } : {}) },
@@ -315,6 +316,7 @@ export class ImGateway {
         operatorOpenId: message.operatorOpenId,
       },
     );
+    this.runTriggers.set(run.id, { chatId: message.chatId, replyTo: message.messageId });
     this.deps.store.upsertTraceIndex({
       runId: run.id,
       conversationId: conversation.id,
@@ -337,25 +339,6 @@ export class ImGateway {
         imTraceId,
         text: displayText,
       },
-    });
-
-    // 口语化受理（模型生成，8s 超时回退模板）
-    let accepted: string | null = null;
-    if (this.deps.compose) {
-      accepted = await Promise.race([
-        this.deps
-          .compose(
-            `同事刚在飞书发来消息：「${displayText.slice(0, 200)}」。${queued ? "你正在忙上一条，这条会排队。" : ""}用一句简短、自然、口语化的中文回复表示收到并会处理，不要引号、不要 Markdown、不要提内部 ID 或术语。`,
-          )
-          .catch(() => null),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
-      ]);
-    }
-    this.enqueue("ack", conversation.id, {
-      chatId: message.chatId,
-      replyTo: message.messageId,
-      text: accepted?.trim() || fallbackAcceptedText(queued),
-      traceId: run.id,
     });
   }
 
@@ -407,11 +390,25 @@ export class ImGateway {
   // 服务钩子 → IM 投递
   // -------------------------------------------------------------------------
 
+  /** 只有真实执行行为出现后才发受理回执，普通聊天不产生中间态。 */
+  sendTaskAccepted(runId: string, conversation: Conversation): void {
+    if (conversation.source === "web" || this.acknowledgedRuns.has(runId)) return;
+    this.acknowledgedRuns.add(runId);
+    const trigger = this.runTriggers.get(runId);
+    this.enqueue("ack", conversation.id, {
+      chatId: trigger?.chatId ?? conversation.sourceKey.split(":")[0],
+      replyTo: trigger?.replyTo ?? this.lastTrigger.get(conversation.id),
+      text: fallbackAcceptedText(false),
+      traceId: runId,
+    });
+  }
+
   sendConfirmationCard(confirmation: Confirmation, conversation: Conversation): void {
     if (conversation.source === "web") return;
+    this.sendTaskAccepted(confirmation.runId, conversation);
     this.enqueue(confirmation.kind === "question" ? "question" : "confirmation", conversation.id, {
       chatId: conversation.sourceKey.split(":")[0],
-      replyTo: this.lastTrigger.get(conversation.id),
+      replyTo: this.runTriggers.get(confirmation.runId)?.replyTo ?? this.lastTrigger.get(conversation.id),
       confirmationId: confirmation.id,
       toolName: confirmation.payload.toolName,
       risk: confirmation.payload.risk,
@@ -438,23 +435,40 @@ export class ImGateway {
   sendResult(run: Run, conversation: Conversation, outcome: RunOutcome): void {
     if (conversation.source === "web") return;
     if (outcome.status === "cancelled") return;
-    const config = this.deps.config();
-    const links = outcome.artifacts
-      .map((artifact) => {
-        const link = createShareLink(this.deps.store, artifact.id, config.shareTtlHours);
-        return link ? { name: artifact.name, url: `${config.publicUrl || ""}/api/v1/share/${link.token}` } : null;
-      })
-      .filter((link): link is { name: string; url: string } => link !== null);
-    const detailUrl = config.publicUrl ? `${config.publicUrl}/?conversation=${conversation.id}` : undefined;
-    this.enqueue("result", conversation.id, {
-      chatId: conversation.sourceKey.split(":")[0],
-      replyTo: this.lastTrigger.get(conversation.id),
-      status: outcome.status,
-      text: outcome.status === "failed" ? `执行失败：${outcome.error ?? "未知错误"}` : outcome.text,
-      links,
-      ...(detailUrl ? { detailUrl } : {}),
-      traceId: run.id,
-    });
+    const trigger = this.runTriggers.get(run.id);
+    const chatId = trigger?.chatId ?? conversation.sourceKey.split(":")[0];
+    const replyTo = trigger?.replyTo ?? this.lastTrigger.get(conversation.id);
+    const taskRun = this.acknowledgedRuns.has(run.id) || outcome.toolCount > 0 || outcome.artifacts.length > 0;
+    const text = outcome.status === "failed" ? `执行失败：${outcome.error ?? "未知错误"}` : outcome.text;
+
+    if (!taskRun) {
+      this.enqueue("notice", conversation.id, {
+        chatId,
+        replyTo,
+        text: text.trim() || "已完成。",
+        traceId: run.id,
+      });
+    } else {
+      const config = this.deps.config();
+      const links = outcome.artifacts
+        .map((artifact) => {
+          const link = createShareLink(this.deps.store, artifact.id, config.shareTtlHours);
+          return link ? { name: artifact.name, url: `${config.publicUrl || ""}/api/v1/share/${link.token}` } : null;
+        })
+        .filter((link): link is { name: string; url: string } => link !== null);
+      const detailUrl = config.publicUrl ? `${config.publicUrl}/?conversation=${conversation.id}` : undefined;
+      this.enqueue("result", conversation.id, {
+        chatId,
+        replyTo,
+        status: outcome.status,
+        text,
+        links,
+        ...(detailUrl ? { detailUrl } : {}),
+        traceId: run.id,
+      });
+    }
+    this.runTriggers.delete(run.id);
+    this.acknowledgedRuns.delete(run.id);
   }
 
   private enqueue(kind: OutboxKind, conversationId: string, payload: Record<string, unknown>): void {

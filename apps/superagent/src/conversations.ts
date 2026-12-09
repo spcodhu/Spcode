@@ -45,12 +45,16 @@ import { cloneRepo, ensureWorkspace, saveUploads, scanOutbox } from "./workspace
 export interface RunOutcome {
   status: RunStatus;
   text: string;
+  /** 本轮真实工具调用次数；IM 据此区分普通聊天与执行任务。 */
+  toolCount: number;
   artifacts: Artifact[];
   error?: string;
   usage?: RunUsage | null;
 }
 
 export interface ServiceHooks {
+  /** 首次真实工具调用：IM 到此刻才进入任务模式并发送受理回执。 */
+  onToolCallStarted?: (run: Run, conversation: Conversation) => void;
   onConfirmationCreated?: (confirmation: Confirmation, conversation: Conversation) => void;
   onConfirmationResolved?: (confirmation: Confirmation, conversation: Conversation) => void;
   onRunFinished?: (run: Run, conversation: Conversation, outcome: RunOutcome) => void;
@@ -821,7 +825,14 @@ export class ConversationService {
       }
     }
 
-    if (type === "tool_execution_start" && accum) accum.toolCount += 1;
+    if (type === "tool_execution_start" && accum && runId) {
+      accum.toolCount += 1;
+      if (accum.toolCount === 1) {
+        const run = this.store.getRun(runId);
+        const conversation = this.store.getConversation(conversationId);
+        if (run && conversation) this.deps.hooks?.onToolCallStarted?.(run, conversation);
+      }
+    }
 
     // 工具与关键边界落 trace + 实时转发；流式 delta 已聚合，不逐条落 trace
     if (
@@ -1159,6 +1170,7 @@ export class ConversationService {
     const outcome: RunOutcome = {
       status: finalStatus,
       text,
+      toolCount: accum?.toolCount ?? 0,
       artifacts: scan.artifacts,
       ...(finalStatus === "failed" ? { error: error ?? accum?.error ?? "未知错误" } : {}),
       usage,

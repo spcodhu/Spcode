@@ -32,7 +32,9 @@ function groupMessage(overrides: Partial<FeishuInboundMessage> = {}): FeishuInbo
   };
 }
 
-async function makeHarness(options: { config?: Partial<SuperAgentConfig>; secrets?: boolean } = {}) {
+async function makeHarness(
+  options: { config?: Partial<SuperAgentConfig>; secrets?: boolean; runner?: FakeSessionRunner } = {},
+) {
   const name = `im_${counter++}`;
   const dataDir = join(dir, name);
   mkdirSync(dataDir, { recursive: true });
@@ -56,7 +58,7 @@ async function makeHarness(options: { config?: Partial<SuperAgentConfig>; secret
       "test",
     );
   }
-  const runner = new FakeSessionRunner();
+  const runner = options.runner ?? new FakeSessionRunner();
   const fake = new FakeFeishu();
   let gateway: ImGateway;
   const service = new ConversationService({
@@ -66,6 +68,7 @@ async function makeHarness(options: { config?: Partial<SuperAgentConfig>; secret
     dataDir,
     runner,
     hooks: {
+      onToolCallStarted: (run, conversation) => gateway?.sendTaskAccepted(run.id, conversation),
       onConfirmationCreated: (confirmation, conversation) => gateway?.sendConfirmationCard(confirmation, conversation),
       onConfirmationResolved: (confirmation, conversation) =>
         gateway?.updateConfirmationCard(confirmation, conversation),
@@ -124,9 +127,12 @@ describe("group flow", () => {
     // 结果卡
     await h.waitFor(() => h.fake.messages.some((m) => m.kind === "replyCard"));
     const result = h.fake.messages.find((m) => m.kind === "replyCard")!;
-    expect(JSON.stringify(result.content)).toContain("任务结果");
-    expect(JSON.stringify(result.content)).toContain("好的，已完成。");
-    expect(JSON.stringify(result.content)).toContain("https://agent.test/?conversation=");
+    const content = JSON.stringify(result.content);
+    expect(content).toContain("任务结果");
+    expect(content).toContain("好的，已完成。");
+    expect(content).toContain('"content":"完整过程与详情"');
+    expect(content).toContain('"url":"https://agent.test/?conversation=');
+    expect(content).not.toContain("完整过程与详情：https");
     // 群成员前缀进入 prompt
     expect(h.runner.records[0]?.prompts[0]?.text).toContain("[成员");
     // trace：im 前置 + eventId 检索
@@ -138,6 +144,25 @@ describe("group flow", () => {
     expect(runSpans.some((s) => s.stage === "im.accept")).toBe(true);
     expect(runSpans.some((s) => s.stage === "outbox.enqueue")).toBe(true);
     expect(runSpans.some((s) => s.stage === "outbox.send" && s.event === "sent")).toBe(true);
+    await h.cleanup();
+  });
+
+  it("simple chat sends one direct text reply without ack or result card", async () => {
+    const runner = new FakeSessionRunner({
+      finalText: "对方没有承认，不代表你的喜欢就是假的。",
+      events: [],
+    });
+    const h = await makeHarness({ runner });
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 只是想和你聊聊这段感情" }));
+    await h.waitFor(() => h.store.listOutboxByStatus("sent").length === 1);
+
+    expect(h.fake.messages).toHaveLength(1);
+    const reply = h.fake.messages[0]!;
+    expect(reply.kind).toBe("reply");
+    expect(reply.content).toBe("对方没有承认，不代表你的喜欢就是假的。");
+    expect(JSON.stringify(reply.content)).not.toContain("任务结果");
+    expect(JSON.stringify(reply.content)).not.toContain("https://agent.test");
+    expect(h.store.listOutboxByStatus("sent").map((record) => record.kind)).toEqual(["notice"]);
     await h.cleanup();
   });
 

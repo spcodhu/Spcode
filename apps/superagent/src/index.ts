@@ -10,7 +10,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { filterEnabledModels, isModelEnabled, type ModelInfo, type ModelRef } from "@spcode/shared";
+import { filterEnabledModels, type ModelInfo, type ModelRef } from "@spcode/shared";
 import { installConsoleBridge, LogSink, setDefaultLogSink } from "@spcode/shared/logger";
 import { resolveSpcodeHome } from "@spcode/shared/node";
 import { AccountAuthService, migrateAccountSchema } from "./account-auth.js";
@@ -40,7 +40,7 @@ const PERSONA = `# SOUL.md — Super Agent 数字员工
 - 交付约定：凡是要交给用户的文件（报告、图片、补丁、数据包），一律写入当前工作区的 outbox/ 目录；
   系统会在轮次结束时自动登记为产物并发送给用户。不要把交付文件散落在其他目录。
 - 上传文件在 uploads/ 目录；绑定的代码仓库克隆在工作区子目录。
-- 简洁克制：过程性细节留给 Web 执行活动，IM 端只呈现受理与结果。
+- 简洁克制：普通聊天直接回复；执行任务的过程性细节留给 Web，IM 端只呈现受理与结果。
 - 安全：密钥与凭据绝不写入回复、日志或产物；push、发布、陌生外网访问等外向动作会经用户确认后再执行。
 - 语言：跟随用户语言，默认简体中文。
 `;
@@ -156,6 +156,7 @@ async function main(): Promise<void> {
     emit: (event) => server.broadcast(event),
     getGithubToken: () => configCenter.getSecret("SPCODE_GITHUB_TOKEN"),
     hooks: {
+      onToolCallStarted: (run, conversation) => gateway?.sendTaskAccepted(run.id, conversation),
       onConfirmationCreated: (confirmation, conversation) => gateway?.sendConfirmationCard(confirmation, conversation),
       onConfirmationResolved: (confirmation, conversation) =>
         gateway?.updateConfirmationCard(confirmation, conversation),
@@ -170,17 +171,6 @@ async function main(): Promise<void> {
     config: () => config.get(),
     configCenter,
     ...(fakeFeishu ? { apiFactory: async () => fakeFeishu } : {}),
-    compose: async (instruction) => {
-      const current = config.get();
-      const model = isModelEnabled(current.defaultModel, current.disabledProviders, current.disabledModels)
-        ? current.defaultModel
-        : null;
-      const result = await models.execute<{ text?: string }>({
-        type: "assistant.compose",
-        payload: { instruction, ...(model ? { model } : {}) },
-      });
-      return result?.text?.trim() || null;
-    },
   });
 
   server = new SuperAgentServer({

@@ -2,7 +2,7 @@
  * V2 Outbox 投递器：IM 消息可靠投递（同会话保序、退避重试、超时 UNKNOWN 不盲目重发）。
  * 移植 phase-2 投递骨架，卡片内容改为 V2 语义（受理/结果/确认/提问/通知）。
  *
- * IM 纪律：每轮最多两条（受理 + 结果）；确认/提问另发卡并更新终态；不透出内部 ID 与状态机措辞。
+ * IM 纪律：普通聊天仅一条文本；任务每轮最多两条（受理 + 结果）；不透出内部 ID 与状态机措辞。
  */
 
 import type { OutboxRecord } from "@spcode/shared/superagent";
@@ -26,7 +26,7 @@ export function markdown(content: string): Record<string, unknown> {
   return { tag: "div", text: { tag: "lark_md", content } };
 }
 
-/** 受理回执口语化兜底：模型不可用/超时时使用。 */
+/** 任务受理回执：确认已进入执行状态后发送。 */
 export function fallbackAcceptedText(queued: boolean): string {
   return queued ? "收到，我处理完手头这条就看。" : "收到，我来处理，有结果了直接发你。";
 }
@@ -171,10 +171,21 @@ export function resultCard(payload: Record<string, unknown>): Record<string, unk
     lines.push("", "**产物**");
     for (const link of links.slice(0, 10)) lines.push(`- [${link.name}](${link.url})`);
   }
+  const elements: Record<string, unknown>[] = [markdown(lines.join("\n"))];
   if (typeof payload.detailUrl === "string" && payload.detailUrl) {
-    lines.push("", `完整过程与详情：${payload.detailUrl}`);
+    elements.push({
+      tag: "action",
+      actions: [
+        {
+          tag: "button",
+          text: { tag: "plain_text", content: "完整过程与详情" },
+          type: "default",
+          url: payload.detailUrl,
+        },
+      ],
+    });
   }
-  return card(failed ? "任务需要人工处理" : "任务结果", failed ? "red" : "green", [markdown(lines.join("\n"))]);
+  return card(failed ? "任务需要人工处理" : "任务结果", failed ? "red" : "green", elements);
 }
 
 export function confirmationCard(payload: Record<string, unknown>): Record<string, unknown> {
