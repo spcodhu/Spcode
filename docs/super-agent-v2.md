@@ -37,6 +37,7 @@ DeepSeek 分层语义保留为单进程逻辑层（为后期水平扩容留缝�
 │ Session Manager（并发/空闲退出/恢复）        │
 │ Artifact（outbox 扫描/下载/ShareLink）       │
 │ Config Center（AES-256-GCM）· PiModelService │
+│ PluginManager（不可变快照/能力白名单）       │
 │ Trace（全链 JSONL + 索引检索）               │
 └─────────────────────────────────────────────┘
      │ fork（每活跃会话一个，空闲 15min 退出，sessionFile 恢复）
@@ -55,6 +56,9 @@ packages/agent-runtime（pi 宿主 + OS 沙盒，桌面共用同一运行时）
 | `apps/superagent/src/im-gateway.ts` + `integrations/feishu/` | 飞书 Gate/映射/卡片/Outbox |
 | `apps/superagent/src/store.ts` / `trace.ts` | SQLite v1 / 全链 Trace |
 | `apps/superagent/src/server.ts` | HTTP/WSS/静态/认证/安全 |
+| `apps/superagent/src/model-service.ts` | Pi 多供应商目录、凭证与配置 revision |
+| `apps/superagent/src/plugin-manager.ts` / `plugin-installer.ts` | 插件注册、精确来源安装、不可变快照 |
+| `packages/agent-runtime/src/plugin-contract.ts` / `plugin-ui.ts` | 插件能力复核、Web/IM 扩展提问桥 |
 | `apps/superagent-web/` | chat-first 控制台 + 系统设置 + trace UI |
 | `packages/superagent/` | 纯领域：状态机/Gate/IM 映射 |
 | `packages/shared/src/superagent.ts` / `control-client.ts` | V2 wire 协议 / Client SDK |
@@ -73,7 +77,11 @@ SPCODE_SUPERAGENT_FAKE_RUNNER=1 pnpm --filter @spcode/superagent-server start
 # 终端打印 http://127.0.0.1:47831/#bootstrap=<token>，浏览器打开即用（fake 模型）
 ```
 
-真实模型：去掉 FAKE_RUNNER，登录后系统设置 → 模型与供应商添加供应商密钥。数据在 `~/.spcode/superagent/`。
+真实模型：去掉 FAKE_RUNNER，登录后系统设置 → 模型与供应商配置密钥和默认模型。支持 Pi 内置多供应商目录、完整兼容协议、自定义供应商/模型 CRUD、启停、在线发现导入、目录同步和费率覆盖；密钥只写不回显。配置变化不打断当前轮次，下一轮使用新 revision。数据在 `~/.spcode/superagent/`。
+
+### 插件
+
+系统设置 → 插件可安装并选配 **Pi 原生插件**：精确 npm 版本、完整 Git commit 或受信本地目录。首版支持工具、技能、提示词和受约束的 `context.append`；Provider、压缩和任意上下文变换不开放，DSH/Cordis 包不直接兼容。安装默认停用，启停/排序/更新在当前轮次结束后生效。详见 [插件架构与开发指南](super-agent-plugins.md)。
 
 ### 生产部署
 
@@ -124,7 +132,9 @@ E2E 跑在临时 SPCODE_HOME（`.tmp/superagent-e2e-home`），fake runner 确�
 - [x] 执行核心：并发 FIFO、确认三态、崩溃/超时/空闲恢复、并行隔离、真实 git 克隆、trace 阶段完整性（52 单测）
 - [x] 服务：认证/角色/CSRF/TLS/Host/分享撤销/WSS/trace 检索/重启钩子（58 单测）
 - [x] 飞书集成：群/私聊/话题/去重/未授权一键加白/确认卡/提问/重启不重发/产物链接/密钥恢复重连（12 集成测试）
-- [x] Web E2E：确认批准/拒绝、产物下载、轨迹、设置全链，以及密钥标签、群目录、成员选择、私聊/群聊加白、接口降级、明暗主题与侧栏折叠持久化、390px 布局（12 用例）
+- [x] 模型供应商：目录/密钥/自定义供应商和模型 CRUD、启停、费率、默认模型、真实本地 HTTP 发现导入与 revision（单测 + 2 E2E）
+- [x] 插件：安装/启停/排序/卸载、不可变版本、真实子进程生命周期、Provider/工具覆盖拒绝、项目恶意扩展隔离（单测 + 1 E2E）
+- [x] Web E2E：确认批准/拒绝、产物下载、轨迹、设置全链，以及密钥标签、群目录、成员选择、私聊/群聊加白、接口降级、明暗主题与侧栏折叠持久化、390px 布局、模型供应商和插件（15 用例）
 - [x] 桌面回归：1142 单测 + 30 E2E（运行时抽取无损）
 - [x] 构建产物冒烟：bootstrap→对话→13 span 全阶段→优雅关机
 
@@ -145,3 +155,4 @@ E2E 跑在临时 SPCODE_HOME（`.tmp/superagent-e2e-home`），fake runner 确�
 - 不做定时任务、多 IM（接口已留缝）、S3/OSS、分布式/多实例（分层边界即未来拆分边界）。
 - Web 界面 v1 为简体中文硬编码（i18n 抽取后续）；容器沙盒需三个 security-opt（seccomp/apparmor/systempaths unconfined，已实测），Ubuntu 24.04 宿主另需放开 userns sysctl；不可用时如实降级。
 - Windows 服务端不支持（生产仅 Linux；macOS 可本地开发）。
+- 插件首版只支持 Pi 原生工具/技能/提示词/context.append，不直接运行 DSH/Cordis 插件；插件是受信进程内代码，不等同 OS 沙盒。

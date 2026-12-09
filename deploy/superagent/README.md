@@ -3,6 +3,7 @@
 镜像自包含：Node 服务 + chat-first Web + Nginx + git/bubblewrap/socat/ripgrep/python3 + ACME 客户端（lego）。
 **服务器零构建、零下载**：镜像在维护者本机（或 CI）构建完整后推送 ACR 个人仓库（阿里云内网可达），服务器只 pull+run。
 认证使用内置账号体系，无需 OIDC。数据全部在 `/data` 数据卷（SQLite/工作区/产物/密钥/证书）。
+唯一网络例外是管理员在插件页**主动安装第三方插件**；需要对应 npm/Git 网络可达，且只接受精确版本/提交。详见 [插件架构](../../docs/super-agent-plugins.md)。
 
 ## 0. 前置（一次性，约 3 行）
 
@@ -40,7 +41,7 @@ docker logs superagent | grep -A6 "已就绪"
 docker exec superagent node /opt/spcode/server/dist/account-admin.mjs reset-admin
 ```
 
-登录后在 **系统设置** 配置：模型与供应商（数字员工的"大脑"，必填）→ IM 集成（飞书 App 密钥 + 授权白名单，可选）。
+登录后在 **系统设置** 配置：模型与供应商（数字员工的"大脑"，必填）→ IM 集成（飞书 App 密钥 + 授权白名单，可选）→ 插件（Pi 原生工具/技能，可选）。供应商支持完整 Pi 目录、自定义端点与模型、启停、发现导入和费率覆盖。
 
 ## 2. 证书三模式
 
@@ -116,7 +117,7 @@ colima ssh -- sudo sh -c 'mkdir -p /etc/systemd/system/docker.service.d && print
 
 产出 `latest` + `sha-<commit>` 双 tag（后者供回滚），推送前自动跑容器内 bwrap 沙盒冒烟。
 只构建不推：末尾加 `--no-push`。无 ACR 时兜底：`docker save <image> | gzip > superagent.tgz` → scp → 服务器 `docker load`。
-服务器永不接触 Docker Hub/GitHub/npm。
+服务器核心部署永不接触 Docker Hub/GitHub/npm；只有管理员主动安装第三方插件时才会访问所选 npm registry 或 Git 仓库。
 
 ## 7. 故障排查（不改代码，全凭日志与 trace）
 

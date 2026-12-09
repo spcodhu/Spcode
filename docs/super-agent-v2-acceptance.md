@@ -61,3 +61,18 @@
 - 不做定时任务、多 IM、S3/OSS、分布式/多实例；分层边界为后期扩容留缝。
 - Web v1 简体中文硬编码；容器沙盒需三个 security-opt（已实测），Ubuntu 24.04 宿主另需放开 userns sysctl；不可用时如实降级并在健康页可见。
 - 生产仅 Linux；macOS 可本地开发；Windows 服务端不支持。
+
+## 4. 2026-12-09 模型供应商与插件增量验证
+
+分支：`feature/super-agent-v2-models-plugins`。本机 Node 22 / pnpm，均使用临时 `SPCODE_HOME` 或临时目录。
+
+| 检查 | 结果 |
+| --- | --- |
+| `pnpm lint && pnpm typecheck && pnpm test && pnpm build` | ✅ 全通过（lint 只有既有 warning/info，无 error） |
+| Super-agent server 单测与集成 | ✅ 86 passed，含模型 revision、插件注册/加载/真实子进程、管理 API |
+| Super-agent Web E2E | ✅ 15 passed，含供应商/模型 CRUD、启停、费率、默认模型、真实本地 HTTP 发现导入、插件安装启停卸载 |
+| 桌面 Electron 回归 | ✅ 30 passed / 3 skipped（Windows 用例） |
+| 真实 Pi 子进程 | ✅ 正常插件启动与释放；Provider 拒绝；空快照不执行工作区恶意 `.pi/extensions`；初始化失败回收进程 |
+| context.append 协调 | ✅ 命名空间 section 可追加；替换完整 system prompt 被拒绝；权限门保持最后 |
+
+未执行项保持原口径：真实公网模型对话、飞书生产凭据、公网阿里云部署与长期 dogfood 仍待验收，未用 fake runner 替代这些结论。DSH/Cordis 包、Provider/压缩插件和任意上下文变换仍属未开放边界，不是本次已验证能力。
