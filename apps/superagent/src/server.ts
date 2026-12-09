@@ -12,7 +12,7 @@ import { createReadStream, existsSync, rmSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { extname, join, normalize, resolve, sep } from "node:path";
-import { filterEnabledModels, type ModelInfo } from "@spcode/shared";
+import { filterEnabledModels, isModelEnabled, type ModelInfo } from "@spcode/shared";
 import type { LogSink } from "@spcode/shared/logger";
 import {
   parseConfirmationDecision,
@@ -96,7 +96,9 @@ export interface ServerOptions {
 }
 
 function json(response: ServerResponse, status: number, body: unknown): undefined {
-  const payload = JSON.stringify(body);
+  // models.add/update/remove 等 Pi 命令成功时返回 undefined；HTTP 必须序列化为 null，
+  // 不能把“已完成的写操作”误判成 Buffer.byteLength(undefined) 的 400。
+  const payload = JSON.stringify(body) ?? "null";
   response.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(payload),
@@ -617,7 +619,12 @@ export class SuperAgentServer {
     if (pathname === "/api/v1/admin/config" && method === "PUT") {
       const previous = config.get();
       const patch = sanitizeSuperAgentConfig({ ...previous, ...((await readBody(request)) as object) });
-      if (patch.defaultModel) await service.resolveModelSelection(patch.defaultModel, true);
+      const defaultChanged = JSON.stringify(previous.defaultModel) !== JSON.stringify(patch.defaultModel);
+      if (defaultChanged && patch.defaultModel) await service.resolveModelSelection(patch.defaultModel, true);
+      // 停用当前默认供应商/模型是合法操作：清空默认值，而不是让这次启停保存失败。
+      if (patch.defaultModel && !isModelEnabled(patch.defaultModel, patch.disabledProviders, patch.disabledModels)) {
+        patch.defaultModel = null;
+      }
       const saved = config.set(patch);
       store.appendAudit(actor, "config.updated", { fields: Object.keys(patch) });
       if (

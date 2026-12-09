@@ -1931,6 +1931,45 @@ button:disabled {
   }
 }
 
+.model-editor {
+  margin: 8px 0 16px;
+  padding: 16px;
+  background: var(--color-bg-root);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+
+.model-discovery-list {
+  max-height: 280px;
+  overflow-y: auto;
+  background: var(--color-bg-root);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.model-discovery-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.model-discovery-row:last-child {
+  border-bottom: 0;
+}
+
+@media (max-width: 640px) {
+  .model-editor {
+    padding: 12px;
+  }
+
+  .model-discovery-row {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

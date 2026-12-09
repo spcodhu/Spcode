@@ -559,6 +559,7 @@ function Composer() {
   const detail = useStore((state) => state.detail);
   const models = useStore((state) => state.models);
   const patchConversation = useStore((state) => state.patchConversation);
+  const showToast = useStore((state) => state.showToast);
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
@@ -651,20 +652,24 @@ function Composer() {
                       ? `${conversation.modelProvider}/${conversation.modelId}`
                       : ""
                   }
+                  showSearch
                   onChange={(value) => {
-                    const [provider, modelId] = String(value ?? "").split("/");
+                    const raw = String(value ?? "");
+                    const separator = raw.indexOf("/");
+                    const provider = separator > 0 ? raw.slice(0, separator) : "";
+                    const modelId = separator > 0 ? raw.slice(separator + 1) : "";
                     void patchConversation(
                       conversation.id,
                       provider && modelId
                         ? { modelProvider: provider, modelId }
                         : { modelProvider: null, modelId: null },
-                    );
+                    ).catch((error) => showToast(error instanceof Error ? error.message : String(error)));
                   }}
                   options={[
                     { value: "", label: "默认模型" },
                     ...models.map((model) => ({
                       value: `${model.provider}/${model.modelId}`,
-                      label: model.displayName,
+                      label: `${model.provider} · ${model.displayName}（${model.modelId}）`,
                     })),
                   ]}
                 />

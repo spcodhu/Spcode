@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
@@ -12,7 +13,7 @@ async function enter(page: Page): Promise<void> {
   await expect(page.getByTestId("conv-list")).toBeVisible();
 }
 
-async function openSettings(page: Page, section: "im" | "service" | "accounts" = "im"): Promise<void> {
+async function openSettings(page: Page, section: "im" | "service" | "accounts" | "models" = "im"): Promise<void> {
   await page.getByTestId("user-menu").click();
   await page.getByTestId("settings-link").click();
   await page.getByTestId(`settings-tab-${section}`).click();
@@ -212,6 +213,90 @@ test("拒绝确认同样自然收尾", async ({ page }) => {
   await page.getByTestId("deny-button").click();
   await expect(page.locator("[data-testid^='confirmation-']")).toHaveCount(0);
   await expect(page.locator("[data-testid^='message-']").filter({ hasText: "好的，已完成。" }).first()).toBeVisible();
+});
+
+test("模型供应商：自定义供应商和模型 CRUD、启停、费率与默认模型", async ({ page }) => {
+  await enter(page);
+  await openSettings(page, "models");
+  await page.getByTestId("models-add-provider").click();
+  await page.getByTestId("provider-id-input").fill("e2e-crud");
+  await page.getByTestId("provider-name-input").fill("E2E CRUD");
+  await page.getByTestId("provider-base-url-input").fill("http://127.0.0.1:47991/v1");
+  await page.getByTestId("provider-form-api-key-input").fill("e2e-secret");
+  await page.getByTestId("provider-save").click();
+  await expect(
+    page.getByTestId("settings-models").getByRole("heading", { name: "E2E CRUD", exact: true }),
+  ).toBeVisible();
+
+  await page.getByTestId("custom-model-id-input").fill("model-v1");
+  await page.getByTestId("custom-model-name-input").fill("E2E Model One");
+  await page.getByTestId("custom-model-context-input").fill("128000");
+  await page.getByTestId("custom-model-max-tokens-input").fill("8192");
+  await page.getByTestId("custom-model-submit").click();
+  const row = page.locator('[data-model="e2e-crud/model-v1"]');
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("E2E Model One");
+
+  const toggle = row.getByTestId("model-enabled-toggle");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await row.getByTestId("model-pricing-toggle").click();
+  await page.getByTestId("model-price-input").fill("1.25");
+  await page.getByTestId("model-pricing-save").click();
+  await expect(latestToast(page)).toContainText("模型费率已保存");
+
+  await page.getByTestId("default-model").click();
+  await page.getByRole("option", { name: /E2E Model One/ }).click();
+  await page.getByTestId("save-default-model").click();
+  await expect(latestToast(page)).toContainText("默认模型已保存");
+
+  await row.getByTestId("model-edit").click();
+  await page.getByTestId("custom-model-edit-form").getByTestId("custom-model-name-input").fill("E2E Model Edited");
+  await page.getByTestId("custom-model-edit-form").getByTestId("custom-model-submit").click();
+  await expect(row).toContainText("E2E Model Edited");
+  await row.getByRole("button", { name: "删除", exact: true }).click();
+  await confirmPopconfirm(page);
+  await expect(row).toHaveCount(0);
+});
+
+test("模型发现：从标准 HTTP 列表接口选择并批量导入", async ({ page }) => {
+  const upstream = createServer((request, response) => {
+    if (request.url === "/v1/models") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(
+        JSON.stringify({
+          data: [
+            { id: "discovered-a", name: "Discovered A" },
+            { id: "discovered-b", name: "Discovered B" },
+          ],
+        }),
+      );
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  await new Promise<void>((resolveListen) => upstream.listen(47992, "127.0.0.1", resolveListen));
+  try {
+    await enter(page);
+    await openSettings(page, "models");
+    await page.getByTestId("models-add-provider").click();
+    await page.getByTestId("provider-id-input").fill("e2e-discovery");
+    await page.getByTestId("provider-name-input").fill("E2E Discovery");
+    await page.getByTestId("provider-base-url-input").fill("http://127.0.0.1:47992/v1");
+    await page.getByTestId("provider-form-api-key-input").fill("e2e-secret");
+    await page.getByTestId("provider-save").click();
+    await page.getByTestId("models-discover").click();
+    await expect(page.getByTestId("model-discovery-search")).toBeVisible();
+    await page.getByRole("button", { name: "选择全部新模型" }).click();
+    await page.getByTestId("models-import-selected").click();
+    await expect(page.getByTestId("model-discovery-import-result")).toContainText("新增 2 个");
+    await expect(page.locator('[data-model="e2e-discovery/discovered-a"]')).toBeVisible();
+    await expect(page.locator('[data-model="e2e-discovery/discovered-b"]')).toBeVisible();
+  } finally {
+    await new Promise<void>((resolveClose) => upstream.close(() => resolveClose()));
+  }
 });
 
 test("系统设置：手动白名单、trace 搜索、日志与 Modal 账号创建", async ({ page }) => {

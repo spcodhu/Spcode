@@ -8,7 +8,6 @@ import {
   Badge,
   Button,
   Collapse,
-  Empty,
   Form,
   Input,
   List,
@@ -37,6 +36,7 @@ import type { TraceSpan } from "@spcode/shared/superagent";
 import { useCallback, useEffect, useState } from "react";
 import { client } from "./api";
 import { ImSection } from "./ImSettings";
+import { ModelSettings } from "./ModelSettings";
 import { SettingsPageHeader, SettingsPanel } from "./settings-ui";
 import { useStore } from "./store";
 import { ThemeToggle } from "./theme";
@@ -221,187 +221,6 @@ function AccountsSection() {
               value={role}
               options={ROLE_OPTIONS}
               onChange={(value) => setRole(value as Role)}
-            />
-          </Form.Item>
-        </Form>
-      </Modal>
-    </div>
-  );
-}
-
-type ProviderCatalogEntry = {
-  provider: string;
-  name: string;
-  configured: boolean;
-  models: Array<{ modelId: string; displayName: string }>;
-};
-
-function ModelsSection() {
-  const showToast = useStore((state) => state.showToast);
-  const loadModels = useStore((state) => state.loadModels);
-  const [catalog, setCatalog] = useState<ProviderCatalogEntry[]>([]);
-  const [provider, setProvider] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [defaultModel, setDefaultModel] = useState("");
-  const [formError, setFormError] = useState("");
-  const [keyTarget, setKeyTarget] = useState<ProviderCatalogEntry | null>(null);
-  const [providerKey, setProviderKey] = useState("");
-
-  const load = useCallback(() => {
-    void client
-      .adminModels<ProviderCatalogEntry[]>({ type: "models.catalog" })
-      .then((result) => setCatalog(Array.isArray(result) ? result : []))
-      .catch((error) => showToast(messageOf(error)));
-    void client
-      .adminConfig()
-      .then((config) => {
-        setDefaultModel(config.defaultModel ? `${config.defaultModel.provider}/${config.defaultModel.modelId}` : "");
-      })
-      .catch((error) => showToast(messageOf(error)));
-  }, [showToast]);
-  useEffect(load, [load]);
-
-  const addProvider = async () => {
-    if (!provider.trim() || !baseUrl.trim() || !apiKey.trim()) {
-      setFormError("供应商标识、Base URL 和 API Key 均为必填项");
-      return;
-    }
-    setFormError("");
-    try {
-      await client.adminModels({
-        type: "models.addProvider",
-        payload: {
-          provider: provider.trim(),
-          name: provider.trim(),
-          baseUrl: baseUrl.trim(),
-          api: "openai-completions",
-          apiKey: apiKey.trim(),
-        },
-      });
-      showToast("供应商已添加");
-      setProvider("");
-      setBaseUrl("");
-      setApiKey("");
-      load();
-      void loadModels();
-    } catch (error) {
-      setFormError(messageOf(error));
-    }
-  };
-
-  const saveProviderKey = async () => {
-    if (!keyTarget || !providerKey.trim()) return;
-    try {
-      await client.adminModels({
-        type: "auth.setApiKey",
-        payload: { provider: keyTarget.provider, apiKey: providerKey.trim() },
-      });
-      showToast("密钥已保存");
-      setProviderKey("");
-      setKeyTarget(null);
-      load();
-      void loadModels();
-    } catch (error) {
-      showToast(messageOf(error));
-    }
-  };
-
-  return (
-    <div data-testid="settings-models">
-      <SettingsPageHeader title="模型与供应商" description="配置数字员工使用的默认模型和 OpenAI 兼容供应商。" />
-      <SettingsPanel title="默认模型" description="新建会话时默认使用，可在会话输入区单独切换。">
-        <div className="flex flex-wrap gap-2">
-          <Select
-            data-testid="default-model"
-            className="min-w-64 flex-1"
-            placeholder="未设置"
-            allowClear
-            value={defaultModel || undefined}
-            onChange={(value) => setDefaultModel(String(value ?? ""))}
-            options={catalog.flatMap((entry) =>
-              entry.models.map((model) => ({
-                value: `${entry.provider}/${model.modelId}`,
-                label: `${entry.name} · ${model.displayName}`,
-              })),
-            )}
-          />
-          <Button
-            data-testid="save-default-model"
-            type="primary"
-            onClick={() => {
-              const [providerId, modelId] = defaultModel.split("/");
-              void client
-                .adminPutConfig({ defaultModel: providerId && modelId ? { provider: providerId, modelId } : null })
-                .then(() => showToast("默认模型已保存"))
-                .catch((error) => showToast(messageOf(error)));
-            }}
-          >
-            保存
-          </Button>
-        </div>
-      </SettingsPanel>
-
-      <SettingsPanel title="添加自定义供应商" description="接入 OpenAI 兼容协议；三项均为必填。">
-        {formError && <Alert className="mb-4" type="error" content={formError} />}
-        <Form layout="vertical" className="provider-form-grid">
-          <Form.Item label="供应商标识" required>
-            <Input data-testid="provider-id" placeholder="如 my-llm" value={provider} onChange={setProvider} />
-          </Form.Item>
-          <Form.Item label="Base URL" required>
-            <Input data-testid="provider-base-url" placeholder="https://.../v1" value={baseUrl} onChange={setBaseUrl} />
-          </Form.Item>
-          <Form.Item label="API Key" required>
-            <Input.Password
-              data-testid="provider-api-key"
-              placeholder="只写不回显"
-              value={apiKey}
-              onChange={setApiKey}
-            />
-          </Form.Item>
-        </Form>
-        <Button data-testid="add-provider" type="primary" icon={<IconPlus />} onClick={() => void addProvider()}>
-          添加供应商
-        </Button>
-      </SettingsPanel>
-
-      <SettingsPanel title="已配置供应商" description="更新密钥后立即刷新聊天页模型列表。">
-        <List
-          dataSource={catalog.filter((entry) => entry.configured)}
-          noDataElement={<Empty description="还没有已配置密钥的供应商——添加后数字员工才能思考" />}
-          render={(entry) => (
-            <List.Item key={entry.provider}>
-              <List.Item.Meta title={entry.name} description={`${entry.models.length} 个模型 · ${entry.provider}`} />
-              <Button
-                data-testid={`set-provider-key-${entry.provider}`}
-                onClick={() => {
-                  setProviderKey("");
-                  setKeyTarget(entry);
-                }}
-              >
-                设置密钥
-              </Button>
-            </List.Item>
-          )}
-        />
-      </SettingsPanel>
-
-      <Modal
-        title={`为 ${keyTarget?.name ?? "供应商"} 设置 API Key`}
-        visible={!!keyTarget}
-        onCancel={() => setKeyTarget(null)}
-        unmountOnExit
-        onOk={saveProviderKey}
-        okText="保存密钥"
-        okButtonProps={{ disabled: !providerKey.trim() }}
-      >
-        <Form layout="vertical">
-          <Form.Item label="API Key" required>
-            <Input.Password
-              data-testid="provider-key-input"
-              value={providerKey}
-              onChange={setProviderKey}
-              placeholder="新密钥只写不回显"
             />
           </Form.Item>
         </Form>
@@ -673,7 +492,7 @@ export function SettingsApp({ route }: { route: string }) {
           <div className="settings-content">
             {current === "accounts" && <AccountsSection />}
             {current === "im" && <ImSection />}
-            {current === "models" && <ModelsSection />}
+            {current === "models" && <ModelSettings />}
             {current === "service" && <ServiceSection />}
           </div>
         </main>

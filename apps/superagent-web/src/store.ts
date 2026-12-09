@@ -35,6 +35,7 @@ interface StoreState {
   detail: ConversationDetail | null;
   live: Record<string, LiveRun>;
   models: ModelInfoWire[];
+  modelsRevision: number;
   traceRunId: string | null;
 
   init: () => Promise<void>;
@@ -82,6 +83,7 @@ export const useStore = create<StoreState>((set, get) => ({
   detail: null,
   live: {},
   models: [],
+  modelsRevision: 0,
   traceRunId: null,
 
   init: async () => {
@@ -347,6 +349,10 @@ export const useStore = create<StoreState>((set, get) => ({
         if (state.detail?.conversation.id === event.conversationId) {
           set({ detail: { ...state.detail, artifacts: [...event.artifacts, ...state.detail.artifacts] } });
         }
+        break;
+      case "models.changed":
+        set({ modelsRevision: event.revision });
+        void get().loadModels();
         break;
       default:
         break;

@@ -56,6 +56,7 @@ async function makeServer(options: { publicMode?: boolean; tls?: boolean; feishu
   const models = {
     execute: async (input: unknown) => {
       modelCommands.push(input);
+      if ((input as { type?: string }).type === "models.addProvider") return undefined;
       if ((input as { type?: string }).type === "models.list") {
         return [
           { provider: "p1", modelId: "m1", displayName: "Model 1" },
@@ -421,6 +422,17 @@ describe("model administration", () => {
     const enabled = await call(h.base, "GET", "/api/v1/models", { cookie });
     expect(enabled.status).toBe(200);
     expect(enabled.body).toEqual([{ provider: "p3", modelId: "m3", displayName: "Model 3" }]);
+    const withDefault = await call(h.base, "PUT", "/api/v1/admin/config", {
+      body: { defaultModel: { provider: "p3", modelId: "m3" } },
+      cookie,
+    });
+    expect(withDefault.status).toBe(200);
+    const defaultCleared = await call(h.base, "PUT", "/api/v1/admin/config", {
+      body: { disabledProviders: ["p3"] },
+      cookie,
+    });
+    expect(defaultCleared.status).toBe(200);
+    expect(defaultCleared.body.config.defaultModel).toBeNull();
 
     const added = await call(h.base, "POST", "/api/v1/admin/models", {
       body: {
