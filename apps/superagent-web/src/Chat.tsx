@@ -489,6 +489,11 @@ function LiveActivity({ live }: { live: LiveRun }) {
           ))}
         </div>
       )}
+      {live.notices.map((notice) => (
+        <div key={notice.id} className={`plugin-notice ${notice.level ?? "info"}`} data-testid="plugin-notice">
+          {notice.text}
+        </div>
+      ))}
       {live.text && (
         <div className="assistant-message">
           <span className="assistant-avatar">S</span>

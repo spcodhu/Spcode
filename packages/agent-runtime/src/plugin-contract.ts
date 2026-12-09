@@ -66,7 +66,7 @@ function ownerOf(
 }
 
 function sectionPrefix(record: SuperAgentPluginPackageSnapshot): string {
-  return `plugin-${record.id.replace(/[^a-z0-9-]+/gi, "-")}-`;
+  return `plugin-${record.id.replace(/[^a-z0-9-]+/gi, "-").replace(/^-+|-+$/g, "")}-`;
 }
 
 function guardBeforeAgentStart(extension: Extension, record: SuperAgentPluginPackageSnapshot): void {

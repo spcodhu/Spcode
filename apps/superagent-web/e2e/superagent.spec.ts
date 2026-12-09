@@ -13,7 +13,10 @@ async function enter(page: Page): Promise<void> {
   await expect(page.getByTestId("conv-list")).toBeVisible();
 }
 
-async function openSettings(page: Page, section: "im" | "service" | "accounts" | "models" = "im"): Promise<void> {
+async function openSettings(
+  page: Page,
+  section: "im" | "service" | "accounts" | "models" | "plugins" = "im",
+): Promise<void> {
   await page.getByTestId("user-menu").click();
   await page.getByTestId("settings-link").click();
   await page.getByTestId(`settings-tab-${section}`).click();
@@ -297,6 +300,25 @@ test("模型发现：从标准 HTTP 列表接口选择并批量导入", async ({
   } finally {
     await new Promise<void>((resolveClose) => upstream.close(() => resolveClose()));
   }
+});
+
+test("插件：安装受信 Pi 包、启停并卸载", async ({ page }) => {
+  await enter(page);
+  await openSettings(page, "plugins");
+  await page.getByTestId("plugin-source").fill(resolve(root, "../../superagent/test/fixtures/plugins/basic"));
+  await page.getByTestId("install-plugin").click();
+  await page.getByTestId("confirm-install-plugin").click();
+  const row = page.locator('[data-plugin="@spcode/e2e-plugin"]');
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("E2E 受控插件");
+  await expect(row).toContainText("tools");
+  const toggle = row.getByTestId("plugin-enabled-toggle");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("settings-plugins")).toContainText(/包含 1 个启用包/);
+  await row.getByRole("button", { name: "卸载", exact: true }).click();
+  await confirmPopconfirm(page);
+  await expect(row).toHaveCount(0);
 });
 
 test("系统设置：手动白名单、trace 搜索、日志与 Modal 账号创建", async ({ page }) => {

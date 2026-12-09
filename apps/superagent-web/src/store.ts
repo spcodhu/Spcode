@@ -21,6 +21,7 @@ export interface LiveTool {
 export interface LiveRun {
   text: string;
   tools: LiveTool[];
+  notices: Array<{ id: string; text: string; level?: string }>;
   startedAt: number;
 }
 
@@ -36,6 +37,7 @@ interface StoreState {
   live: Record<string, LiveRun>;
   models: ModelInfoWire[];
   modelsRevision: number;
+  pluginsRevision: number;
   traceRunId: string | null;
 
   init: () => Promise<void>;
@@ -84,6 +86,7 @@ export const useStore = create<StoreState>((set, get) => ({
   live: {},
   models: [],
   modelsRevision: 0,
+  pluginsRevision: 0,
   traceRunId: null,
 
   init: async () => {
@@ -298,12 +301,31 @@ export const useStore = create<StoreState>((set, get) => ({
       }
       case "run.activity": {
         const live = { ...state.live };
-        const run = live[event.runId] ?? { text: "", tools: [], startedAt: Date.now() };
+        const run = live[event.runId] ?? { text: "", tools: [], notices: [], startedAt: Date.now() };
         const piEvent = event.event as Record<string, unknown>;
         const type = String(piEvent.type ?? "");
         if (type === "message_update") {
           const ame = piEvent.assistantMessageEvent as { type?: string; delta?: string } | undefined;
           if (ame?.type === "text_delta" && ame.delta) run.text += ame.delta;
+        } else if (type === "plugin.notify") {
+          run.notices = [
+            ...run.notices,
+            {
+              id: `notify-${run.notices.length}`,
+              text: String(piEvent.message ?? ""),
+              level: String(piEvent.level ?? "info"),
+            },
+          ];
+        } else if (type === "plugin.status" && piEvent.text) {
+          run.notices = [
+            ...run.notices,
+            { id: `status-${run.notices.length}`, text: String(piEvent.text), level: "info" },
+          ];
+        } else if (type === "plugin.widget" && Array.isArray(piEvent.lines)) {
+          run.notices = [
+            ...run.notices,
+            { id: `widget-${run.notices.length}`, text: piEvent.lines.join("\n"), level: "info" },
+          ];
         } else if (type === "tool_execution_start") {
           run.tools = [
             ...run.tools,
@@ -353,6 +375,9 @@ export const useStore = create<StoreState>((set, get) => ({
       case "models.changed":
         set({ modelsRevision: event.revision });
         void get().loadModels();
+        break;
+      case "plugins.changed":
+        set({ pluginsRevision: event.revision });
         break;
       default:
         break;

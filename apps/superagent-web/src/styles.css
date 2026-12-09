@@ -1931,6 +1931,25 @@ button:disabled {
   }
 }
 
+.plugin-notice {
+  margin: 6px 0;
+  padding: 8px 12px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  white-space: pre-wrap;
+  background: var(--color-bg-elevated);
+  border-left: 3px solid var(--color-accent);
+  border-radius: 6px;
+}
+
+.plugin-notice.warning {
+  border-left-color: var(--color-warning);
+}
+
+.plugin-notice.error {
+  border-left-color: var(--color-danger);
+}
+
 .model-editor {
   margin: 8px 0 16px;
   padding: 16px;

@@ -37,6 +37,7 @@ import { useCallback, useEffect, useState } from "react";
 import { client } from "./api";
 import { ImSection } from "./ImSettings";
 import { ModelSettings } from "./ModelSettings";
+import { PluginSettings } from "./PluginSettings";
 import { SettingsPageHeader, SettingsPanel } from "./settings-ui";
 import { useStore } from "./store";
 import { ThemeToggle } from "./theme";
@@ -45,6 +46,7 @@ const SECTIONS = [
   { id: "accounts", label: "账号与角色", icon: IconUserGroup },
   { id: "im", label: "IM 集成", icon: IconMessage },
   { id: "models", label: "模型与供应商", icon: IconCloud },
+  { id: "plugins", label: "插件", icon: IconPlus },
   { id: "service", label: "服务诊断", icon: IconDashboard },
 ] as const;
 
@@ -493,6 +495,7 @@ export function SettingsApp({ route }: { route: string }) {
             {current === "accounts" && <AccountsSection />}
             {current === "im" && <ImSection />}
             {current === "models" && <ModelSettings />}
+            {current === "plugins" && <PluginSettings />}
             {current === "service" && <ServiceSection />}
           </div>
         </main>

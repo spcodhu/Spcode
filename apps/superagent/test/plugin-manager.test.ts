@@ -113,6 +113,13 @@ describe("Pi resource loader guard", () => {
           digest: "c".repeat(64),
           capabilities: ["tools"],
         },
+        {
+          id: "@spcode/context-plugin",
+          version: "1.0.0",
+          path: join(fixtures, "context"),
+          digest: "d".repeat(64),
+          capabilities: ["context.append"],
+        },
       ],
     };
     const loader = createSpcodeResourceLoader({
@@ -130,6 +137,16 @@ describe("Pi resource loader guard", () => {
     expect(loaded.errors.some((error) => error.error.includes("模型供应商"))).toBe(true);
     expect(loaded.errors.some((error) => error.error.includes("不能覆盖宿主工具 read"))).toBe(true);
     expect(loaded.extensions.some((extension) => extension.tools.has("e2e_echo"))).toBe(true);
+    const basic = loaded.extensions.find((extension) => extension.tools.has("e2e_echo"))!;
+    const event: { systemPromptOptions: { sections: Record<string, string> } } = {
+      systemPromptOptions: { sections: {} },
+    };
+    await basic.handlers.get("before_agent_start")![0]!(event, {});
+    expect(event.systemPromptOptions.sections["plugin-spcode-e2e-plugin-demo"]).toBe("E2E plugin context is additive.");
+    const context = loaded.extensions.find((extension) => extension.path.includes("context/index.js"))!;
+    await expect(context.handlers.get("before_agent_start")![0]!(event, {})).rejects.toThrow(
+      "只允许返回 custom message",
+    );
   });
 
   it("keeps the mandatory permission gate last with managed plugins", async () => {
