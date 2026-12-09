@@ -10,7 +10,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { HostEvent, ModelRef, QuestionAnswers } from "@spcode/shared";
+import { type HostEvent, isModelEnabled, type ModelRef, type QuestionAnswers } from "@spcode/shared";
 import type {
   Artifact,
   Confirmation,
@@ -61,6 +61,8 @@ export interface ServiceDeps {
   config: () => SuperAgentConfig;
   dataDir: string;
   runner: SessionRunner;
+  /** 控制面用实时 Pi 目录解析模型；测试缺省时只按启停配置判断 */
+  resolveModel?: (requested: ModelRef | null, explicit: boolean) => Promise<ModelRef | null>;
   emit?: (event: SuperAgentEvent) => void;
   hooks?: ServiceHooks;
   getGithubToken?: () => string | undefined;
@@ -85,6 +87,8 @@ interface RunAccum {
 
 interface ChildEntry {
   handle: SessionHandle;
+  token: object;
+  configRevision: number;
   idleTimer?: NodeJS.Timeout;
 }
 
@@ -101,6 +105,7 @@ export class ConversationService {
   private readonly accum = new Map<string, RunAccum>();
   private readonly confirmationTimers = new Map<string, NodeJS.Timeout>();
   private readonly starting = new Set<string>();
+  private configRevision = 1;
   private disposed = false;
 
   constructor(deps: ServiceDeps) {
@@ -169,7 +174,6 @@ export class ConversationService {
     const sourceKey = options.sourceKey ?? id;
     const existing = this.store.getConversationBySourceKey(source, sourceKey);
     if (existing) return existing;
-    const config = this.deps.config();
     const workspacePath = ensureWorkspace(this.deps.dataDir, id);
     const now = this.now();
     const conversation: Conversation = {
@@ -180,8 +184,9 @@ export class ConversationService {
       workspacePath,
       repoUrl: input.repoUrl ?? null,
       repoBranch: input.repoBranch ?? null,
-      modelProvider: input.modelProvider ?? config.defaultModel?.provider ?? null,
-      modelId: input.modelId ?? config.defaultModel?.modelId ?? null,
+      // null 表示跟随当前默认模型；具体运行在 ensureChild 时按实时目录解析。
+      modelProvider: input.modelProvider ?? null,
+      modelId: input.modelId ?? null,
       permissionMode: "auto",
       status: "idle",
       sessionFile: null,
@@ -202,12 +207,56 @@ export class ConversationService {
     return conversation;
   }
 
-  patchConversation(id: string, patch: ConversationPatchInput): Conversation {
+  async resolveModelSelection(requested: ModelRef | null, explicit: boolean): Promise<ModelRef | null> {
+    if (this.deps.resolveModel) return this.deps.resolveModel(requested, explicit);
+    const config = this.deps.config();
+    const candidate = requested ?? config.defaultModel;
+    if (isModelEnabled(candidate, config.disabledProviders, config.disabledModels)) return candidate;
+    if (explicit && requested) throw new Error("所选模型不存在或已停用，请重新选择");
+    return null;
+  }
+
+  /** 模型目录或凭证变化：旧轮次继续，空闲/下一轮子进程使用新快照。 */
+  noteModelConfigChanged(): number {
+    this.configRevision += 1;
+    for (const [conversationId, entry] of [...this.children]) {
+      const running = this.store.activeRuns(conversationId).some((run) => run.status !== "queued");
+      if (!running) void this.retireChild(conversationId, entry);
+    }
+    this.emit({ type: "models.changed", revision: this.configRevision });
+    return this.configRevision;
+  }
+
+  private async retireChild(conversationId: string, entry: ChildEntry): Promise<void> {
+    if (this.children.get(conversationId) !== entry) return;
+    this.children.delete(conversationId);
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    await entry.handle.shutdown().catch(() => {});
+  }
+
+  async patchConversation(id: string, patch: ConversationPatchInput): Promise<Conversation> {
     this.conversationOrThrow(id);
+    let modelProvider = patch.modelProvider;
+    let modelId = patch.modelId;
+    if (patch.modelProvider !== undefined || patch.modelId !== undefined) {
+      if ((patch.modelProvider === null) !== (patch.modelId === null)) {
+        throw new Error("模型供应商与模型 ID 必须同时设置或同时清除");
+      }
+      const explicit = patch.modelProvider !== null && patch.modelId !== null;
+      const requested = explicit ? { provider: patch.modelProvider!, modelId: patch.modelId! } : null;
+      const resolved = await this.resolveModelSelection(requested, explicit);
+      const child = this.children.get(id);
+      if (child?.handle.isAlive()) {
+        if (resolved) await child.handle.setModel(resolved);
+        else await this.retireChild(id, child);
+      }
+      modelProvider = resolved?.provider ?? null;
+      modelId = resolved?.modelId ?? null;
+    }
     this.store.updateConversation(id, {
       ...(patch.title === undefined ? {} : { title: patch.title }),
-      ...(patch.modelProvider === undefined ? {} : { modelProvider: patch.modelProvider }),
-      ...(patch.modelId === undefined ? {} : { modelId: patch.modelId }),
+      ...(patch.modelProvider === undefined ? {} : { modelProvider }),
+      ...(patch.modelId === undefined ? {} : { modelId }),
       ...(patch.permissionMode === undefined ? {} : { permissionMode: patch.permissionMode }),
       ...(patch.repoUrl === undefined ? {} : { repoUrl: patch.repoUrl }),
       ...(patch.repoBranch === undefined ? {} : { repoBranch: patch.repoBranch }),
@@ -457,7 +506,11 @@ export class ConversationService {
     conversation: Conversation,
     runId: string,
   ): Promise<{ handle: SessionHandle; reused: boolean }> {
-    const existing = this.children.get(conversation.id);
+    let existing = this.children.get(conversation.id);
+    if (existing?.handle.isAlive() && existing.configRevision !== this.configRevision) {
+      await this.retireChild(conversation.id, existing);
+      existing = undefined;
+    }
     if (existing?.handle.isAlive()) {
       if (existing.idleTimer) {
         clearTimeout(existing.idleTimer);
@@ -474,18 +527,25 @@ export class ConversationService {
       return { handle: existing.handle, reused: true };
     }
     const config = this.deps.config();
-    const model: ModelRef | null =
-      conversation.modelProvider && conversation.modelId
-        ? { provider: conversation.modelProvider, modelId: conversation.modelId }
-        : null;
+    const explicit = !!(conversation.modelProvider && conversation.modelId);
+    const requested: ModelRef | null = explicit
+      ? { provider: conversation.modelProvider!, modelId: conversation.modelId! }
+      : null;
+    const model = await this.resolveModelSelection(requested, explicit);
     const spawnSpan = this.trace.startSpan({
       traceId: runId,
       stage: "child.spawn",
       event: "fork",
       conversationId: conversation.id,
       runId,
-      data: { workspacePath: conversation.workspacePath, model, permissionMode: conversation.permissionMode },
+      data: {
+        workspacePath: conversation.workspacePath,
+        model,
+        permissionMode: conversation.permissionMode,
+        configRevision: this.configRevision,
+      },
     });
+    const token = {};
     const handle = await this.deps.runner.start(
       {
         conversationId: conversation.id,
@@ -494,16 +554,18 @@ export class ConversationService {
         model,
         permissionMode: conversation.permissionMode,
         maxTurns: config.maxTurns,
+        configRevision: this.configRevision,
+        modelPricing: config.modelPricing,
         homeDir: this.deps.dataDir,
         logFile: join(this.deps.dataDir, "logs", `child-${conversation.id}.log`),
       },
       {
         onEvent: (event) => this.handleHostEvent(conversation.id, event),
-        onExit: (info) => this.handleChildExit(conversation.id, info),
+        onExit: (info) => this.handleChildExit(conversation.id, info, token),
       },
     );
     spawnSpan.end("ready", { pid: handle.pid });
-    this.children.set(conversation.id, { handle });
+    this.children.set(conversation.id, { handle, token, configRevision: this.configRevision });
     if (handle.sessionFile() && handle.sessionFile() !== conversation.sessionFile) {
       this.store.updateConversation(conversation.id, { sessionFile: handle.sessionFile() });
     }
@@ -513,10 +575,12 @@ export class ConversationService {
   private handleChildExit(
     conversationId: string,
     info: { code: number | null; signal: string | null; unexpected: boolean },
+    token: object,
   ): void {
     const entry = this.children.get(conversationId);
+    if (!entry || entry.token !== token) return;
     this.children.delete(conversationId);
-    if (entry?.idleTimer) clearTimeout(entry.idleTimer);
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
     if (!info.unexpected) return;
     const active = this.store.activeRuns(conversationId).filter((run) => run.status !== "queued");
     for (const run of active) {

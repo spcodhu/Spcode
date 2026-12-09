@@ -6,6 +6,8 @@
  * 末尾保留 agent-runtime Worker 角色所需的结构化报告类型（运行时兼容，V2 服务不使用）。
  */
 
+import { type ModelPricingOverrides, sanitizeModelPricing } from "./index.js";
+
 export const SUPERAGENT_PROTOCOL_VERSION = 1 as const;
 
 // ---------------------------------------------------------------------------
@@ -262,6 +264,12 @@ export interface SuperAgentConfig {
   traceRetentionDays: number;
   traceFullText: boolean;
   publicUrl: string;
+  /** 模型选择器启停；不影响目录与历史，只过滤新选择 */
+  disabledProviders: string[];
+  disabledModels: string[];
+  modelCatalogAutoSync: boolean;
+  /** provider/modelId → USD/1M token 四项费率 */
+  modelPricing: ModelPricingOverrides;
 }
 
 export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
@@ -275,6 +283,10 @@ export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
   traceRetentionDays: 30,
   traceFullText: false,
   publicUrl: "",
+  disabledProviders: [],
+  disabledModels: [],
+  modelCatalogAutoSync: true,
+  modelPricing: {},
 };
 
 function boundedInteger(value: unknown, fallback: number, min: number, max: number): number {
@@ -314,6 +326,10 @@ export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
     traceRetentionDays: boundedInteger(value.traceRetentionDays, DEFAULT_SUPERAGENT_CONFIG.traceRetentionDays, 1, 365),
     traceFullText: value.traceFullText === true,
     publicUrl: /^https?:\/\/[^\s]{1,300}$/.test(publicUrl) ? publicUrl.replace(/\/+$/, "") : "",
+    disabledProviders: stringList(value.disabledProviders, 500),
+    disabledModels: stringList(value.disabledModels, 5000),
+    modelCatalogAutoSync: value.modelCatalogAutoSync !== false,
+    modelPricing: sanitizeModelPricing(value.modelPricing),
   };
 }
 
@@ -337,6 +353,7 @@ export type SuperAgentEvent =
       decidedBy: string | null;
     }
   | { type: "artifact.registered"; conversationId: string; artifacts: Artifact[] }
+  | { type: "models.changed"; revision: number }
   | { type: "health.changed"; health: Record<string, unknown> };
 
 // ---------------------------------------------------------------------------

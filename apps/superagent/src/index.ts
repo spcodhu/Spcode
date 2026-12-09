@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { filterEnabledModels, isModelEnabled, type ModelInfo, type ModelRef } from "@spcode/shared";
 import { installConsoleBridge, LogSink, setDefaultLogSink } from "@spcode/shared/logger";
 import { resolveSpcodeHome } from "@spcode/shared/node";
 import { AccountAuthService, migrateAccountSchema } from "./account-auth.js";
@@ -78,7 +79,10 @@ async function main(): Promise<void> {
   const deviceToken = publicMode ? null : ensureDeviceToken(baseDir);
   const deviceAuth = deviceToken ? new AuthService(store.db, deviceToken) : null;
 
-  const models = new PiModelService(baseDir, () => ({ modelCatalogAutoSync: true, modelPricing: {} }));
+  const models = new PiModelService(baseDir, () => {
+    const current = config.get();
+    return { modelCatalogAutoSync: current.modelCatalogAutoSync, modelPricing: current.modelPricing };
+  });
   const trace = new TraceRecorder({ dir: join(baseDir, "traces"), fullText: config.get().traceFullText });
   const runner =
     process.env.SPCODE_SUPERAGENT_FAKE_RUNNER === "1"
@@ -121,6 +125,22 @@ async function main(): Promise<void> {
     config: () => config.get(),
     dataDir: baseDir,
     runner,
+    resolveModel: async (requested, explicit) => {
+      const current = config.get();
+      const available = filterEnabledModels(
+        await models.execute<ModelInfo[]>({ type: "models.list" }),
+        current.disabledProviders,
+        current.disabledModels,
+      );
+      const candidate = requested ?? current.defaultModel;
+      const match = candidate
+        ? available.find((model) => model.provider === candidate.provider && model.modelId === candidate.modelId)
+        : undefined;
+      if (match) return { provider: match.provider, modelId: match.modelId } satisfies ModelRef;
+      if (explicit) throw new Error("所选模型不存在、未配置密钥或已停用，请重新选择");
+      const fallback = available[0];
+      return fallback ? { provider: fallback.provider, modelId: fallback.modelId } : null;
+    },
     emit: (event) => server.broadcast(event),
     getGithubToken: () => configCenter.getSecret("SPCODE_GITHUB_TOKEN"),
     hooks: {
@@ -139,7 +159,14 @@ async function main(): Promise<void> {
     configCenter,
     ...(fakeFeishu ? { apiFactory: async () => fakeFeishu } : {}),
     compose: async (instruction) => {
-      const result = await models.execute<{ text?: string }>({ type: "assistant.compose", payload: { instruction } });
+      const current = config.get();
+      const model = isModelEnabled(current.defaultModel, current.disabledProviders, current.disabledModels)
+        ? current.defaultModel
+        : null;
+      const result = await models.execute<{ text?: string }>({
+        type: "assistant.compose",
+        payload: { instruction, ...(model ? { model } : {}) },
+      });
       return result?.text?.trim() || null;
     },
   });

@@ -52,8 +52,20 @@ async function makeServer(options: { publicMode?: boolean; tls?: boolean; feishu
       server?.broadcast(event);
     },
   });
+  const modelCommands: unknown[] = [];
   const models = {
-    execute: async () => ({ state: "ready" }),
+    execute: async (input: unknown) => {
+      modelCommands.push(input);
+      if ((input as { type?: string }).type === "models.list") {
+        return [
+          { provider: "p1", modelId: "m1", displayName: "Model 1" },
+          { provider: "p2", modelId: "m2", displayName: "Model 2" },
+          { provider: "p3", modelId: "m3", displayName: "Model 3" },
+        ];
+      }
+      return { state: "ready" };
+    },
+    syncPreferences: async () => {},
     close: async () => {},
   } as unknown as PiModelService;
   const publicOpts = options.publicMode
@@ -116,6 +128,7 @@ async function makeServer(options: { publicMode?: boolean; tls?: boolean; feishu
     port,
     events,
     dataDir,
+    modelCommands,
     restarted: () => restarted,
     async cleanup() {
       await server.stop();
@@ -391,6 +404,41 @@ describe("admin operations", () => {
     expect(restart.status).toBe(200);
     await new Promise((r) => setTimeout(r, 400));
     expect(h.restarted()).toBe(1);
+    await h.cleanup();
+  });
+});
+
+describe("model administration", () => {
+  it("filters enabled models and publishes config revisions after mutations", async () => {
+    const h = await makeServer();
+    const bootstrap = await call(h.base, "POST", "/api/v1/auth/bootstrap", { body: { token: h.deviceToken } });
+    const cookie = cookieOf(bootstrap.headers);
+    const configured = await call(h.base, "PUT", "/api/v1/admin/config", {
+      body: { disabledProviders: ["p1"], disabledModels: ["p2/m2"] },
+      cookie,
+    });
+    expect(configured.status).toBe(200);
+    const enabled = await call(h.base, "GET", "/api/v1/models", { cookie });
+    expect(enabled.status).toBe(200);
+    expect(enabled.body).toEqual([{ provider: "p3", modelId: "m3", displayName: "Model 3" }]);
+
+    const added = await call(h.base, "POST", "/api/v1/admin/models", {
+      body: {
+        type: "models.addProvider",
+        payload: {
+          provider: "custom",
+          name: "Custom",
+          baseUrl: "https://llm.example.com/v1",
+          api: "openai-completions",
+          apiKey: "not-in-response",
+        },
+      },
+      cookie,
+    });
+    expect(added.status).toBe(200);
+    expect(JSON.stringify(added.body)).not.toContain("not-in-response");
+    expect(h.events.some((event) => event.type === "models.changed" && event.revision === 2)).toBe(true);
+    expect(h.modelCommands.some((input) => (input as { type?: string }).type === "models.addProvider")).toBe(true);
     await h.cleanup();
   });
 });

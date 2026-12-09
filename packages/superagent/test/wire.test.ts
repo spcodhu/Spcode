@@ -23,12 +23,41 @@ describe("config sanitize", () => {
       defaultModel: { provider: " deepseek ", modelId: " deepseek-chat " },
       publicUrl: "https://agent.example.com/",
       traceFullText: true,
+      disabledProviders: [" openai ", "openai"],
+      disabledModels: ["deepseek/deepseek-chat"],
+      modelCatalogAutoSync: false,
+      modelPricing: {
+        "deepseek/deepseek-chat": { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0.2 },
+      },
     });
     expect(config.concurrency).toBe(4);
     expect(config.allowedChats).toEqual(["oc_a", "oc_b"]);
     expect(config.defaultModel).toEqual({ provider: "deepseek", modelId: "deepseek-chat" });
     expect(config.publicUrl).toBe("https://agent.example.com");
     expect(config.traceFullText).toBe(true);
+    expect(config.disabledProviders).toEqual(["openai"]);
+    expect(config.disabledModels).toEqual(["deepseek/deepseek-chat"]);
+    expect(config.modelCatalogAutoSync).toBe(false);
+    expect(config.modelPricing["deepseek/deepseek-chat"]).toEqual({
+      input: 1,
+      output: 2,
+      cacheRead: 0.1,
+      cacheWrite: 0.2,
+    });
+  });
+
+  it("sanitizes model toggles and pricing without sharing mutable defaults", () => {
+    const config = sanitizeSuperAgentConfig({
+      disabledProviders: "openai",
+      disabledModels: [1, " a/b "],
+      modelCatalogAutoSync: "yes",
+      modelPricing: { "a/b": { input: -1, output: 2, cacheRead: 0, cacheWrite: 0 } },
+    });
+    expect(config.disabledProviders).toEqual([]);
+    expect(config.disabledModels).toEqual(["a/b"]);
+    expect(config.modelCatalogAutoSync).toBe(true);
+    expect(config.modelPricing).toEqual({});
+    expect(DEFAULT_SUPERAGENT_CONFIG.modelPricing).toEqual({});
   });
 
   it("rejects invalid publicUrl", () => {

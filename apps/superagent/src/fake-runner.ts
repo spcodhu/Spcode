@@ -5,7 +5,7 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { HostEvent, QuestionAnswers } from "@spcode/shared";
+import type { HostEvent, ModelRef, QuestionAnswers } from "@spcode/shared";
 import type {
   ImageAttachment,
   SessionHandle,
@@ -31,6 +31,7 @@ export interface FakeScript {
 export interface FakeHandleRecord {
   input: SessionStartInput;
   prompts: Array<{ text: string; images?: ImageAttachment[] }>;
+  modelChanges: ModelRef[];
   permissionReplies: Array<{ requestId: string; approved: boolean }>;
   questionReplies: Array<{ requestId: string; answers: QuestionAnswers }>;
   aborted: number;
@@ -63,6 +64,7 @@ export class FakeSessionRunner implements SessionRunner {
     const record: FakeHandleRecord = {
       input,
       prompts: [],
+      modelChanges: [],
       permissionReplies: [],
       questionReplies: [],
       aborted: 0,
@@ -172,6 +174,11 @@ export class FakeSessionRunner implements SessionRunner {
         }
         emitPi({ type: "agent_settled" });
         sessionFile = `/fake/sessions/${input.conversationId}.jsonl`;
+      },
+      setModel: async (model) => {
+        if (!record.alive) throw new Error("会话子进程已结束");
+        record.modelChanges.push(model);
+        record.input = { ...record.input, model };
       },
       replyPermission: (requestId, approved) => {
         record.permissionReplies.push({ requestId, approved });

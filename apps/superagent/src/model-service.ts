@@ -24,6 +24,27 @@ const ALLOWED_COMMANDS = new Set([
   "sandbox.status",
 ]);
 
+const MUTATING_COMMANDS = new Set([
+  "models.refreshCatalog",
+  "models.importModels",
+  "models.addModel",
+  "models.removeModel",
+  "models.addProvider",
+  "models.updateProvider",
+  "models.removeProvider",
+  "auth.setApiKey",
+]);
+
+export function isModelMutation(input: unknown): boolean {
+  return (
+    !!input &&
+    typeof input === "object" &&
+    !Array.isArray(input) &&
+    typeof (input as { type?: unknown }).type === "string" &&
+    MUTATING_COMMANDS.has((input as { type: string }).type)
+  );
+}
+
 interface PendingCall {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -36,6 +57,7 @@ export class PiModelService {
   private ready: Promise<void> | null = null;
   private markReady: (() => void) | null = null;
   private readonly pending = new Map<string, PendingCall>();
+  private writeQueue: Promise<void> = Promise.resolve();
   private closing = false;
 
   constructor(
@@ -47,7 +69,26 @@ export class PiModelService {
     private readonly entry = resolve(dirname(fileURLToPath(import.meta.url)), "../dist/agent-runtime.mjs"),
   ) {}
 
+  /** 供应商、目录和凭证写操作串行执行，避免并发合成/覆盖 models.managed.json。 */
   async execute<T = unknown>(input: unknown): Promise<T> {
+    if (!isModelMutation(input)) return this.executeDirect<T>(input);
+    const task = this.writeQueue.then(() => this.executeDirect<T>(input));
+    this.writeQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  /** 将最新非密钥偏好推给已运行的管理子进程。 */
+  async syncPreferences(): Promise<void> {
+    await this.ensureStarted();
+    const preferences = this.preferences();
+    this.child?.send({ type: "modelCatalog.setAutoSync", payload: { enabled: preferences.modelCatalogAutoSync } });
+    this.child?.send({ type: "pricing.setConfig", payload: { config: preferences.modelPricing } });
+  }
+
+  private async executeDirect<T = unknown>(input: unknown): Promise<T> {
     if (this.closing) throw new Error("模型服务正在停止");
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("模型命令格式无效");
     const command = input as { type?: unknown };

@@ -12,6 +12,7 @@ import { createReadStream, existsSync, rmSync, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { extname, join, normalize, resolve, sep } from "node:path";
+import { filterEnabledModels, type ModelInfo } from "@spcode/shared";
 import type { LogSink } from "@spcode/shared/logger";
 import {
   parseConfirmationDecision,
@@ -28,7 +29,7 @@ import type { ConfigStore } from "./config.js";
 import type { ConfigCenter, IntegrationSecretPatch } from "./config-center.js";
 import type { ConversationService } from "./conversations.js";
 import { FeishuApiError, type FeishuChatMember, type FeishuChatOption } from "./integrations/feishu/api.js";
-import type { PiModelService } from "./model-service.js";
+import { isModelMutation, type PiModelService } from "./model-service.js";
 import {
   assertPublicOptions,
   isPublicDeployment,
@@ -412,7 +413,9 @@ export class SuperAgentServer {
     // ---- 模型（会话选择器用，operator+）----
     if (pathname === "/api/v1/models" && method === "GET") {
       try {
-        return json(response, 200, await this.options.models.execute({ type: "models.list" }));
+        const models = await this.options.models.execute<ModelInfo[]>({ type: "models.list" });
+        const current = this.options.config.get();
+        return json(response, 200, filterEnabledModels(models, current.disabledProviders, current.disabledModels));
       } catch {
         return json(response, 200, []);
       }
@@ -430,6 +433,13 @@ export class SuperAgentServer {
     if (pathname === "/api/v1/conversations" && method === "POST") {
       if (!isOperator) return json(response, 403, { error: "需要 operator 角色", code: "FORBIDDEN" });
       const input = parseCreateConversation(await readBody(request));
+      if (input.modelProvider || input.modelId) {
+        if (!input.modelProvider || !input.modelId) throw new Error("模型供应商与模型 ID 必须同时提供");
+        await this.options.service.resolveModelSelection(
+          { provider: input.modelProvider, modelId: input.modelId },
+          true,
+        );
+      }
       const conversation = this.options.service.createConversation(input, { ownerAccountId: principal.userId ?? null });
       return json(response, 201, { conversation });
     }
@@ -452,7 +462,7 @@ export class SuperAgentServer {
       if (method === "PATCH") {
         if (!isOperator) return json(response, 403, { error: "需要 operator 角色", code: "FORBIDDEN" });
         const patch = parseConversationPatch(await readBody(request));
-        return json(response, 200, { conversation: this.options.service.patchConversation(id, patch) });
+        return json(response, 200, { conversation: await this.options.service.patchConversation(id, patch) });
       }
       if (method === "DELETE") {
         if (!isOperator) return json(response, 403, { error: "需要 operator 角色", code: "FORBIDDEN" });
@@ -605,9 +615,20 @@ export class SuperAgentServer {
       return json(response, 200, configCenter.publicConfig());
     }
     if (pathname === "/api/v1/admin/config" && method === "PUT") {
-      const patch = sanitizeSuperAgentConfig({ ...config.get(), ...((await readBody(request)) as object) });
+      const previous = config.get();
+      const patch = sanitizeSuperAgentConfig({ ...previous, ...((await readBody(request)) as object) });
+      if (patch.defaultModel) await service.resolveModelSelection(patch.defaultModel, true);
       const saved = config.set(patch);
       store.appendAudit(actor, "config.updated", { fields: Object.keys(patch) });
+      if (
+        previous.modelCatalogAutoSync !== saved.modelCatalogAutoSync ||
+        JSON.stringify(previous.modelPricing) !== JSON.stringify(saved.modelPricing)
+      ) {
+        await models.syncPreferences();
+      }
+      if (JSON.stringify(previous.modelPricing) !== JSON.stringify(saved.modelPricing)) {
+        service.noteModelConfigChanged();
+      }
       this.options.im?.reload();
       return json(response, 200, { config: saved });
     }
@@ -624,7 +645,17 @@ export class SuperAgentServer {
     if (pathname === "/api/v1/admin/models" && method === "POST") {
       const input = await readBody(request);
       try {
-        return json(response, 200, await models.execute(input));
+        const result = await models.execute(input);
+        if (isModelMutation(input)) {
+          // ready 时会再次全量下发；单次偏好推送失败不回滚已经完成的原子目录写入。
+          await models.syncPreferences().catch(() => {});
+          const revision = service.noteModelConfigChanged();
+          store.appendAudit(actor, "models.updated", {
+            command: (input as { type?: unknown }).type,
+            revision,
+          });
+        }
+        return json(response, 200, result);
       } catch (error) {
         return json(response, 400, { error: error instanceof Error ? error.message : String(error) });
       }

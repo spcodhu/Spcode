@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { HostCommand, HostEvent, ModelRef, QuestionAnswers } from "@spcode/shared";
+import type { HostCommand, HostEvent, ModelPricingOverrides, ModelRef, QuestionAnswers } from "@spcode/shared";
 import { DEFAULT_COMPACTION_SETTINGS, DEFAULT_SANDBOX_SETTINGS } from "@spcode/shared";
 import type { ConversationPermissionMode } from "@spcode/shared/superagent";
 import { sessionEnvironment } from "./env.js";
@@ -30,6 +30,9 @@ export interface SessionStartInput {
   model: ModelRef | null;
   permissionMode: ConversationPermissionMode;
   maxTurns: number;
+  /** 控制面配置快照；revision 不同则不得复用旧子进程 */
+  configRevision: number;
+  modelPricing: ModelPricingOverrides;
   homeDir: string;
   logFile: string;
 }
@@ -51,6 +54,8 @@ export interface SessionHandle {
   isAlive(): boolean;
   /** 投递一轮消息；resolve 于 agent_settled，reject 于错误/崩溃/超时 */
   prompt(text: string, images?: ImageAttachment[]): Promise<void>;
+  /** 切换当前 Pi 会话模型并持久化 model_change；成功后才允许控制面落库 */
+  setModel(model: ModelRef): Promise<void>;
   replyPermission(requestId: string, approved: boolean): void;
   replyQuestion(requestId: string, answers: QuestionAnswers): void;
   abort(): Promise<void>;
@@ -233,6 +238,10 @@ export class NodeSessionRunner implements SessionRunner {
           turnReject = null;
         }
       },
+      setModel: async (model) => {
+        if (settled) throw new Error("会话子进程已结束");
+        await call({ type: "session.setModel", payload: { sessionId: input.conversationId, model } });
+      },
       replyPermission: (requestId, approved) => {
         push({ type: "permission.reply", payload: { requestId, approved } });
       },
@@ -274,6 +283,7 @@ export class NodeSessionRunner implements SessionRunner {
       push({ type: "sandbox.setConfig", payload: { config: DEFAULT_SANDBOX_SETTINGS } });
       push({ type: "compaction.setConfig", payload: { config: DEFAULT_COMPACTION_SETTINGS } });
       push({ type: "runGuard.setConfig", payload: { maxTurns: input.maxTurns } });
+      push({ type: "pricing.setConfig", payload: { config: input.modelPricing } });
       const info = input.sessionFile
         ? await call<{ sessionFile?: string }>({
             type: "session.open",
@@ -295,6 +305,11 @@ export class NodeSessionRunner implements SessionRunner {
             },
           });
       if (info.sessionFile) sessionFile = info.sessionFile;
+      // 恢复时 Pi 会优先使用 sessionFile 中最后选择的模型；控制面的显式选择必须覆盖它，
+      // 否则“跟随默认模型”或切供应商只改了 SQLite，实际仍走旧模型。
+      if (input.sessionFile && input.model) {
+        await call({ type: "session.setModel", payload: { sessionId: input.conversationId, model: input.model } });
+      }
     })();
     started.catch((error) => {
       finish(() => {

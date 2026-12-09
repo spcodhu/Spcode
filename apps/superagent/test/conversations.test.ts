@@ -293,6 +293,61 @@ describe("failure and stop", () => {
   });
 });
 
+describe("model selection and config revisions", () => {
+  it("applies model changes to the live child before persisting and reloads stale config", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store, events } = makeService({ runner });
+    const conversation = service.createConversation({ modelProvider: "p1", modelId: "m1" });
+    const first = service.sendMessage(conversation.id, { text: "first" }, { channel: "web" });
+    await waitFor(() => store.getRun(first.run.id)?.status === "completed");
+
+    const updated = await service.patchConversation(conversation.id, { modelProvider: "p2", modelId: "m2" });
+    expect(updated.modelProvider).toBe("p2");
+    expect(updated.modelId).toBe("m2");
+    expect(runner.records[0]?.modelChanges).toEqual([{ provider: "p2", modelId: "m2" }]);
+    expect(store.getConversation(conversation.id)?.modelId).toBe("m2");
+
+    const revision = service.noteModelConfigChanged();
+    expect(revision).toBe(2);
+    expect(events.some((event) => event.type === "models.changed" && event.revision === 2)).toBe(true);
+    await waitFor(() => runner.records[0]?.shutdowns === 1);
+    const second = service.sendMessage(conversation.id, { text: "second" }, { channel: "web" });
+    await waitFor(() => store.getRun(second.run.id)?.status === "completed");
+    expect(runner.records).toHaveLength(2);
+    expect(runner.records[1]?.input.model).toEqual({ provider: "p2", modelId: "m2" });
+    expect(runner.records[1]?.input.configRevision).toBe(2);
+    await service.dispose();
+    store.close();
+  });
+
+  it("does not interrupt an active run when config changes; the next run uses a fresh child", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({ runner });
+    const conversation = service.createConversation({ modelProvider: "p1", modelId: "m1" });
+    runner.scripts.set(conversation.id, {
+      permissionRequest: { requestId: "req_revision" },
+      finalText: "old revision done",
+    });
+    const first = service.sendMessage(conversation.id, { text: "first" }, { channel: "web" });
+    await waitFor(() => store.getRun(first.run.id)?.status === "waiting_confirmation");
+    const second = service.sendMessage(conversation.id, { text: "second" }, { channel: "web" });
+
+    service.noteModelConfigChanged();
+    expect(runner.records).toHaveLength(1);
+    expect(runner.records[0]?.shutdowns).toBe(0);
+    runner.scripts.set(conversation.id, { finalText: "new revision done" });
+    service.decideConfirmation(store.pendingConfirmations(conversation.id)[0]!.id, { approved: true }, "usr_a");
+    await waitFor(() => store.getRun(second.run.id)?.status === "completed");
+
+    expect(store.getRun(first.run.id)?.status).toBe("completed");
+    expect(runner.records).toHaveLength(2);
+    expect(runner.records[0]?.shutdowns).toBe(1);
+    expect(runner.records[1]?.input.configRevision).toBe(2);
+    await service.dispose();
+    store.close();
+  });
+});
+
 describe("idle exit and revival", () => {
   it("shuts down idle child and revives with sessionFile", async () => {
     const runner = new FakeSessionRunner();
