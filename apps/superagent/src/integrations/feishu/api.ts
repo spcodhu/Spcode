@@ -2,6 +2,14 @@ import { createRequire } from "node:module";
 import type * as Lark from "@larksuiteoapi/node-sdk";
 import axios from "axios";
 import { HttpsProxyAgent } from "https-proxy-agent";
+import { parseInboundContent } from "./content.js";
+
+/** 入站附件：与 SendMessageInput.attachments 对齐（base64），经网关直接透传会话引擎。 */
+export interface InboundAttachment {
+  name: string;
+  mimeType: string;
+  data: string;
+}
 
 export interface FeishuInboundMessage {
   eventId: string;
@@ -10,6 +18,12 @@ export interface FeishuInboundMessage {
   chatType: "p2p" | "group";
   operatorOpenId: string;
   text: string;
+  /** 原始消息类型（text/post/image/file/…）；测试构造 fixture 时可省略 */
+  messageType?: string;
+  /** 下载完成的图片/文件附件（base64） */
+  attachments?: InboundAttachment[];
+  /** 不支持的消息类型（sticker/merge_forward/…）；此时 text/attachments 为空 */
+  unsupportedType?: string;
   createTime?: number;
   rootId?: string;
   threadId?: string;
@@ -61,6 +75,11 @@ export class FeishuApiError extends Error {
     this.name = "FeishuApiError";
   }
 }
+
+/** 单个附件下载上限（接口上限 100MB；为保护内存收紧到 20MB） */
+const MAX_RESOURCE_BYTES = 20 * 1024 * 1024;
+/** 单条消息最多处理的附件数（IM 收紧到 9，Web 上传为 20） */
+const MAX_ATTACHMENTS = 9;
 
 export class LarkFeishuApi implements FeishuApi {
   private readonly client: InstanceType<typeof Lark.Client>;
@@ -117,13 +136,9 @@ export class LarkFeishuApi implements FeishuApi {
         const data = raw as Record<string, any>;
         const message = data.message;
         const openId = data.sender?.sender_id?.open_id;
-        if (!message?.message_id || !message.chat_id || !openId || message.message_type !== "text") return;
-        let text = "";
-        try {
-          text = (JSON.parse(message.content) as { text?: string }).text ?? "";
-        } catch {
-          return;
-        }
+        if (!message?.message_id || !message.chat_id || !openId) return;
+        const messageType = String(message.message_type ?? "");
+        const parsed = parseInboundContent(messageType, String(message.content ?? ""));
         const mentions = Array.isArray(message.mentions)
           ? message.mentions.map((mention: any) => ({
               openId: String(mention.id?.open_id ?? ""),
@@ -131,19 +146,55 @@ export class LarkFeishuApi implements FeishuApi {
               key: String(mention.key ?? ""),
             }))
           : [];
-        await this.messageCallback?.({
+        const base = {
           eventId: String(data.header?.event_id ?? data.event_id ?? message.message_id),
           messageId: String(message.message_id),
           chatId: String(message.chat_id),
-          chatType: message.chat_type === "group" ? "group" : "p2p",
+          chatType: (message.chat_type === "group" ? "group" : "p2p") as "group" | "p2p",
           operatorOpenId: openId,
-          text,
+          messageType,
           createTime: Number(message.create_time) > 0 ? Number(message.create_time) * 1000 : undefined,
           ...(message.root_id ? { rootId: String(message.root_id) } : {}),
           ...(message.thread_id ? { threadId: String(message.thread_id) } : {}),
           mentions,
           fromBot: data.sender?.sender_type !== "user" || openId === this.config.botOpenId,
-        });
+        };
+        // 不支持的消息类型（表情包/合并转发/语音/视频等）：透传给网关按提示策略处理
+        if (parsed === null) {
+          await this.messageCallback?.({ ...base, text: "", unsupportedType: messageType || "unknown" });
+          return;
+        }
+        // 下载图片/文件资源；失败降级为文本附注，不阻塞主流程
+        const attachments: InboundAttachment[] = [];
+        const notes: string[] = [];
+        for (const resource of parsed.resources.slice(0, MAX_ATTACHMENTS)) {
+          try {
+            const attachment = await this.downloadResource(
+              String(message.message_id),
+              resource.key,
+              resource.type,
+              resource.name,
+            );
+            if (attachment) attachments.push(attachment);
+            else
+              notes.push(
+                resource.kind === "image"
+                  ? "[图片下载失败或超过 20MB]"
+                  : `[文件下载失败或超过 20MB] ${resource.name ?? ""}`,
+              );
+          } catch (error) {
+            notes.push(
+              resource.kind === "image"
+                ? `[图片下载失败] ${error instanceof Error ? error.message : String(error)}`
+                : `[文件下载失败] ${resource.name ?? ""}：${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+        if (parsed.resources.length > MAX_ATTACHMENTS) {
+          notes.push(`[超出附件上限] 仅处理前 ${MAX_ATTACHMENTS} 个附件`);
+        }
+        const text = [parsed.text, ...notes].filter(Boolean).join("\n");
+        await this.messageCallback?.({ ...base, text, ...(attachments.length ? { attachments } : {}) });
       },
       "card.action.trigger": async (raw: unknown) => {
         const data = raw as Record<string, any>;
@@ -227,6 +278,44 @@ export class LarkFeishuApi implements FeishuApi {
       data: { content: JSON.stringify(card) },
     })) as { code?: number; msg?: string };
     this.assert(response);
+  }
+
+  /** 下载消息内图片/文件资源；超限或失败返回 null，调用侧降级为文本附注。 */
+  private async downloadResource(
+    messageId: string,
+    fileKey: string,
+    type: "image" | "file",
+    name?: string,
+  ): Promise<InboundAttachment | null> {
+    const result = await this.client.im.messageResource.get({
+      path: { message_id: messageId, file_key: fileKey },
+      params: { type },
+    });
+    const stream = result.getReadableStream();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of stream) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buffer.length;
+      if (total > MAX_RESOURCE_BYTES) return null;
+      chunks.push(buffer);
+    }
+    const headers = (result.headers ?? {}) as Record<string, string>;
+    const contentType = String(
+      headers["content-type"] ?? (type === "image" ? "image/jpeg" : "application/octet-stream"),
+    );
+    const mimeType = contentType.split(";")[0]!.trim();
+    const disposition = String(headers["content-disposition"] ?? "");
+    const match = /filename\*?=(?:UTF-8''|"([^"]+)")?([^;]+)/i.exec(disposition);
+    const decoded = match?.[2] ? decodeURIComponent(match[2].trim().replace(/^"|"$/g, "")) : undefined;
+    const ext = mimeType.includes("png") ? ".png" : mimeType.includes("jpeg") ? ".jpg" : "";
+    const fallback =
+      type === "image" ? `image_${fileKey.slice(0, 8)}${ext || ".jpg"}` : `file_${fileKey.slice(0, 8)}${ext}`;
+    return {
+      name: name ?? decoded ?? fallback,
+      mimeType,
+      data: Buffer.concat(chunks).toString("base64"),
+    };
   }
 
   async listChats(): Promise<FeishuChatOption[]> {

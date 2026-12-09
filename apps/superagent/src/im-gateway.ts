@@ -165,6 +165,12 @@ export class ImGateway {
       .replace(/@_user_\d+/g, " ")
       .replace(/\s+/g, " ")
       .trim();
+    const attachments = message.attachments ?? [];
+    const attachmentNote = attachments
+      .map((attachment) => (attachment.mimeType.startsWith("image/") ? "[图片]" : `[文件] ${attachment.name}`))
+      .join(" ");
+    // 展示文本：无文字附件消息也能形成标题/摘要/受理语
+    const displayText = [text, attachmentNote].filter(Boolean).join(" ").trim();
     const imTraceId = `im_${message.eventId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 100)}`;
     this.deps.trace.emit({
       traceId: imTraceId,
@@ -176,11 +182,14 @@ export class ImGateway {
         chatId: message.chatId,
         chatType: message.chatType,
         operatorOpenId: message.operatorOpenId,
+        messageType: message.messageType ?? "text",
+        attachmentCount: attachments.length,
+        unsupportedType: message.unsupportedType,
         mentions: message.mentions.map((mention) => mention.openId),
-        text,
+        text: displayText,
       },
     });
-    if (!text) return;
+    if (!displayText && !message.unsupportedType) return;
 
     const mentionedBot = message.mentions.some((mention) => mention.openId === feishu?.botOpenId);
     const authorized =
@@ -222,7 +231,7 @@ export class ImGateway {
       operatorOpenId: message.operatorOpenId,
       chatType: message.chatType,
       authorized,
-      snippet: text.slice(0, 120),
+      snippet: (message.unsupportedType ? `[不支持的消息类型: ${message.unsupportedType}]` : displayText).slice(0, 120),
       receivedAt: this.now(),
     });
     this.deps.trace.emit({ traceId: imTraceId, stage: "im.dedup", event: fresh ? "fresh" : "duplicate" });
@@ -245,6 +254,24 @@ export class ImGateway {
       return;
     }
 
+    // 不支持的消息类型（表情包/合并转发/语音/视频等）：已授权来源回复引导提示，不开轮次
+    if (message.unsupportedType) {
+      this.deps.trace.emit({
+        traceId: imTraceId,
+        stage: "im.unsupported",
+        event: "replied_hint",
+        level: "warn",
+        data: { messageType: message.unsupportedType, chatId: message.chatId },
+      });
+      await this.api
+        ?.replyText(
+          message.messageId,
+          "暂不支持这类消息（如表情包、合并转发、语音或视频）。请改用文字、图片或文件描述需求。",
+        )
+        .catch(() => {});
+      return;
+    }
+
     const target = feishuConversationTarget({
       chatId: message.chatId,
       chatType: message.chatType,
@@ -252,15 +279,15 @@ export class ImGateway {
       ...(message.threadId ? { threadId: message.threadId } : {}),
     });
     const conversation = this.deps.service.createConversation(
-      { title: text.slice(0, 40) },
+      { title: displayText.slice(0, 40) },
       { source: target.source, sourceKey: target.sourceKey },
     );
 
-    // 待决提问：本条消息作为答案，不另起轮次
+    // 待决提问：本条纯文本消息作为答案，不另起轮次（带附件的消息一律开新轮次）
     const pendingQuestion = this.deps.store
       .pendingConfirmations(conversation.id)
       .find((confirmation) => confirmation.kind === "question");
-    if (pendingQuestion) {
+    if (pendingQuestion && attachments.length === 0) {
       this.deps.service.decideConfirmation(
         pendingQuestion.id,
         { approved: true, answers: { "0": text } },
@@ -275,12 +302,14 @@ export class ImGateway {
       return;
     }
 
-    const promptText = target.source === "feishu_group" ? prefixGroupMessage(text, message.operatorOpenId) : text;
+    const promptBase = text || `（用户发送了 ${attachments.length} 个附件：${attachmentNote || "附件"}，请查看处理）`;
+    const promptText =
+      target.source === "feishu_group" ? prefixGroupMessage(promptBase, message.operatorOpenId) : promptBase;
     this.lastTrigger.set(conversation.id, message.messageId);
     const queued = this.deps.store.activeRuns(conversation.id).length > 0;
     const { run } = this.deps.service.sendMessage(
       conversation.id,
-      { text: promptText },
+      { text: promptText, ...(attachments.length ? { attachments } : {}) },
       {
         channel: "feishu",
         operatorOpenId: message.operatorOpenId,
@@ -306,7 +335,7 @@ export class ImGateway {
         chatId: message.chatId,
         operatorOpenId: message.operatorOpenId,
         imTraceId,
-        text,
+        text: displayText,
       },
     });
 
@@ -316,7 +345,7 @@ export class ImGateway {
       accepted = await Promise.race([
         this.deps
           .compose(
-            `同事刚在飞书发来消息：「${text.slice(0, 200)}」。${queued ? "你正在忙上一条，这条会排队。" : ""}用一句简短、自然、口语化的中文回复表示收到并会处理，不要引号、不要 Markdown、不要提内部 ID 或术语。`,
+            `同事刚在飞书发来消息：「${displayText.slice(0, 200)}」。${queued ? "你正在忙上一条，这条会排队。" : ""}用一句简短、自然、口语化的中文回复表示收到并会处理，不要引号、不要 Markdown、不要提内部 ID 或术语。`,
           )
           .catch(() => null),
         new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),

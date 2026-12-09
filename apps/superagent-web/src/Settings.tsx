@@ -11,7 +11,6 @@ import {
   Form,
   Input,
   List,
-  Menu,
   Modal,
   Popconfirm,
   Select,
@@ -31,6 +30,7 @@ import {
   IconSearch,
   IconUserGroup,
 } from "@arco-design/web-react/icon";
+import type { CatalogProvider, ModelCatalogSyncStatus } from "@spcode/shared";
 import type { AccountUserWire } from "@spcode/shared/control-client";
 import type { TraceSpan } from "@spcode/shared/superagent";
 import { useCallback, useEffect, useState } from "react";
@@ -38,7 +38,8 @@ import { client } from "./api";
 import { ImSection } from "./ImSettings";
 import { ModelSettings } from "./ModelSettings";
 import { PluginSettings } from "./PluginSettings";
-import { SettingsPageHeader, SettingsPanel } from "./settings-ui";
+import { readCache, refreshCache, SETTINGS_KEYS } from "./settings-cache";
+import { SettingsPageHeader, SettingsPanel, SettingsSkeleton } from "./settings-ui";
 import { useStore } from "./store";
 import { ThemeToggle } from "./theme";
 
@@ -65,7 +66,10 @@ function messageOf(error: unknown): string {
 
 function AccountsSection() {
   const showToast = useStore((state) => state.showToast);
-  const [users, setUsers] = useState<AccountUserWire[]>([]);
+  // 有缓存时首帧直接渲染缓存内容，后台刷新回填；无缓存才显示骨架屏
+  const cached = readCache<AccountUserWire[]>(SETTINGS_KEYS.accounts);
+  const [users, setUsers] = useState<AccountUserWire[]>(cached ?? []);
+  const [loading, setLoading] = useState(!cached);
   const [visible, setVisible] = useState(false);
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -74,10 +78,10 @@ function AccountsSection() {
   const [formError, setFormError] = useState("");
 
   const load = useCallback(() => {
-    void client
-      .adminUsers()
+    void refreshCache(SETTINGS_KEYS.accounts, () => client.adminUsers())
       .then((result) => setUsers(result.users))
-      .catch((error) => showToast(messageOf(error)));
+      .catch((error) => showToast(messageOf(error)))
+      .finally(() => setLoading(false));
   }, [showToast]);
   useEffect(load, [load]);
 
@@ -192,9 +196,13 @@ function AccountsSection() {
           </Button>
         }
       />
-      <SettingsPanel title="账号列表" description={`${users.length} 个账号`} className="flush">
-        <Table rowKey="id" columns={columns} data={users} pagination={false} scroll={{ x: 720 }} />
-      </SettingsPanel>
+      {loading ? (
+        <SettingsSkeleton />
+      ) : (
+        <SettingsPanel title="账号列表" description={`${users.length} 个账号`} className="flush">
+          <Table rowKey="id" columns={columns} data={users} pagination={false} scroll={{ x: 720 }} />
+        </SettingsPanel>
+      )}
       <Modal
         title="新建用户"
         visible={visible}
@@ -242,29 +250,40 @@ type TraceResult = {
 type UsageRow = { day: string; inputTokens: number; outputTokens: number; costUsd: number };
 type LogEntry = { seq: number; ts: number; level: string; component: string; message: string };
 
+/** 服务诊断缓存载荷：首帧快速回填，轮询继续刷新。 */
+interface ServiceCache {
+  health: Record<string, unknown> | null;
+  logs: LogEntry[];
+  usage: UsageRow[];
+}
+
 function ServiceSection() {
   const showToast = useStore((state) => state.showToast);
-  const [health, setHealth] = useState<Record<string, unknown> | null>(null);
-  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const cached = readCache<ServiceCache>(SETTINGS_KEYS.service);
+  const [health, setHealth] = useState<Record<string, unknown> | null>(cached?.health ?? null);
+  const [logs, setLogs] = useState<LogEntry[]>(cached?.logs ?? []);
   const [logLevel, setLogLevel] = useState("all");
+  const [loading, setLoading] = useState(!cached);
   const [traceQuery, setTraceQuery] = useState("");
   const [traces, setTraces] = useState<TraceResult[]>([]);
   const [spans, setSpans] = useState<TraceSpan[] | null>(null);
-  const [usage, setUsage] = useState<UsageRow[]>([]);
+  const [usage, setUsage] = useState<UsageRow[]>(cached?.usage ?? []);
 
   const load = useCallback(() => {
-    void client
-      .adminHealth()
-      .then(setHealth)
-      .catch(() => {});
-    void client
-      .adminLogs({ tail: 200 })
-      .then((result) => setLogs(result.entries))
-      .catch(() => {});
-    void client
-      .adminUsage(14)
-      .then((result) => setUsage(result.usage))
-      .catch(() => {});
+    void refreshCache(SETTINGS_KEYS.service, async () => {
+      const [nextHealth, nextLogs, nextUsage] = await Promise.all([
+        client.adminHealth().catch(() => null),
+        client.adminLogs({ tail: 200 }).catch(() => ({ entries: [] as LogEntry[] })),
+        client.adminUsage(14).catch(() => ({ usage: [] as UsageRow[] })),
+      ]);
+      return { health: nextHealth, logs: nextLogs.entries, usage: nextUsage.usage };
+    })
+      .then((data) => {
+        setHealth(data.health);
+        setLogs(data.logs);
+        setUsage(data.usage);
+      })
+      .finally(() => setLoading(false));
   }, []);
   useEffect(() => {
     load();
@@ -299,150 +318,158 @@ function ServiceSection() {
   return (
     <div data-testid="settings-service">
       <SettingsPageHeader title="服务诊断" description="查看运行指标、检索执行轨迹、分析用量并管理服务生命周期。" />
-      <section className="metric-grid">
-        {[
-          ["执行中", health?.activeRuns ?? 0],
-          ["排队", health?.queuedRuns ?? 0],
-          ["子进程", health?.children ?? 0],
-          ["Outbox 积压", health?.outboxBacklog ?? 0],
-        ].map(([label, value]) => (
-          <div className="settings-panel" key={String(label)}>
-            <div className="settings-panel-body">
-              <div className="metric-label">{String(label)}</div>
-              <div className="metric-value">{String(value)}</div>
-            </div>
-          </div>
-        ))}
-      </section>
-      <SettingsPanel title="服务操作" description="清理和重启均需要二次确认；重启会中断在途轮次。">
-        <Space wrap>
-          <Popconfirm
-            title="重启服务？"
-            content="在途轮次会标记中断。"
-            onConfirm={() => client.adminRestart().then(() => showToast("重启中…"))}
+      {loading && !health ? (
+        <SettingsSkeleton />
+      ) : (
+        <>
+          <section className="metric-grid">
+            {[
+              ["执行中", health?.activeRuns ?? 0],
+              ["排队", health?.queuedRuns ?? 0],
+              ["子进程", health?.children ?? 0],
+              ["Outbox 积压", health?.outboxBacklog ?? 0],
+            ].map(([label, value]) => (
+              <div className="settings-panel" key={String(label)}>
+                <div className="settings-panel-body">
+                  <div className="metric-label">{String(label)}</div>
+                  <div className="metric-value">{String(value)}</div>
+                </div>
+              </div>
+            ))}
+          </section>
+          <SettingsPanel title="服务操作" description="清理和重启均需要二次确认；重启会中断在途轮次。">
+            <Space wrap>
+              <Popconfirm
+                title="重启服务？"
+                content="在途轮次会标记中断。"
+                onConfirm={() => client.adminRestart().then(() => showToast("重启中…"))}
+              >
+                <Button data-testid="restart-service" status="warning">
+                  重启服务
+                </Button>
+              </Popconfirm>
+              <Popconfirm
+                title="清理 30 天前产物？"
+                onConfirm={() =>
+                  client.adminPruneArtifacts(30).then((result) => showToast(`清理产物 ${result.removed} 个`))
+                }
+              >
+                <Button data-testid="prune-artifacts">清理 30 天前产物</Button>
+              </Popconfirm>
+              <Popconfirm
+                title="清理 30 天前轨迹？"
+                onConfirm={() =>
+                  client.adminPruneTraces(30).then((result) => showToast(`清理轨迹 ${result.removed} 条`))
+                }
+              >
+                <Button data-testid="prune-traces">清理 30 天前轨迹</Button>
+              </Popconfirm>
+            </Space>
+          </SettingsPanel>
+
+          <SettingsPanel
+            title="Trace 搜索"
+            extra={<Typography.Text type="secondary">飞书 eventId / 会话 id / 轮次 id</Typography.Text>}
           >
-            <Button data-testid="restart-service" status="warning">
-              重启服务
-            </Button>
-          </Popconfirm>
-          <Popconfirm
-            title="清理 30 天前产物？"
-            onConfirm={() =>
-              client.adminPruneArtifacts(30).then((result) => showToast(`清理产物 ${result.removed} 个`))
+            <div className="trace-search-row">
+              <Input
+                data-testid="trace-search-input"
+                placeholder="ev_... / cv_... / run_..."
+                value={traceQuery}
+                onChange={setTraceQuery}
+                onPressEnter={() => void searchTraces()}
+              />
+              <Button
+                data-testid="trace-search-button"
+                type="primary"
+                icon={<IconSearch />}
+                onClick={() => void searchTraces()}
+              >
+                搜索
+              </Button>
+            </div>
+            <div className="mt-3" data-testid="trace-results">
+              <List
+                dataSource={traces}
+                render={(trace) => (
+                  <List.Item
+                    key={trace.runId}
+                    className="cursor-pointer"
+                    onClick={() => void client.adminTraceById(trace.runId).then((result) => setSpans(result.spans))}
+                  >
+                    <Space wrap>
+                      <Typography.Text code>{trace.runId}</Typography.Text>
+                      <Tag color={trace.status === "completed" ? "green" : "arcoblue"}>{trace.status}</Tag>
+                      <Typography.Text type="secondary">{trace.spanCount} spans</Typography.Text>
+                      {trace.feishuEventId && <Typography.Text type="secondary">{trace.feishuEventId}</Typography.Text>}
+                    </Space>
+                  </List.Item>
+                )}
+              />
+            </div>
+            {spans && (
+              <Collapse className="mt-3" data-testid="trace-spans">
+                {spans.map((span) => (
+                  <Collapse.Item
+                    key={span.spanId}
+                    name={span.spanId}
+                    header={`${new Date(span.ts).toLocaleTimeString()} · ${span.stage} · ${span.event}${span.durationMs === undefined ? "" : ` · ${span.durationMs}ms`}`}
+                  >
+                    <pre className="overflow-x-auto text-xs text-neutral-400">
+                      {JSON.stringify(span.data ?? {}, null, 2)}
+                    </pre>
+                  </Collapse.Item>
+                ))}
+              </Collapse>
+            )}
+          </SettingsPanel>
+
+          <SettingsPanel title="用量（近 14 天）" className="flush">
+            <Table rowKey="day" size="small" columns={usageColumns} data={usage} pagination={false} />
+          </SettingsPanel>
+
+          <SettingsPanel
+            title="实时日志"
+            extra={
+              <Space>
+                <Select
+                  data-testid="log-level-filter"
+                  value={logLevel}
+                  onChange={(value) => setLogLevel(String(value))}
+                  options={[
+                    { value: "all", label: "全部级别" },
+                    { value: "info", label: "info" },
+                    { value: "warn", label: "warn" },
+                    { value: "error", label: "error" },
+                    { value: "debug", label: "debug" },
+                  ]}
+                />
+                <Button data-testid="refresh-logs" icon={<IconRefresh />} onClick={load}>
+                  刷新
+                </Button>
+              </Space>
             }
           >
-            <Button data-testid="prune-artifacts">清理 30 天前产物</Button>
-          </Popconfirm>
-          <Popconfirm
-            title="清理 30 天前轨迹？"
-            onConfirm={() => client.adminPruneTraces(30).then((result) => showToast(`清理轨迹 ${result.removed} 条`))}
-          >
-            <Button data-testid="prune-traces">清理 30 天前轨迹</Button>
-          </Popconfirm>
-        </Space>
-      </SettingsPanel>
-
-      <SettingsPanel
-        title="Trace 搜索"
-        extra={<Typography.Text type="secondary">飞书 eventId / 会话 id / 轮次 id</Typography.Text>}
-      >
-        <div className="trace-search-row">
-          <Input
-            data-testid="trace-search-input"
-            placeholder="ev_... / cv_... / run_..."
-            value={traceQuery}
-            onChange={setTraceQuery}
-            onPressEnter={() => void searchTraces()}
-          />
-          <Button
-            data-testid="trace-search-button"
-            type="primary"
-            icon={<IconSearch />}
-            onClick={() => void searchTraces()}
-          >
-            搜索
-          </Button>
-        </div>
-        <div className="mt-3" data-testid="trace-results">
-          <List
-            dataSource={traces}
-            render={(trace) => (
-              <List.Item
-                key={trace.runId}
-                className="cursor-pointer"
-                onClick={() => void client.adminTraceById(trace.runId).then((result) => setSpans(result.spans))}
-              >
-                <Space wrap>
-                  <Typography.Text code>{trace.runId}</Typography.Text>
-                  <Tag color={trace.status === "completed" ? "green" : "arcoblue"}>{trace.status}</Tag>
-                  <Typography.Text type="secondary">{trace.spanCount} spans</Typography.Text>
-                  {trace.feishuEventId && <Typography.Text type="secondary">{trace.feishuEventId}</Typography.Text>}
-                </Space>
-              </List.Item>
-            )}
-          />
-        </div>
-        {spans && (
-          <Collapse className="mt-3" data-testid="trace-spans">
-            {spans.map((span) => (
-              <Collapse.Item
-                key={span.spanId}
-                name={span.spanId}
-                header={`${new Date(span.ts).toLocaleTimeString()} · ${span.stage} · ${span.event}${span.durationMs === undefined ? "" : ` · ${span.durationMs}ms`}`}
-              >
-                <pre className="overflow-x-auto text-xs text-neutral-400">
-                  {JSON.stringify(span.data ?? {}, null, 2)}
-                </pre>
-              </Collapse.Item>
-            ))}
-          </Collapse>
-        )}
-      </SettingsPanel>
-
-      <SettingsPanel title="用量（近 14 天）" className="flush">
-        <Table rowKey="day" size="small" columns={usageColumns} data={usage} pagination={false} />
-      </SettingsPanel>
-
-      <SettingsPanel
-        title="实时日志"
-        extra={
-          <Space>
-            <Select
-              data-testid="log-level-filter"
-              value={logLevel}
-              onChange={(value) => setLogLevel(String(value))}
-              options={[
-                { value: "all", label: "全部级别" },
-                { value: "info", label: "info" },
-                { value: "warn", label: "warn" },
-                { value: "error", label: "error" },
-                { value: "debug", label: "debug" },
-              ]}
-            />
-            <Button data-testid="refresh-logs" icon={<IconRefresh />} onClick={load}>
-              刷新
-            </Button>
-          </Space>
-        }
-      >
-        <div className="log-panel" data-testid="log-lines">
-          {filteredLogs.map((entry) => (
-            <div
-              key={entry.seq}
-              className={
-                entry.level === "error"
-                  ? "text-red-400"
-                  : entry.level === "warn"
-                    ? "text-amber-400"
-                    : "text-neutral-400"
-              }
-            >
-              {new Date(entry.ts).toLocaleTimeString()} [{entry.component}] {entry.message}
+            <div className="log-panel" data-testid="log-lines">
+              {filteredLogs.map((entry) => (
+                <div
+                  key={entry.seq}
+                  className={
+                    entry.level === "error"
+                      ? "text-red-400"
+                      : entry.level === "warn"
+                        ? "text-amber-400"
+                        : "text-neutral-400"
+                  }
+                >
+                  {new Date(entry.ts).toLocaleTimeString()} [{entry.component}] {entry.message}
+                </div>
+              ))}
+              {!filteredLogs.length && <Typography.Text type="secondary">暂无匹配日志</Typography.Text>}
             </div>
-          ))}
-          {!filteredLogs.length && <Typography.Text type="secondary">暂无匹配日志</Typography.Text>}
-        </div>
-      </SettingsPanel>
+          </SettingsPanel>
+        </>
+      )}
     </div>
   );
 }
@@ -450,6 +477,23 @@ function ServiceSection() {
 export function SettingsApp({ route }: { route: string }) {
   const current = (SECTIONS.find((section) => route.includes(section.id))?.id ?? "service") as SectionId;
   const currentLabel = SECTIONS.find((section) => section.id === current)?.label ?? "系统设置";
+
+  // 进入设置页即预取核心配置数据（IM/模型），点开任一 Section 首帧命中缓存
+  useEffect(() => {
+    void refreshCache(SETTINGS_KEYS.im, async () => {
+      const [status, config] = await Promise.all([client.adminImStatus(), client.adminConfig()]);
+      return { status, credentials: config.credentials };
+    }).catch(() => {});
+    void refreshCache(SETTINGS_KEYS.models, async () => {
+      const [catalog, config, syncStatus] = await Promise.all([
+        client.adminModels<CatalogProvider[]>({ type: "models.catalog" }),
+        client.adminConfig(),
+        client.adminModels<ModelCatalogSyncStatus>({ type: "models.catalogSyncStatus" }),
+      ]);
+      return { catalog: Array.isArray(catalog) ? catalog : [], config, syncStatus };
+    }).catch(() => {});
+  }, []);
+
   return (
     <div className="settings-layout">
       <aside className="settings-sidebar">
@@ -465,29 +509,35 @@ export function SettingsApp({ route }: { route: string }) {
           />
           <strong>系统设置</strong>
         </div>
-        <div className="settings-nav-title">工作区管理</div>
-        <Menu
-          selectedKeys={[current]}
-          onClickMenuItem={(key) => {
-            location.hash = `#/settings/${key}`;
-          }}
-        >
+        <nav className="settings-nav" aria-label="设置分区">
           {SECTIONS.map((section) => {
             const NavIcon = section.icon;
+            const active = current === section.id;
             return (
-              <Menu.Item key={section.id} data-testid={`settings-tab-${section.id}`}>
-                <span className="settings-nav-item">
-                  <NavIcon />
-                  <span>{section.label}</span>
-                </span>
-              </Menu.Item>
+              <button
+                key={section.id}
+                type="button"
+                data-testid={`settings-tab-${section.id}`}
+                aria-current={active ? "page" : undefined}
+                className={`settings-nav-button ${active ? "active" : ""}`}
+                onClick={() => {
+                  location.hash = `#/settings/${section.id}`;
+                }}
+              >
+                <NavIcon />
+                <span>{section.label}</span>
+              </button>
             );
           })}
-        </Menu>
+        </nav>
       </aside>
       <div className="settings-workspace">
         <header className="settings-topbar">
-          <span>{currentLabel}</span>
+          <span className="settings-breadcrumb">
+            <span>系统设置</span>
+            <span className="settings-breadcrumb-sep">/</span>
+            <strong>{currentLabel}</strong>
+          </span>
           <ThemeToggle />
         </header>
         <main className="settings-main">

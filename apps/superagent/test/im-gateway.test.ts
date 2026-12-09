@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SuperAgentConfig } from "@spcode/shared/superagent";
@@ -315,6 +315,101 @@ describe("reliability", () => {
     const h = await makeHarness({ secrets: false });
     expect(h.gateway.status().enabled).toBe(false);
     expect(h.gateway.status().connected).toBe(false);
+    await h.cleanup();
+  });
+});
+
+describe("media messages", () => {
+  const pngAttachment = { name: "img.png", mimeType: "image/png", data: Buffer.from("png-bytes").toString("base64") };
+
+  it("纯图片消息不再被丢弃：建会话、prompt 带合成文本与图片、附件落 uploads", async () => {
+    const h = await makeHarness();
+    await h.fake.emitMessage(groupMessage({ text: "", messageType: "image", attachments: [pngAttachment] }));
+    const conversation = h.store.getConversationBySourceKey("feishu_group", "oc_ok");
+    expect(conversation).toBeTruthy();
+    expect(conversation!.title).toContain("[图片]");
+    await h.waitFor(() => h.runner.records[0]?.prompts.length === 1);
+    const prompt = h.runner.records[0]!.prompts[0]!;
+    expect(prompt.text).toContain("附件");
+    expect(prompt.images?.[0]?.mimeType).toBe("image/png");
+    const userMessage = h.store.listMessages(conversation!.id).find((m) => m.role === "user")!;
+    expect(userMessage.content.attachments).toHaveLength(1);
+    expect(readdirSync(join(conversation!.workspacePath, "uploads"))).toHaveLength(1);
+    await h.cleanup();
+  });
+
+  it("图文混排：文字进 prompt、图片进 images、@ 占位被剥离", async () => {
+    const h = await makeHarness();
+    await h.fake.emitMessage(
+      groupMessage({ text: "@_user_1 请分析这张图", messageType: "post", attachments: [pngAttachment] }),
+    );
+    await h.waitFor(() => h.runner.records[0]?.prompts.length === 1);
+    const prompt = h.runner.records[0]!.prompts[0]!;
+    expect(prompt.text).toContain("请分析这张图");
+    expect(prompt.text).not.toContain("@_user_1");
+    expect(prompt.images).toHaveLength(1);
+    await h.cleanup();
+  });
+
+  it("文件附件以文本引用进入 prompt 且不落 images", async () => {
+    const h = await makeHarness();
+    await h.fake.emitMessage(
+      groupMessage({
+        text: "",
+        messageType: "file",
+        attachments: [{ name: "需求.pdf", mimeType: "application/pdf", data: Buffer.from("pdf").toString("base64") }],
+      }),
+    );
+    await h.waitFor(() => h.runner.records[0]?.prompts.length === 1);
+    const prompt = h.runner.records[0]!.prompts[0]!;
+    expect(prompt.images).toBeUndefined();
+    expect(prompt.text).toContain("需求.pdf");
+    expect(prompt.text).toContain("uploads/");
+    await h.cleanup();
+  });
+
+  it("不支持类型：已授权来源收到提示回复且不开轮次", async () => {
+    const h = await makeHarness();
+    await h.fake.emitMessage(groupMessage({ text: "", messageType: "sticker", unsupportedType: "sticker" }));
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "reply"));
+    expect(String(h.fake.messages.find((m) => m.kind === "reply")!.content)).toContain("暂不支持");
+    expect(h.store.listConversations()).toHaveLength(0);
+    expect(h.runner.records[0]?.prompts ?? []).toHaveLength(0);
+    await h.cleanup();
+  });
+
+  it("不支持类型：未授权来源静默落库不回复", async () => {
+    const h = await makeHarness();
+    await h.fake.emitMessage(
+      groupMessage({ operatorOpenId: "ou_bob", text: "", messageType: "sticker", unsupportedType: "sticker" }),
+    );
+    expect(h.fake.messages).toHaveLength(0);
+    const unauthorized = h.store.recentUnauthorized();
+    expect(unauthorized[0]?.snippet).toContain("sticker");
+    await h.cleanup();
+  });
+
+  it("待决提问时带附件的消息开新轮次而非被当作答案", async () => {
+    const h = await makeHarness();
+    const conversation = h.service.createConversation({}, { source: "feishu_group", sourceKey: "oc_ok" });
+    h.runner.scripts.set(conversation.id, {
+      questionRequest: { requestId: "q_media", questions: [{ id: "0", question: "选哪个？", options: ["A", "B"] }] },
+      finalText: "完成",
+    });
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 帮我看看" }));
+    await h.waitFor(() => h.store.pendingConfirmations(conversation.id).length === 1);
+    const confirmation = h.store.pendingConfirmations(conversation.id)[0]!;
+    // 带附件的消息不得作为提问答案：应排队为新轮次
+    await h.fake.emitMessage(
+      groupMessage({ text: "@_user_1 选 A，参考这张图", messageType: "image", attachments: [pngAttachment] }),
+    );
+    await h.waitFor(() => h.store.activeRuns(conversation.id).length === 2);
+    expect(h.runner.records[0]!.questionReplies).toHaveLength(0);
+    expect(h.runner.records[0]!.prompts).toHaveLength(1);
+    // 裁决提问后，排队的附件轮次继续执行且图片随 prompt 传入
+    h.service.decideConfirmation(confirmation.id, { approved: true, answers: { "0": "A" } }, "ou_alice");
+    await h.waitFor(() => h.runner.records[0]!.prompts.length === 2);
+    expect(h.runner.records[0]!.prompts[1]!.images).toHaveLength(1);
     await h.cleanup();
   });
 });

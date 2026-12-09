@@ -358,3 +358,35 @@ test("系统设置：手动白名单、trace 搜索、日志与 Modal 账号创�
   await page.getByTestId("back-to-chat").click();
   await expect(page.getByTestId("conv-list")).toBeVisible();
 });
+
+test("会话行菜单删除会话（桌面端同款 ⋯ 菜单）", async ({ page }) => {
+  await enter(page);
+  await page.getByTestId("new-chat").click();
+  await expect(page.getByTestId("composer-input")).toBeVisible();
+  const item = page.locator("[data-testid^='conv-item-']").first();
+  const convId = ((await item.getAttribute("data-testid")) ?? "").replace("conv-item-", "");
+  await item.hover();
+  await page.getByTestId(`conv-menu-${convId}`).click();
+  await page.getByTestId(`conv-delete-${convId}`).click();
+  const modal = page.locator(".arco-modal");
+  await expect(modal).toBeVisible();
+  await modal.getByRole("button", { name: "删除" }).click();
+  await expect(latestToast(page)).toContainText("会话已删除");
+  await expect(page.getByTestId(`conv-item-${convId}`)).toHaveCount(0);
+  // 删除活跃会话后回到空工作区
+  await expect(page.getByTestId("empty-new-chat")).toBeVisible();
+});
+
+test("设置页二次进入命中缓存：无骨架屏直接渲染", async ({ page }) => {
+  await enter(page);
+  await openSettings(page, "models");
+  await expect(page.locator('[data-testid="provider-row"]').first()).toBeVisible();
+  await page.getByTestId("back-to-chat").click();
+  await expect(page.getByTestId("conv-list")).toBeVisible();
+  await page.getByTestId("user-menu").click();
+  await page.getByTestId("settings-link").click();
+  await page.getByTestId("settings-tab-models").click();
+  // 缓存命中：不显示骨架屏，供应商行立即可见
+  await expect(page.getByTestId("settings-skeleton")).toHaveCount(0);
+  await expect(page.locator('[data-testid="provider-row"]').first()).toBeVisible();
+});

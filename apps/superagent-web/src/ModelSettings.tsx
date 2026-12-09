@@ -4,7 +4,6 @@ import {
   Empty,
   Form,
   Input,
-  List,
   Modal,
   Pagination,
   Popconfirm,
@@ -14,7 +13,7 @@ import {
   Tag,
   Typography,
 } from "@arco-design/web-react";
-import { IconPlus, IconRefresh, IconSearch } from "@arco-design/web-react/icon";
+import { IconCloud, IconPlus, IconRefresh, IconRight, IconRobot, IconSearch } from "@arco-design/web-react/icon";
 import type {
   AddCustomModelInput,
   CatalogModel,
@@ -35,7 +34,8 @@ import type { SuperAgentConfig } from "@spcode/shared/superagent";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { client } from "./api";
 import { ModelDiscovery } from "./ModelDiscovery";
-import { SettingsPageHeader, SettingsPanel } from "./settings-ui";
+import { readCache, refreshCache, SETTINGS_KEYS } from "./settings-cache";
+import { SettingsPageHeader, SettingsPanel, SettingsSkeleton } from "./settings-ui";
 import { useStore } from "./store";
 
 const PAGE_SIZE = 30;
@@ -47,6 +47,13 @@ const ROLE_APIS = new Set([
 ]);
 
 type Config = SuperAgentConfig & { configFile: string };
+
+/** 缓存载荷：目录 + 配置 + 同步状态，三者同进同出避免版本错位。 */
+interface ModelsCache {
+  catalog: CatalogProvider[];
+  config: Config;
+  syncStatus: ModelCatalogSyncStatus | null;
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -81,34 +88,49 @@ export function ModelSettings() {
   const showToast = useStore((state) => state.showToast);
   const loadModels = useStore((state) => state.loadModels);
   const modelsRevision = useStore((state) => state.modelsRevision);
-  const [catalog, setCatalog] = useState<CatalogProvider[]>([]);
-  const [config, setConfig] = useState<Config | null>(null);
-  const [syncStatus, setSyncStatus] = useState<ModelCatalogSyncStatus | null>(null);
+  // 有缓存时首帧直接渲染缓存内容，后台刷新回填；无缓存才显示骨架屏
+  const cached = readCache<ModelsCache>(SETTINGS_KEYS.models);
+  const [catalog, setCatalog] = useState<CatalogProvider[]>(cached?.catalog ?? []);
+  const [config, setConfig] = useState<Config | null>(cached?.config ?? null);
+  const [syncStatus, setSyncStatus] = useState<ModelCatalogSyncStatus | null>(cached?.syncStatus ?? null);
+  const [loading, setLoading] = useState(!cached);
   const [detail, setDetail] = useState<string | null>(null);
   const [providerEditor, setProviderEditor] = useState<{ provider?: CatalogProvider } | null>(null);
   const [discovery, setDiscovery] = useState<CatalogProvider | null>(null);
-  const [defaultValue, setDefaultValue] = useState("");
+  const [defaultValue, setDefaultValue] = useState(() =>
+    cached?.config.defaultModel
+      ? modelKey(cached.config.defaultModel.provider, cached.config.defaultModel.modelId)
+      : "",
+  );
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [nextCatalog, nextConfig, nextSync] = await Promise.all([
-        client.adminModels<CatalogProvider[]>({ type: "models.catalog" }),
-        client.adminConfig(),
-        client.adminModels<ModelCatalogSyncStatus>({ type: "models.catalogSyncStatus" }),
-      ]);
-      const normalized = Array.isArray(nextCatalog) ? nextCatalog : [];
-      setCatalog(normalized);
+      const data = await refreshCache(SETTINGS_KEYS.models, async () => {
+        const [nextCatalog, nextConfig, nextSync] = await Promise.all([
+          client.adminModels<CatalogProvider[]>({ type: "models.catalog" }),
+          client.adminConfig(),
+          client.adminModels<ModelCatalogSyncStatus>({ type: "models.catalogSyncStatus" }),
+        ]);
+        return {
+          catalog: Array.isArray(nextCatalog) ? nextCatalog : [],
+          config: nextConfig,
+          syncStatus: nextSync,
+        };
+      });
+      setCatalog(data.catalog);
       setDiscovery((current) =>
-        current ? (normalized.find((item) => item.provider === current.provider) ?? null) : null,
+        current ? (data.catalog.find((item) => item.provider === current.provider) ?? null) : null,
       );
-      setConfig(nextConfig);
+      setConfig(data.config);
       setDefaultValue(
-        nextConfig.defaultModel ? modelKey(nextConfig.defaultModel.provider, nextConfig.defaultModel.modelId) : "",
+        data.config.defaultModel ? modelKey(data.config.defaultModel.provider, data.config.defaultModel.modelId) : "",
       );
-      setSyncStatus(nextSync);
+      setSyncStatus(data.syncStatus);
     } catch (error) {
       showToast(displayError(error));
+    } finally {
+      setLoading(false);
     }
   }, [showToast]);
 
@@ -211,141 +233,177 @@ export function ModelSettings() {
           </Button>
         }
       />
-      <SettingsPanel title="默认模型" description="新会话默认使用，会话输入区可以单独切换。">
-        <div className="flex flex-wrap gap-2">
-          <Select
-            data-testid="default-model"
-            className="min-w-64 flex-1"
-            placeholder="未设置"
-            allowClear
-            showSearch
-            value={defaultValue || undefined}
-            options={enabledDefaults}
-            onChange={(value) => setDefaultValue(String(value ?? ""))}
-          />
-          <Button
-            data-testid="save-default-model"
-            type="primary"
-            onClick={() =>
-              void saveConfig({ defaultModel: defaultValue ? parseModelKey(defaultValue) : null }, "默认模型已保存")
-            }
-          >
-            保存
-          </Button>
-        </div>
-      </SettingsPanel>
-
-      {!detailProvider && (
+      {loading && !config ? (
+        <SettingsSkeleton />
+      ) : (
         <>
-          <SettingsPanel
-            title="模型目录"
-            description="目录补丁来自 Pi；自动同步失败不影响已有目录离线使用。"
-            extra={
-              <Space>
-                <Switch
-                  data-testid="model-catalog-auto-sync"
-                  checked={config?.modelCatalogAutoSync ?? true}
-                  onChange={(checked) => void saveConfig({ modelCatalogAutoSync: checked })}
-                />
-                <Typography.Text type="secondary">自动检查更新</Typography.Text>
-                <Button
-                  data-testid="models-refresh-catalog"
-                  icon={<IconRefresh />}
-                  loading={refreshing}
-                  onClick={() => void refreshCatalog()}
-                >
-                  刷新目录
-                </Button>
-              </Space>
-            }
-          >
-            <Typography.Text type="secondary" data-testid="model-catalog-sync-status">
-              {syncStatus?.inProgress
-                ? "正在刷新…"
-                : syncStatus?.lastError
-                  ? `最近刷新失败：${syncStatus.lastError}`
-                  : syncStatus?.lastSyncedAt
-                    ? `最近成功：${new Date(syncStatus.lastSyncedAt).toLocaleString()}`
-                    : "尚未成功同步"}
-            </Typography.Text>
-          </SettingsPanel>
-          {(["configured", "unconfigured"] as const).map((group) => {
-            const configured = group === "configured";
-            const providers = catalog.filter((provider) => provider.configured === configured);
-            return (
-              <SettingsPanel
-                key={group}
-                title={configured ? "已配置供应商" : "未配置供应商"}
-                description={configured ? `${providers.length} 个` : "保存密钥后即可选择模型"}
+          <SettingsPanel title="默认模型" description="新会话默认使用，会话输入区可以单独切换。">
+            <div className="flex flex-wrap gap-2">
+              <Select
+                data-testid="default-model"
+                className="min-w-64 flex-1"
+                placeholder="未设置"
+                allowClear
+                showSearch
+                value={defaultValue || undefined}
+                options={enabledDefaults}
+                onChange={(value) => setDefaultValue(String(value ?? ""))}
+              />
+              <Button
+                data-testid="save-default-model"
+                type="primary"
+                onClick={() =>
+                  void saveConfig({ defaultModel: defaultValue ? parseModelKey(defaultValue) : null }, "默认模型已保存")
+                }
               >
-                <List
-                  dataSource={providers}
-                  noDataElement={
-                    <Empty description={configured ? "还没有已配置密钥的供应商" : "所有目录供应商均已配置"} />
-                  }
-                  render={(provider) => (
-                    <List.Item key={provider.provider} data-testid="provider-row" data-provider={provider.provider}>
-                      <List.Item.Meta
-                        title={
-                          <Space>
-                            <Button
-                              type="text"
+                保存
+              </Button>
+            </div>
+          </SettingsPanel>
+
+          {!detailProvider && (
+            <>
+              <SettingsPanel
+                title="模型目录"
+                description="目录补丁来自 Pi；自动同步失败不影响已有目录离线使用。"
+                extra={
+                  <Space>
+                    <Switch
+                      data-testid="model-catalog-auto-sync"
+                      checked={config?.modelCatalogAutoSync ?? true}
+                      onChange={(checked) => void saveConfig({ modelCatalogAutoSync: checked })}
+                    />
+                    <Typography.Text type="secondary">自动检查更新</Typography.Text>
+                    <Button
+                      data-testid="models-refresh-catalog"
+                      icon={<IconRefresh />}
+                      loading={refreshing}
+                      onClick={() => void refreshCatalog()}
+                    >
+                      刷新目录
+                    </Button>
+                  </Space>
+                }
+              >
+                <Typography.Text type="secondary" data-testid="model-catalog-sync-status">
+                  {syncStatus?.inProgress
+                    ? "正在刷新…"
+                    : syncStatus?.lastError
+                      ? `最近刷新失败：${syncStatus.lastError}`
+                      : syncStatus?.lastSyncedAt
+                        ? `最近成功：${new Date(syncStatus.lastSyncedAt).toLocaleString()}`
+                        : "尚未成功同步"}
+                </Typography.Text>
+              </SettingsPanel>
+              {(["configured", "unconfigured"] as const).map((group) => {
+                const configured = group === "configured";
+                const providers = catalog.filter((provider) => provider.configured === configured);
+                return (
+                  <SettingsPanel
+                    key={group}
+                    title={configured ? "已配置供应商" : "未配置供应商"}
+                    description={configured ? `${providers.length} 个` : "保存密钥后即可选择模型"}
+                  >
+                    <div
+                      className="provider-list"
+                      data-testid={configured ? "configured-providers" : "unconfigured-providers"}
+                    >
+                      {providers.length === 0 && (
+                        <Empty description={configured ? "还没有已配置密钥的供应商" : "所有目录供应商均已配置"} />
+                      )}
+                      {providers.map((provider) => {
+                        const enabledCount = provider.models.filter(
+                          (model) => !disabledModels.has(modelKey(provider.provider, model.modelId)),
+                        ).length;
+                        const providerEnabled = !disabledProviders.has(provider.provider);
+                        return (
+                          <div
+                            key={provider.provider}
+                            className="provider-row"
+                            data-testid="provider-row"
+                            data-provider={provider.provider}
+                          >
+                            <span className="provider-row-glyph" aria-hidden>
+                              <IconCloud />
+                            </span>
+                            <button
+                              type="button"
                               data-testid="provider-open"
+                              className="provider-row-name"
                               onClick={() => setDetail(provider.provider)}
                             >
                               {provider.name}
-                            </Button>
-                            {provider.custom && <Tag size="small">自定义</Tag>}
-                          </Space>
-                        }
-                        description={`${provider.provider} · ${provider.models.length} 个模型`}
-                      />
-                      {provider.configured ? (
-                        <Switch
-                          data-testid={`provider-enabled-${provider.provider}`}
-                          checked={!disabledProviders.has(provider.provider)}
-                          onChange={(checked) => toggleProvider(provider.provider, checked)}
-                        />
-                      ) : (
-                        <Button onClick={() => setDetail(provider.provider)}>配置</Button>
-                      )}
-                    </List.Item>
-                  )}
-                />
-              </SettingsPanel>
-            );
-          })}
+                            </button>
+                            {provider.custom && (
+                              <Tag size="small" className="provider-row-tag">
+                                自定义
+                              </Tag>
+                            )}
+                            <span className="provider-row-meta">
+                              {provider.provider} · {provider.models.length} 个模型
+                            </span>
+                            {provider.configured && providerEnabled && (
+                              <span className="provider-row-count">已启用 {enabledCount} 个</span>
+                            )}
+                            {provider.configured ? (
+                              <Switch
+                                data-testid={`provider-enabled-${provider.provider}`}
+                                checked={providerEnabled}
+                                onChange={(checked) => toggleProvider(provider.provider, checked)}
+                              />
+                            ) : (
+                              <Button size="small" onClick={() => setDetail(provider.provider)}>
+                                配置
+                              </Button>
+                            )}
+                            <button
+                              type="button"
+                              className="provider-row-chevron"
+                              aria-label={`打开 ${provider.name}`}
+                              onClick={() => setDetail(provider.provider)}
+                            >
+                              <IconRight />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </SettingsPanel>
+                );
+              })}
+            </>
+          )}
+
+          {detailProvider && config && (
+            <ProviderDetail
+              provider={detailProvider}
+              disabledModels={disabledModels}
+              onBack={() => setDetail(null)}
+              onEdit={() => setProviderEditor({ provider: detailProvider })}
+              onDiscover={() => setDiscovery(detailProvider)}
+              onToggleModels={toggleModels}
+              onCommand={command}
+              onDeleted={() => setDetail(null)}
+              config={config}
+              onSaveConfig={saveConfig}
+            />
+          )}
+
+          {providerEditor && (
+            <ProviderEditor
+              provider={providerEditor.provider}
+              onClose={() => setProviderEditor(null)}
+              onSaved={async (provider) => {
+                setProviderEditor(null);
+                setDetail(provider);
+                await afterModelsChanged();
+              }}
+            />
+          )}
+          {discovery && (
+            <ModelDiscovery provider={discovery} onClose={() => setDiscovery(null)} onImported={afterModelsChanged} />
+          )}
         </>
-      )}
-
-      {detailProvider && config && (
-        <ProviderDetail
-          provider={detailProvider}
-          disabledModels={disabledModels}
-          onBack={() => setDetail(null)}
-          onEdit={() => setProviderEditor({ provider: detailProvider })}
-          onDiscover={() => setDiscovery(detailProvider)}
-          onToggleModels={toggleModels}
-          onCommand={command}
-          onDeleted={() => setDetail(null)}
-          config={config}
-          onSaveConfig={saveConfig}
-        />
-      )}
-
-      {providerEditor && (
-        <ProviderEditor
-          provider={providerEditor.provider}
-          onClose={() => setProviderEditor(null)}
-          onSaved={async (provider) => {
-            setProviderEditor(null);
-            setDetail(provider);
-            await afterModelsChanged();
-          }}
-        />
-      )}
-      {discovery && (
-        <ModelDiscovery provider={discovery} onClose={() => setDiscovery(null)} onImported={afterModelsChanged} />
       )}
     </div>
   );
@@ -488,32 +546,41 @@ function ProviderDetail({
             }}
           />
         )}
-        <List
-          dataSource={filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)}
-          noDataElement={<Empty description={provider.models.length ? "没有匹配模型" : "尚未添加模型"} />}
-          render={(model) => {
+        <div className="model-list">
+          {filtered.length === 0 && <Empty description={provider.models.length ? "没有匹配模型" : "尚未添加模型"} />}
+          {filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((model) => {
             const key = modelKey(provider.provider, model.modelId);
+            const enabled = !disabledModels.has(key);
             return (
               <div key={key}>
-                <List.Item data-testid="model-row" data-model={key}>
-                  <List.Item.Meta
-                    title={
-                      <Space>
-                        <span>{model.displayName}</span>
-                        {model.source === "custom" && <Tag size="small">自定义</Tag>}
-                        {model.reasoning && (
-                          <Tag size="small" color="arcoblue">
-                            推理
-                          </Tag>
-                        )}
-                      </Space>
-                    }
-                    description={`${model.modelId} · 上下文 ${model.contextWindow} · 输出 ${model.maxTokens}`}
-                  />
-                  <Space wrap>
-                    <Button
-                      size="small"
+                <div className="model-row" data-testid="model-row" data-model={key}>
+                  <span className="model-row-glyph" aria-hidden>
+                    <IconRobot />
+                  </span>
+                  <div className="model-row-copy">
+                    <div className="model-row-title">
+                      <span className="model-row-name">{model.displayName}</span>
+                      {model.source === "custom" && (
+                        <Tag size="small" className="model-row-tag">
+                          自定义
+                        </Tag>
+                      )}
+                      {model.reasoning && (
+                        <Tag size="small" color="arcoblue" className="model-row-tag">
+                          推理
+                        </Tag>
+                      )}
+                    </div>
+                    <div className="model-row-meta">
+                      {model.modelId} · 上下文 {model.contextWindow} · 输出 {model.maxTokens}
+                    </div>
+                  </div>
+                  <div className="model-row-actions">
+                    <button
+                      type="button"
+                      className="model-row-link"
                       data-testid="model-pricing-toggle"
+                      aria-expanded={pricing?.provider === model.provider && pricing.modelId === model.modelId}
                       onClick={() =>
                         setPricing(
                           pricing?.modelId === model.modelId && pricing.provider === model.provider ? null : model,
@@ -521,12 +588,13 @@ function ProviderDetail({
                       }
                     >
                       价格
-                    </Button>
+                    </button>
                     {model.removable && (
                       <>
                         <Button
                           size="small"
                           data-testid="model-edit"
+                          aria-expanded={editing?.provider === model.provider && editing.modelId === model.modelId}
                           onClick={() =>
                             setEditing(
                               editing?.modelId === model.modelId && editing.provider === model.provider ? null : model,
@@ -554,13 +622,19 @@ function ProviderDetail({
                         </Popconfirm>
                       </>
                     )}
-                    <Switch
+                    <button
+                      type="button"
+                      role="switch"
                       data-testid="model-enabled-toggle"
-                      checked={!disabledModels.has(key)}
-                      onChange={(checked) => onToggleModels([key], checked)}
-                    />
-                  </Space>
-                </List.Item>
+                      aria-checked={enabled}
+                      aria-label={`${enabled ? "停用" : "启用"}模型 ${model.displayName}`}
+                      className={`model-toggle ${enabled ? "enabled" : ""}`}
+                      onClick={() => onToggleModels([key], !enabled)}
+                    >
+                      {enabled ? "已启用" : "已停用"}
+                    </button>
+                  </div>
+                </div>
                 {pricing?.provider === model.provider && pricing.modelId === model.modelId && (
                   <PricingEditor model={model} config={config} onSave={onSaveConfig} />
                 )}
@@ -577,8 +651,8 @@ function ProviderDetail({
                 )}
               </div>
             );
-          }}
-        />
+          })}
+        </div>
         <Pagination
           className="mt-3"
           current={page}
