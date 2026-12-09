@@ -17,6 +17,7 @@
 - **发版一律从 `master` 分支打 tag**：功能分支（如 `ui/*`、`fix/*`）必须先合并到 `master`（快进或合并提交），确认 `master` 含全部待发布代码后再走发布流程。禁止直接从功能分支打 tag 发版（beta.43 曾从 `ui/client-polish-s-mark` 直接发，导致 master 落后于已发布版本，已补合并）。合并到 master 后，`master` 应与最新 release tag 对齐。
 - 发布动作：推进 `apps/desktop/package.json` 的 `version`（测试版加 `-beta.N` 后缀）→ **过评审门禁** → 提交 → 打同名 `v*` tag → 推 tag 触发 release.yml。推 tag 时本地 `pre-push` 钩子会拦截，需要显式放行：`SPCODE_ALLOW_TAG_PUSH=1 git push origin <tag>`。release.yml 统一 `prerelease: false`，最新构建始终占 GitHub Latest 位，beta 与稳定版只靠版本号后缀区分。
   - 提交顺序：代码与版本号先提交，评审覆盖那个提交（`reviewedCommit`）；报告与台账再作为一个只改 `docs/code-review/**` 的提交落在后面。门禁显式允许这段尾巴，但中间只要动了代码/测试就必须重新增量评审。
+  - **发版后同步官方中继的内置手机端（仅桌面端远程控制功能需要）**：`spcod-relay` 独立仓库（github.com/spcodhu/Spcod-relay）的 Dockerfile 把手机端 PWA 源码固定在 `SPCOD_PWA_REF=<Spcod 提交>`。桌面端每次发版后，若 `apps/mobile` 有变化，必须把它更新为对应 release commit 并在该仓库单独提交推送，然后重新部署官方中继（`git pull && ./deploy.sh`）——否则从 `https://spcod-relay.hlt.cab/` 打开手机端的用户会一直停留在旧版 PWA（2026-12 v1.2.0 曾因此漏更）。这条只适用于桌面端远程控制的手机端（`apps/mobile`）走官方中继的场景；Super Agent 等其他分支与服务不涉及。
 - **发版前评审是硬门禁**（测试版/稳定版都算）：
   - 流程与 token 预算见 [docs/code-review/README.md](docs/code-review/README.md)：`pnpm review:context` → 分区域评审（子代理/新会话）→ 实跑验证日志落盘 → 写 `docs/code-review/R<N>-<date>.md` → `pnpm review:record` 记台账。
   - 基线固定是**上一个 release tag**，只审增量，不做全量通读；评审与整改分两个会话。
