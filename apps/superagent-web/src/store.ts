@@ -41,6 +41,8 @@ interface StoreState {
   models: ModelInfoWire[];
   modelsRevision: number;
   pluginsRevision: number;
+  /** 轮次状态变更计数：服务诊断 trace 列表据此事件驱动刷新，不做定时轮询。 */
+  serviceRevision: number;
   traceRunId: string | null;
 
   init: () => Promise<void>;
@@ -91,6 +93,7 @@ export const useStore = create<StoreState>((set, get) => ({
   models: [],
   modelsRevision: 0,
   pluginsRevision: 0,
+  serviceRevision: 0,
   traceRunId: null,
 
   init: async () => {
@@ -300,6 +303,7 @@ export const useStore = create<StoreState>((set, get) => ({
         }
         break;
       case "run.updated": {
+        set({ serviceRevision: state.serviceRevision + 1 });
         if (state.detail?.conversation.id === event.conversationId) {
           const runs = state.detail.runs.some((r) => r.id === event.run.id)
             ? state.detail.runs.map((r) => (r.id === event.run.id ? event.run : r))

@@ -11,6 +11,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { type HostEvent, isModelEnabled, type ModelRef, type QuestionAnswers } from "@spcode/shared";
+import { getLogger } from "@spcode/shared/logger";
 import type {
   Artifact,
   Confirmation,
@@ -103,6 +104,9 @@ const PERMISSION_TTL_MS = 10 * 60_000;
 const QUESTION_TTL_MS = 30 * 60_000;
 const STUCK_THRESHOLD_MS = 10 * 60_000;
 const MAX_TEXT = 200_000;
+
+/** 运维日志：轮次生命周期进 LogSink（服务诊断「实时日志」可见），细节仍走 trace。 */
+const logger = getLogger("run");
 
 export class ConversationService {
   readonly store: SuperAgentStore;
@@ -441,6 +445,7 @@ export class ConversationService {
       conversationId: run.conversationId,
       runId: run.id,
     });
+    logger.info(`轮次开始 ${run.id}（会话 ${run.conversationId}）`);
     this.emit({ type: "run.updated", conversationId: run.conversationId, run: this.store.getRun(run.id)! });
     this.refreshStatus(run.conversationId);
 
@@ -1135,6 +1140,10 @@ export class ConversationService {
       },
       durationMs: accum ? now - accum.startedAt : undefined,
     });
+    const endMessage = `轮次结束 ${runId} status=${finalStatus} tools=${accum?.toolCount ?? 0}${accum ? ` duration=${now - accum.startedAt}ms` : ""}`;
+    if (finalStatus === "failed") logger.error(endMessage);
+    else if (finalStatus === "completed") logger.info(endMessage);
+    else logger.warn(endMessage);
     if (scan.artifacts.length) {
       this.trace.emit({
         traceId: runId,

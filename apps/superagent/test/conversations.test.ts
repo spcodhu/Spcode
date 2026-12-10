@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getDefaultLogSink, LogSink, setDefaultLogSink } from "@spcode/shared/logger";
 import { DEFAULT_SUPERAGENT_CONFIG, type SuperAgentConfig, type SuperAgentEvent } from "@spcode/shared/superagent";
 import { afterAll, describe, expect, it } from "vitest";
 import { ConversationService } from "../src/conversations.js";
@@ -462,5 +463,31 @@ describe("health", () => {
     await waitFor(() => store.getRun(run.id)?.status === "completed");
     await service.dispose();
     store.close();
+  });
+});
+
+describe("operational logs", () => {
+  it("轮次生命周期写入 LogSink（服务诊断实时日志可见）", async () => {
+    const previous = getDefaultLogSink();
+    const sink = new LogSink({ ringSize: 100, terminal: false });
+    setDefaultLogSink(sink);
+    try {
+      const { service, store } = makeService();
+      const conversation = service.createConversation({});
+      const { run } = service.sendMessage(conversation.id, { text: "写份日志" }, { channel: "web" });
+      await waitFor(() => store.getRun(run.id)?.status === "completed");
+      const entries = sink.query({ tail: 100 });
+      expect(entries.some((e) => e.component === "run" && e.message.includes(`轮次开始 ${run.id}`))).toBe(true);
+      expect(
+        entries.some(
+          (e) =>
+            e.component === "run" && e.message.includes(`轮次结束 ${run.id}`) && e.message.includes("status=completed"),
+        ),
+      ).toBe(true);
+      await service.dispose();
+      store.close();
+    } finally {
+      setDefaultLogSink(previous);
+    }
   });
 });

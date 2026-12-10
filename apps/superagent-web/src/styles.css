@@ -1709,6 +1709,20 @@ button:disabled {
   border-radius: 8px;
 }
 
+/* 弹窗内的日志面板：更高视口，仍限高滚动 */
+.log-panel-tall {
+  max-height: 60vh;
+}
+
+/* trace/日志弹窗工具行：左侧计数/过滤，右侧刷新 */
+.trace-modal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
 .arco-list-item,
 .arco-list-item-content {
   min-width: 0;

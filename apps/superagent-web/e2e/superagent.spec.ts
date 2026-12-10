@@ -344,10 +344,21 @@ test("系统设置：手动白名单、trace 搜索、日志与 Modal 账号创�
   await expect(page.getByTestId("authorized-operator-ou_e2e")).toBeVisible();
 
   await page.getByTestId("settings-tab-service").click();
-  await expect(page.getByTestId("log-lines")).not.toBeEmpty();
+  // trace 表格默认加载最近轮次，无需先输入搜索
+  await expect(page.getByTestId("trace-results")).toContainText("run_");
   await page.getByTestId("trace-search-input").fill(conversationId);
   await page.getByTestId("trace-search-button").click();
   await expect(page.getByTestId("trace-results")).toContainText("run_");
+  // 行内「查看日志」按钮打开 span 弹窗
+  await page.locator('[data-testid^="trace-view-"]').first().click();
+  await expect(page.getByTestId("trace-spans")).toBeVisible();
+  await page.getByTestId("trace-spans-close").click();
+  // 实时日志按需加载：默认不渲染不拉取，打开弹窗后才拉取，关闭即卸载
+  await expect(page.getByTestId("log-lines")).toHaveCount(0);
+  await page.getByTestId("open-logs").click();
+  await expect(page.getByTestId("log-lines")).not.toBeEmpty();
+  await page.getByTestId("logs-close").click();
+  await expect(page.getByTestId("log-lines")).toHaveCount(0);
 
   await page.getByTestId("settings-tab-accounts").click();
   await page.getByTestId("new-user").click();
