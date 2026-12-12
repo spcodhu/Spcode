@@ -21,6 +21,7 @@ function makeService(
     idleExitMs?: number;
     permissionTtlMs?: number;
     questionTtlMs?: number;
+    listAvailableModels?: () => Promise<Array<{ provider: string; modelId: string }>>;
   } = {},
 ) {
   const name = `case_${counter++}`;
@@ -53,6 +54,7 @@ function makeService(
     idleExitMs: options.idleExitMs,
     permissionTtlMs: options.permissionTtlMs,
     questionTtlMs: options.questionTtlMs,
+    listAvailableModels: options.listAvailableModels,
   });
   return { service, store, trace, events, runner, dataDir, confirmationsCreated, runsFinished };
 }
@@ -489,5 +491,135 @@ describe("operational logs", () => {
     } finally {
       setDefaultLogSink(previous);
     }
+  });
+});
+
+describe("model fallback order", () => {
+  const A = { provider: "p", modelId: "a" };
+  const B = { provider: "p", modelId: "b" };
+  const available = async () => [A, B];
+
+  it("静态：默认模型停用时按备用顺序选下一个", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({
+      runner,
+      config: { defaultModel: A, modelFallbackOrder: [B], disabledModels: ["p/a"] },
+      listAvailableModels: available,
+    });
+    const conversation = service.createConversation({});
+    const { run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    expect(runner.records[0]?.input.model).toEqual(B);
+    await service.dispose();
+    store.close();
+  });
+
+  it("运行期：首模型报错且未执行工具→切换备用模型重试成功", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store, trace } = makeService({
+      runner,
+      config: { defaultModel: A, modelFallbackOrder: [B] },
+      listAvailableModels: available,
+    });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, { failPromptForModel: { "p/a": "rate limited" }, finalText: "备用完成" });
+    const { run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    expect(runner.records[0]?.modelChanges).toContainEqual(B);
+    expect(
+      store.listMessages(conversation.id).some((m) => m.role === "notice" && m.content.text?.includes("备用顺序")),
+    ).toBe(true);
+    expect(trace.read(run.id).some((s) => s.stage === "model.fallback" && s.event === "switch")).toBe(true);
+    await service.dispose();
+    store.close();
+  });
+
+  it("运行期：链耗尽→failed 带最后错误", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({
+      runner,
+      config: { defaultModel: A, modelFallbackOrder: [B] },
+      listAvailableModels: available,
+    });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, {
+      failPromptForModel: { "p/a": "err a", "p/b": "err b" },
+    });
+    const { run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "failed");
+    expect(store.getRun(run.id)?.error).toContain("err b");
+    await service.dispose();
+    store.close();
+  });
+
+  it("运行期：已执行工具后报错不重试（避免重复副作用）", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({
+      runner,
+      config: { defaultModel: A, modelFallbackOrder: [B] },
+      listAvailableModels: available,
+    });
+    const conversation = service.createConversation({});
+    // 先发射工具事件再报错：toolCount>0 → 不重试
+    runner.scripts.set(conversation.id, {
+      events: [
+        { type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: {} },
+        { type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "boom" } },
+      ],
+    });
+    const { run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "failed");
+    expect(runner.records[0]?.modelChanges).toHaveLength(0);
+    await service.dispose();
+    store.close();
+  });
+
+  it("显式模型严格不回退：报错直接 failed", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({
+      runner,
+      config: { defaultModel: A, modelFallbackOrder: [B] },
+      listAvailableModels: available,
+    });
+    const conversation = service.createConversation({ modelProvider: "p", modelId: "a" });
+    runner.scripts.set(conversation.id, { failPromptForModel: { "p/a": "err a" } });
+    const { run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "failed");
+    expect(runner.records[0]?.modelChanges).toHaveLength(0);
+    await service.dispose();
+    store.close();
+  });
+
+  it("settle 带模型错误判 failed；自动重试恢复后判 completed", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({ runner });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, {
+      events: [
+        {
+          type: "message_end",
+          message: { role: "assistant", content: [], stopReason: "error", errorMessage: "transient" },
+        },
+      ],
+    });
+    const first = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    await waitFor(() => store.getRun(first.run.id)?.status === "failed");
+    // 错误后紧跟成功 message_end：陈旧错误被清除 → completed
+    runner.scripts.set(conversation.id, {
+      events: [
+        {
+          type: "message_end",
+          message: { role: "assistant", content: [], stopReason: "error", errorMessage: "transient" },
+        },
+        {
+          type: "message_end",
+          message: { role: "assistant", content: [{ type: "text", text: "恢复" }], stopReason: "stop" },
+        },
+      ],
+    });
+    const second = service.sendMessage(conversation.id, { text: "y" }, { channel: "web" });
+    await waitFor(() => store.getRun(second.run.id)?.status === "completed");
+    await service.dispose();
+    store.close();
   });
 });

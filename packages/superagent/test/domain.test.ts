@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   deriveConversationStatus,
   expireConfirmation,
+  firstAvailableModel,
+  modelFallbackChain,
   newId,
   nextRunStatus,
   resolveConfirmation,
@@ -112,5 +114,30 @@ describe("identifiers", () => {
     expect(newId("cv")).toMatch(/^cv_[a-f0-9]{32}$/);
     expect(newId("run")).toMatch(/^run_[a-f0-9]{32}$/);
     expect(newId("cv")).not.toBe(newId("cv"));
+  });
+});
+
+describe("model fallback order", () => {
+  const a = { provider: "p", modelId: "a" };
+  const b = { provider: "p", modelId: "b" };
+  const c = { provider: "q", modelId: "c" };
+
+  it("firstAvailableModel picks the first available in order", () => {
+    expect(firstAvailableModel([a, b, c], [b, c])).toEqual(b);
+    expect(firstAvailableModel([a, b], [c])).toBeNull();
+    expect(firstAvailableModel([], [a])).toBeNull();
+  });
+
+  it("chain starts with current then follows order, dedup and filter unavailable", () => {
+    expect(modelFallbackChain(a, [b, a, c], [a, b, c])).toEqual([a, b, c]);
+    // 当前模型不可用：链从第一个可用备用开始
+    expect(modelFallbackChain(a, [b, c], [b, c])).toEqual([b, c]);
+    // 备用里不可用的被跳过
+    expect(modelFallbackChain(a, [b, c], [a, c])).toEqual([a, c]);
+  });
+
+  it("chain without current uses order only", () => {
+    expect(modelFallbackChain(null, [b, c], [a, b, c])).toEqual([b, c]);
+    expect(modelFallbackChain(null, [], [a])).toEqual([]);
   });
 });

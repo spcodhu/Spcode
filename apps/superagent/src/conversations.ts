@@ -34,6 +34,7 @@ import {
   assertConversationOperable,
   deriveConversationStatus,
   expireConfirmation,
+  modelFallbackChain,
   newId,
   nextRunStatus,
   resolveConfirmation,
@@ -69,6 +70,8 @@ export interface ServiceDeps {
   runner: SessionRunner;
   /** 控制面用实时 Pi 目录解析模型；测试缺省时只按启停配置判断 */
   resolveModel?: (requested: ModelRef | null, explicit: boolean) => Promise<ModelRef | null>;
+  /** 可用模型目录（启用且已配密钥），供运行期回退链过滤；测试缺省时不回退 */
+  listAvailableModels?: () => Promise<ModelRef[]>;
   plugins?: () => SuperAgentPluginSnapshot;
   onPluginDiagnostic?: (error: { extensionPath: string; event: string; error: string; stack?: string }) => void;
   emit?: (event: SuperAgentEvent) => void;
@@ -97,6 +100,7 @@ interface ChildEntry {
   handle: SessionHandle;
   token: object;
   configRevision: number;
+  model: ModelRef | null;
   idleTimer?: NodeJS.Timeout;
 }
 
@@ -224,6 +228,9 @@ export class ConversationService {
     const candidate = requested ?? config.defaultModel;
     if (isModelEnabled(candidate, config.disabledProviders, config.disabledModels)) return candidate;
     if (explicit && requested) throw new Error("所选模型不存在或已停用，请重新选择");
+    for (const ref of config.modelFallbackOrder) {
+      if (isModelEnabled(ref, config.disabledProviders, config.disabledModels)) return ref;
+    }
     return null;
   }
 
@@ -269,8 +276,10 @@ export class ConversationService {
       const resolved = await this.resolveModelSelection(requested, explicit);
       const child = this.children.get(id);
       if (child?.handle.isAlive()) {
-        if (resolved) await child.handle.setModel(resolved);
-        else await this.retireChild(id, child);
+        if (resolved) {
+          await child.handle.setModel(resolved);
+          child.model = resolved;
+        } else await this.retireChild(id, child);
       }
       modelProvider = resolved?.provider ?? null;
       modelId = resolved?.modelId ?? null;
@@ -493,7 +502,8 @@ export class ConversationService {
           }
         }
       }
-      const child = await this.ensureChild(conversation, run.id);
+      const explicit = !!(conversation.modelProvider && conversation.modelId);
+      let child = await this.ensureChild(conversation, run.id);
       this.store.updateRun(run.id, { pid: child.handle.pid });
       this.trace.emit({
         traceId: run.id,
@@ -507,17 +517,70 @@ export class ConversationService {
           permissionMode: conversation.permissionMode,
         },
       });
-      const promptSpan = this.trace.startSpan({
-        traceId: run.id,
-        stage: "prompt.send",
-        event: "send",
-        conversationId: run.conversationId,
-        runId: run.id,
-        data: { text },
-      });
-      await child.handle.prompt(text, images.length ? images : undefined);
-      promptSpan.end("settled");
-      await this.finishRun(run.id, "completed");
+      // 回退链：跟随默认的会话 = [当前模型, ...备用顺序] 过滤可用去重；显式会话严格单模型。
+      const chain = explicit ? (child.model ? [child.model] : []) : await this.buildFallbackChain(child.model);
+      const attempts: Array<ModelRef | null> = chain.length ? chain : [child.model];
+      let lastError: string | undefined;
+      for (let attempt = 0; attempt < attempts.length; attempt++) {
+        const attemptModel = attempts[attempt]!;
+        if (attempt > 0) {
+          await this.switchChildModel(conversation, run.id, attemptModel);
+          const switched = this.children.get(conversation.id)!;
+          child = { handle: switched.handle, reused: true, model: switched.model };
+          this.store.updateRun(run.id, { pid: child.handle.pid });
+        }
+        const promptSpan = this.trace.startSpan({
+          traceId: run.id,
+          stage: "prompt.send",
+          event: "send",
+          conversationId: run.conversationId,
+          runId: run.id,
+          data: { text, model: attemptModel, attempt },
+        });
+        try {
+          await child.handle.prompt(text, images.length ? images : undefined);
+          promptSpan.end("settled");
+          const settled = this.accum.get(run.id);
+          // settle 后仍带模型错误（pi 自动重试耗尽）视为失败，进入回退或收尾
+          if (settled?.error) throw new Error(settled.error);
+          await this.finishRun(run.id, "completed");
+          return;
+        } catch (error) {
+          promptSpan.end("failed", { error: String(error) }, "error");
+          const accum = this.accum.get(run.id);
+          lastError = error instanceof Error ? error.message : String(error);
+          // 已执行过工具不重试（避免重复副作用）；取消不重试；链耗尽不重试
+          const canRetry = !accum?.cancelled && (accum?.toolCount ?? 0) === 0 && attempt < attempts.length - 1;
+          if (!canRetry) {
+            await this.finishRun(run.id, accum?.cancelled ? "cancelled" : "failed", lastError);
+            return;
+          }
+          const next = attempts[attempt + 1]!;
+          this.trace.emit({
+            traceId: run.id,
+            stage: "model.fallback",
+            event: "switch",
+            level: "warn",
+            conversationId: run.conversationId,
+            runId: run.id,
+            data: { from: attemptModel, to: next, reason: lastError, attempt: attempt + 1 },
+          });
+          this.insertFallbackNotice(conversation, run.id, attemptModel, next, lastError);
+          logger.warn(
+            `模型回退 ${run.id}：${attemptModel?.provider}/${attemptModel?.modelId} → ${next?.provider}/${next?.modelId}（${lastError}）`,
+          );
+          if (accum) {
+            accum.text = "";
+            accum.error = undefined;
+            accum.deltaBuffer = "";
+            if (accum.flushTimer) {
+              clearTimeout(accum.flushTimer);
+              accum.flushTimer = undefined;
+            }
+          }
+        }
+      }
+      await this.finishRun(run.id, "failed", lastError);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const accum = this.accum.get(run.id);
@@ -528,7 +591,14 @@ export class ConversationService {
   private async ensureChild(
     conversation: Conversation,
     runId: string,
-  ): Promise<{ handle: SessionHandle; reused: boolean }> {
+    modelOverride?: ModelRef | null,
+  ): Promise<{ handle: SessionHandle; reused: boolean; model: ModelRef | null }> {
+    const config = this.deps.config();
+    const explicit = !!(conversation.modelProvider && conversation.modelId);
+    const requested: ModelRef | null = explicit
+      ? { provider: conversation.modelProvider!, modelId: conversation.modelId! }
+      : null;
+    const model = modelOverride !== undefined ? modelOverride : await this.resolveModelSelection(requested, explicit);
     let existing = this.children.get(conversation.id);
     if (existing?.handle.isAlive() && existing.configRevision !== this.configRevision) {
       await this.retireChild(conversation.id, existing);
@@ -539,6 +609,14 @@ export class ConversationService {
         clearTimeout(existing.idleTimer);
         existing.idleTimer = undefined;
       }
+      // 复用活子进程时若解析出的模型与子进程当前模型不同（改默认/回退），先切换
+      if (
+        model &&
+        (!existing.model || existing.model.provider !== model.provider || existing.model.modelId !== model.modelId)
+      ) {
+        await existing.handle.setModel(model);
+        existing.model = model;
+      }
       this.trace.emit({
         traceId: runId,
         stage: "child.spawn",
@@ -547,14 +625,8 @@ export class ConversationService {
         runId,
         data: { pid: existing.handle.pid },
       });
-      return { handle: existing.handle, reused: true };
+      return { handle: existing.handle, reused: true, model };
     }
-    const config = this.deps.config();
-    const explicit = !!(conversation.modelProvider && conversation.modelId);
-    const requested: ModelRef | null = explicit
-      ? { provider: conversation.modelProvider!, modelId: conversation.modelId! }
-      : null;
-    const model = await this.resolveModelSelection(requested, explicit);
     const pluginSnapshot = this.deps.plugins?.() ?? EMPTY_SUPERAGENT_PLUGIN_SNAPSHOT;
     const spawnSpan = this.trace.startSpan({
       traceId: runId,
@@ -592,11 +664,58 @@ export class ConversationService {
       },
     );
     spawnSpan.end("ready", { pid: handle.pid });
-    this.children.set(conversation.id, { handle, token, configRevision: this.configRevision });
+    this.children.set(conversation.id, { handle, token, configRevision: this.configRevision, model });
     if (handle.sessionFile() && handle.sessionFile() !== conversation.sessionFile) {
       this.store.updateConversation(conversation.id, { sessionFile: handle.sessionFile() });
     }
-    return { handle, reused: false };
+    return { handle, reused: false, model };
+  }
+
+  /** 运行期回退链：当前模型 + 配置备用顺序，过滤可用去重；无目录查询能力时退化为单模型。 */
+  private async buildFallbackChain(current: ModelRef | null): Promise<ModelRef[]> {
+    if (!this.deps.listAvailableModels) return current ? [current] : [];
+    const available = await this.deps.listAvailableModels();
+    return modelFallbackChain(current, this.deps.config().modelFallbackOrder, available);
+  }
+
+  /** 回退切换模型：活子进程优先 setModel；失败或已死则回收重开。 */
+  private async switchChildModel(conversation: Conversation, runId: string, model: ModelRef | null): Promise<void> {
+    const entry = this.children.get(conversation.id);
+    if (entry?.handle.isAlive() && model) {
+      try {
+        await entry.handle.setModel(model);
+        entry.model = model;
+        return;
+      } catch {
+        // setModel 失败（子进程异常）：回收重开
+      }
+      await this.retireChild(conversation.id, entry);
+    }
+    await this.ensureChild(conversation, runId, model);
+  }
+
+  /** 回退透明化：会话内插一条 notice 说明切换原因，Web 可见。 */
+  private insertFallbackNotice(
+    conversation: Conversation,
+    runId: string,
+    from: ModelRef | null,
+    to: ModelRef | null,
+    reason: string,
+  ): void {
+    const message: Message = {
+      id: newId("msg"),
+      conversationId: conversation.id,
+      role: "notice",
+      kind: "text",
+      content: {
+        text: `模型 ${from ? `${from.provider}/${from.modelId}` : "（未设置）"} 不可用（${reason}），已按备用顺序切换到 ${to ? `${to.provider}/${to.modelId}` : "（无）"} 重试。`,
+      },
+      origin: { channel: conversation.source === "web" ? "web" : "feishu" },
+      runId,
+      createdAt: this.now(),
+    };
+    this.store.insertMessage(message);
+    this.emit({ type: "message.appended", conversationId: conversation.id, message });
   }
 
   private handleChildExit(
@@ -652,9 +771,11 @@ export class ConversationService {
           accum.usage.costUsd += cost;
           accum.usage.turns += 1;
           const model = usage.model;
-          const day = new Date(this.now()).toISOString().slice(0, 10);
+          const now = this.now();
+          const day = new Date(now).toISOString().slice(0, 10);
           this.store.addUsage({
             day,
+            ts: now,
             conversationId,
             provider: model?.provider ?? "unknown",
             modelId: model?.modelId ?? "unknown",
@@ -827,6 +948,7 @@ export class ConversationService {
             .slice(0, MAX_TEXT);
         }
         if (msg.stopReason === "error") accum.error = msg.errorMessage?.trim() || "模型回合错误";
+        else accum.error = undefined; // pi 自动重试恢复后不留陈旧错误
       }
     }
 

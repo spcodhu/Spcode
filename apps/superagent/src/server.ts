@@ -790,6 +790,25 @@ export class SuperAgentServer {
     if (pathname === "/api/v1/admin/usage" && method === "GET") {
       return json(response, 200, { usage: store.usageSummary(Number(url.searchParams.get("days") ?? 30)) });
     }
+    if (pathname === "/api/v1/admin/usage/summary" && method === "GET") {
+      const now = Date.now();
+      const to = Number(url.searchParams.get("to") ?? now) || now;
+      const from = Number(url.searchParams.get("from") ?? to - 86_400_000) || to - 86_400_000;
+      if (!(from < to) || to - from > 31 * 86_400_000) {
+        return json(response, 400, { error: "时间区间无效（from < to 且跨度 ≤ 31 天）", code: "BAD_RANGE" });
+      }
+      return json(response, 200, store.usageRange({ from, to }));
+    }
+    if (pathname === "/api/v1/admin/metrics" && method === "GET") {
+      const now = Date.now();
+      const to = Number(url.searchParams.get("to") ?? now) || now;
+      const from = Number(url.searchParams.get("from") ?? to - 3_600_000) || to - 3_600_000;
+      if (!(from < to) || to - from > 31 * 86_400_000) {
+        return json(response, 400, { error: "时间区间无效（from < to 且跨度 ≤ 31 天）", code: "BAD_RANGE" });
+      }
+      const bucket = Number(url.searchParams.get("bucket") ?? 60_000) || 60_000;
+      return json(response, 200, store.metricsSeries({ from, to, bucketMs: bucket }));
+    }
     if (pathname === "/api/v1/admin/service/restart" && method === "POST") {
       store.appendAudit(actor, "service.restart_requested", {});
       json(response, 200, { ok: true, restarting: true });

@@ -256,6 +256,8 @@ export interface TraceIndexEntry {
 export interface SuperAgentConfig {
   concurrency: number;
   defaultModel: { provider: string; modelId: string } | null;
+  /** 默认模型不可用时的有序备用列表；仅对跟随默认的会话生效，显式选择模型的会话不受影响。 */
+  modelFallbackOrder: Array<{ provider: string; modelId: string }>;
   maxTurns: number;
   idleExitMinutes: number;
   shareTtlHours: number;
@@ -275,6 +277,7 @@ export interface SuperAgentConfig {
 export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
   concurrency: 2,
   defaultModel: null,
+  modelFallbackOrder: [],
   maxTurns: 80,
   idleExitMinutes: 15,
   shareTtlHours: 24,
@@ -305,6 +308,26 @@ function stringList(value: unknown, maxItems = 200): string[] {
   ].slice(0, maxItems);
 }
 
+/** 模型引用列表清洗：provider/modelId 非空、按 provider/modelId 去重、上限截断。 */
+function modelRefList(value: unknown, maxItems = 20): Array<{ provider: string; modelId: string }> {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: Array<{ provider: string; modelId: string }> = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const provider = typeof record.provider === "string" ? record.provider.trim() : "";
+    const modelId = typeof record.modelId === "string" ? record.modelId.trim() : "";
+    if (!provider || !modelId) continue;
+    const key = `${provider}/${modelId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ provider, modelId });
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
 /** 设置入口统一 sanitize；外部配置永不直接进入 Gate 或会话运行器。 */
 export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
   const value = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
@@ -318,6 +341,7 @@ export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
   return {
     concurrency: boundedInteger(value.concurrency, DEFAULT_SUPERAGENT_CONFIG.concurrency, 1, 8),
     defaultModel: provider && modelId ? { provider, modelId } : null,
+    modelFallbackOrder: modelRefList(value.modelFallbackOrder),
     maxTurns: boundedInteger(value.maxTurns, DEFAULT_SUPERAGENT_CONFIG.maxTurns, 1, 500),
     idleExitMinutes: boundedInteger(value.idleExitMinutes, DEFAULT_SUPERAGENT_CONFIG.idleExitMinutes, 1, 240),
     shareTtlHours: boundedInteger(value.shareTtlHours, DEFAULT_SUPERAGENT_CONFIG.shareTtlHours, 1, 720),

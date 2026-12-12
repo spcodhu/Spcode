@@ -64,6 +64,25 @@ describe("config sanitize", () => {
     expect(sanitizeSuperAgentConfig({ publicUrl: "ftp://x" }).publicUrl).toBe("");
     expect(sanitizeSuperAgentConfig({ publicUrl: "not a url" }).publicUrl).toBe("");
   });
+
+  it("sanitizes modelFallbackOrder: trim, dedup, drop invalid, cap", () => {
+    const config = sanitizeSuperAgentConfig({
+      modelFallbackOrder: [
+        { provider: " p ", modelId: " a " },
+        { provider: "p", modelId: "a" }, // 重复
+        { provider: "", modelId: "x" }, // 非法
+        { provider: "q", modelId: "b" },
+        "garbage",
+      ],
+    });
+    expect(config.modelFallbackOrder).toEqual([
+      { provider: "p", modelId: "a" },
+      { provider: "q", modelId: "b" },
+    ]);
+    expect(sanitizeSuperAgentConfig({}).modelFallbackOrder).toEqual([]);
+    const many = Array.from({ length: 30 }, (_, i) => ({ provider: "p", modelId: `m${i}` }));
+    expect(sanitizeSuperAgentConfig({ modelFallbackOrder: many }).modelFallbackOrder).toHaveLength(20);
+  });
 });
 
 describe("message parse", () => {

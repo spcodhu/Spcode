@@ -319,6 +319,36 @@ export class ControlClient {
     return this.request("GET", `/api/v1/admin/usage?days=${days}`);
   }
 
+  /** 区间用量汇总（数字卡 / 按模型用量表）。 */
+  adminUsageSummary(params: { from: number; to: number }): Promise<{
+    totals: { inputTokens: number; outputTokens: number; costUsd: number };
+    byModel: Array<{ provider: string; modelId: string; inputTokens: number; outputTokens: number; costUsd: number }>;
+  }> {
+    return this.request("GET", `/api/v1/admin/usage/summary?from=${params.from}&to=${params.to}`);
+  }
+
+  /** 服务大盘时间序列：gauges 桶均值、吞吐/token 桶求和，token 按模型拆序列。 */
+  adminMetrics(params: { from: number; to: number; bucket: number }): Promise<{
+    from: number;
+    to: number;
+    bucketMs: number;
+    buckets: number[];
+    activeRuns: number[];
+    queuedRuns: number[];
+    completed: number[];
+    failed: number[];
+    tokenSeries: Array<{
+      provider: string;
+      modelId: string;
+      input: number[];
+      output: number[];
+      costUsd: number[];
+    }>;
+    totals: { inputTokens: number; outputTokens: number; costUsd: number };
+  }> {
+    return this.request("GET", `/api/v1/admin/metrics?from=${params.from}&to=${params.to}&bucket=${params.bucket}`);
+  }
+
   adminRestart(): Promise<{ ok: boolean }> {
     return this.request("POST", "/api/v1/admin/service/restart");
   }

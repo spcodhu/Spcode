@@ -25,7 +25,7 @@ import type {
   TraceIndexEntry,
 } from "@spcode/shared/superagent";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS metadata (
@@ -166,6 +166,24 @@ CREATE TABLE IF NOT EXISTS usage_daily (
   output_tokens INTEGER NOT NULL DEFAULT 0,
   cost_usd REAL NOT NULL DEFAULT 0,
   PRIMARY KEY (day, conversation_id, provider, model_id)
+);
+CREATE TABLE IF NOT EXISTS usage_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  conversation_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS usage_events_ts_idx ON usage_events(ts);
+CREATE TABLE IF NOT EXISTS service_samples (
+  ts INTEGER PRIMARY KEY,
+  active_runs INTEGER NOT NULL,
+  queued_runs INTEGER NOT NULL,
+  children INTEGER NOT NULL,
+  outbox_backlog INTEGER NOT NULL
 );
 `;
 
@@ -968,6 +986,7 @@ export class SuperAgentStore {
 
   addUsage(input: {
     day: string;
+    ts: number;
     conversationId: string;
     provider: string;
     modelId: string;
@@ -975,24 +994,40 @@ export class SuperAgentStore {
     outputTokens: number;
     costUsd: number;
   }): void {
-    this.db
-      .prepare(
-        `INSERT INTO usage_daily(day, conversation_id, provider, model_id, input_tokens, output_tokens, cost_usd)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(day, conversation_id, provider, model_id) DO UPDATE SET
-           input_tokens = input_tokens + excluded.input_tokens,
-           output_tokens = output_tokens + excluded.output_tokens,
-           cost_usd = cost_usd + excluded.cost_usd`,
-      )
-      .run(
-        input.day,
-        input.conversationId,
-        input.provider,
-        input.modelId,
-        input.inputTokens,
-        input.outputTokens,
-        input.costUsd,
-      );
+    this.transaction(() => {
+      this.db
+        .prepare(
+          `INSERT INTO usage_daily(day, conversation_id, provider, model_id, input_tokens, output_tokens, cost_usd)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(day, conversation_id, provider, model_id) DO UPDATE SET
+             input_tokens = input_tokens + excluded.input_tokens,
+             output_tokens = output_tokens + excluded.output_tokens,
+             cost_usd = cost_usd + excluded.cost_usd`,
+        )
+        .run(
+          input.day,
+          input.conversationId,
+          input.provider,
+          input.modelId,
+          input.inputTokens,
+          input.outputTokens,
+          input.costUsd,
+        );
+      this.db
+        .prepare(
+          `INSERT INTO usage_events(ts, conversation_id, provider, model_id, input_tokens, output_tokens, cost_usd)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.ts,
+          input.conversationId,
+          input.provider,
+          input.modelId,
+          input.inputTokens,
+          input.outputTokens,
+          input.costUsd,
+        );
+    });
   }
 
   usageSummary(days: number): Array<{ day: string; inputTokens: number; outputTokens: number; costUsd: number }> {
@@ -1008,5 +1043,177 @@ export class SuperAgentStore {
       outputTokens: num(row.output_tokens),
       costUsd: num(row.cost_usd),
     }));
+  }
+
+  // -------------------------------------------------------------------------
+  // 细粒度用量流水 + 服务状态采样（服务大盘时间序列图表）
+  // -------------------------------------------------------------------------
+
+  addServiceSample(input: {
+    ts: number;
+    activeRuns: number;
+    queuedRuns: number;
+    children: number;
+    outboxBacklog: number;
+  }): void {
+    this.db
+      .prepare(
+        `INSERT INTO service_samples(ts, active_runs, queued_runs, children, outbox_backlog)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(ts) DO UPDATE SET
+           active_runs = excluded.active_runs, queued_runs = excluded.queued_runs,
+           children = excluded.children, outbox_backlog = excluded.outbox_backlog`,
+      )
+      .run(input.ts, input.activeRuns, input.queuedRuns, input.children, input.outboxBacklog);
+  }
+
+  /** 按模型聚合的区间用量（数字卡 / 按模型用量表 / 图表 totals 共用）。 */
+  usageRange(input: { from: number; to: number }): {
+    totals: { inputTokens: number; outputTokens: number; costUsd: number };
+    byModel: Array<{ provider: string; modelId: string; inputTokens: number; outputTokens: number; costUsd: number }>;
+  } {
+    const totalRow = this.db
+      .prepare(
+        `SELECT SUM(input_tokens) AS i, SUM(output_tokens) AS o, SUM(cost_usd) AS c
+         FROM usage_events WHERE ts >= ? AND ts < ?`,
+      )
+      .get(input.from, input.to) as Row | undefined;
+    const modelRows = this.db
+      .prepare(
+        `SELECT provider, model_id, SUM(input_tokens) AS i, SUM(output_tokens) AS o, SUM(cost_usd) AS c
+         FROM usage_events WHERE ts >= ? AND ts < ?
+         GROUP BY provider, model_id ORDER BY (SUM(input_tokens) + SUM(output_tokens)) DESC, provider, model_id`,
+      )
+      .all(input.from, input.to) as Row[];
+    return {
+      totals: {
+        inputTokens: num(totalRow?.i),
+        outputTokens: num(totalRow?.o),
+        costUsd: num(totalRow?.c),
+      },
+      byModel: modelRows.map((row) => ({
+        provider: str(row.provider),
+        modelId: str(row.model_id),
+        inputTokens: num(row.i),
+        outputTokens: num(row.o),
+        costUsd: num(row.c),
+      })),
+    };
+  }
+
+  /**
+   * 时间序列聚合：以 from 为原点按 bucketMs 分桶，缺桶补 0。
+   * gauges 取桶均值（ECS 口径），吞吐与 token 取桶求和；token 按模型拆序列。
+   */
+  metricsSeries(input: { from: number; to: number; bucketMs: number }): {
+    from: number;
+    to: number;
+    bucketMs: number;
+    buckets: number[];
+    activeRuns: number[];
+    queuedRuns: number[];
+    completed: number[];
+    failed: number[];
+    tokenSeries: Array<{
+      provider: string;
+      modelId: string;
+      input: number[];
+      output: number[];
+      costUsd: number[];
+    }>;
+    totals: { inputTokens: number; outputTokens: number; costUsd: number };
+  } {
+    const bucketMs = Math.min(Math.max(Math.trunc(input.bucketMs), 60_000), 6 * 3_600_000);
+    const count = Math.min(Math.max(Math.ceil((input.to - input.from) / bucketMs), 1), 2000);
+    const buckets = Array.from({ length: count }, (_, i) => input.from + i * bucketMs);
+    const zeros = (): number[] => Array.from({ length: count }, () => 0);
+    const activeRuns = zeros();
+    const queuedRuns = zeros();
+    const completed = zeros();
+    const failed = zeros();
+
+    const gaugeRows = this.db
+      .prepare(
+        `SELECT CAST((ts - ?) / ? AS INTEGER) AS idx, AVG(active_runs) AS a, AVG(queued_runs) AS q
+         FROM service_samples WHERE ts >= ? AND ts < ? GROUP BY idx`,
+      )
+      .all(input.from, bucketMs, input.from, input.to) as Row[];
+    for (const row of gaugeRows) {
+      const idx = num(row.idx);
+      if (idx < 0 || idx >= count) continue;
+      activeRuns[idx] = Math.round(num(row.a) * 10) / 10;
+      queuedRuns[idx] = Math.round(num(row.q) * 10) / 10;
+    }
+
+    const runRows = this.db
+      .prepare(
+        `SELECT CAST((ended_at - ?) / ? AS INTEGER) AS idx,
+                SUM(status = 'completed') AS c, SUM(status = 'failed') AS f
+         FROM runs WHERE ended_at >= ? AND ended_at < ? AND status IN ('completed', 'failed') GROUP BY idx`,
+      )
+      .all(input.from, bucketMs, input.from, input.to) as Row[];
+    for (const row of runRows) {
+      const idx = num(row.idx);
+      if (idx < 0 || idx >= count) continue;
+      completed[idx] = num(row.c);
+      failed[idx] = num(row.f);
+    }
+
+    const tokenRows = this.db
+      .prepare(
+        `SELECT CAST((ts - ?) / ? AS INTEGER) AS idx, provider, model_id,
+                SUM(input_tokens) AS i, SUM(output_tokens) AS o, SUM(cost_usd) AS c
+         FROM usage_events WHERE ts >= ? AND ts < ? GROUP BY idx, provider, model_id`,
+      )
+      .all(input.from, bucketMs, input.from, input.to) as Row[];
+    const seriesMap = new Map<
+      string,
+      { provider: string; modelId: string; input: number[]; output: number[]; costUsd: number[] }
+    >();
+    for (const row of tokenRows) {
+      const idx = num(row.idx);
+      if (idx < 0 || idx >= count) continue;
+      const key = `${str(row.provider)}/${str(row.model_id)}`;
+      let series = seriesMap.get(key);
+      if (!series) {
+        series = {
+          provider: str(row.provider),
+          modelId: str(row.model_id),
+          input: zeros(),
+          output: zeros(),
+          costUsd: zeros(),
+        };
+        seriesMap.set(key, series);
+      }
+      series.input[idx] = num(row.i);
+      series.output[idx] = num(row.o);
+      series.costUsd[idx] = num(row.c);
+    }
+    const tokenSeries = [...seriesMap.values()].sort(
+      (a, b) =>
+        b.input.reduce((n, v) => n + v, 0) +
+        b.output.reduce((n, v) => n + v, 0) -
+        (a.input.reduce((n, v) => n + v, 0) + a.output.reduce((n, v) => n + v, 0)),
+    );
+
+    return {
+      from: input.from,
+      to: input.to,
+      bucketMs,
+      buckets,
+      activeRuns,
+      queuedRuns,
+      completed,
+      failed,
+      tokenSeries,
+      totals: this.usageRange({ from: input.from, to: input.to }).totals,
+    };
+  }
+
+  /** 清理细粒度流水与采样（与 trace 保留期同口径）。 */
+  pruneMetrics(before: number): { usageRemoved: number; samplesRemoved: number } {
+    const usage = this.db.prepare("DELETE FROM usage_events WHERE ts < ?").run(before);
+    const samples = this.db.prepare("DELETE FROM service_samples WHERE ts < ?").run(before);
+    return { usageRemoved: Number(usage.changes), samplesRemoved: Number(samples.changes) };
   }
 }

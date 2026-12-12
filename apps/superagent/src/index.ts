@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { filterEnabledModels, type ModelInfo, type ModelRef } from "@spcode/shared";
 import { installConsoleBridge, LogSink, setDefaultLogSink } from "@spcode/shared/logger";
 import { resolveSpcodeHome } from "@spcode/shared/node";
+import { firstAvailableModel } from "@spcode/superagent";
 import { AccountAuthService, migrateAccountSchema } from "./account-auth.js";
 import { AuthService, ensureDeviceToken } from "./auth.js";
 import { ConfigStore } from "./config.js";
@@ -150,8 +151,19 @@ async function main(): Promise<void> {
         : undefined;
       if (match) return { provider: match.provider, modelId: match.modelId } satisfies ModelRef;
       if (explicit) throw new Error("所选模型不存在、未配置密钥或已停用，请重新选择");
-      const fallback = available[0];
+      // 默认模型不可用：先按配置的备用顺序选，再兕底目录首个可用模型
+      const ordered = firstAvailableModel(current.modelFallbackOrder, available);
+      const fallback = ordered ?? available[0];
       return fallback ? { provider: fallback.provider, modelId: fallback.modelId } : null;
+    },
+    listAvailableModels: async () => {
+      const current = config.get();
+      const available = filterEnabledModels(
+        await models.execute<ModelInfo[]>({ type: "models.list" }),
+        current.disabledProviders,
+        current.disabledModels,
+      );
+      return available.map((model) => ({ provider: model.provider, modelId: model.modelId }));
     },
     emit: (event) => server.broadcast(event),
     getGithubToken: () => configCenter.getSecret("SPCODE_GITHUB_TOKEN"),
@@ -217,6 +229,26 @@ async function main(): Promise<void> {
   const retentionMs = config.get().traceRetentionDays * 86_400_000;
   for (const runId of store.pruneTraceIndex(Date.now() - retentionMs)) trace.removeTrace(runId);
 
+  // 服务大盘：每分钟采样服务状态（执行中/排队/子进程/积压），供时间序列图表；
+  // 细粒度 token 流水与采样随 trace 保留期清理（启动一次 + 每日一次）。
+  const sampleService = (): void => {
+    const health = service.health();
+    store.addServiceSample({
+      ts: Date.now(),
+      activeRuns: Number(health.activeRuns ?? 0),
+      queuedRuns: Number(health.queuedRuns ?? 0),
+      children: Number(health.children ?? 0),
+      outboxBacklog: Number(health.outboxBacklog ?? 0),
+    });
+  };
+  sampleService();
+  const sampleTimer = setInterval(sampleService, 60_000);
+  const pruneMetrics = (): void => {
+    store.pruneMetrics(Date.now() - config.get().traceRetentionDays * 86_400_000);
+  };
+  pruneMetrics();
+  const pruneTimer = setInterval(pruneMetrics, 24 * 3_600_000);
+
   const { host, port } = await server.start();
   await gateway.start().catch((error) => {
     console.error(`[feishu] 启动失败（不影响 Web）：${error instanceof Error ? error.message : String(error)}`);
@@ -274,6 +306,8 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     console.info(`[superagent] 收到 ${signal}，优雅关机`);
+    clearInterval(sampleTimer);
+    clearInterval(pruneTimer);
     await server.stop().catch(() => {});
     await gateway.stop().catch(() => {});
     await service.dispose().catch(() => {});

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { Confirmation, Conversation, Message, OutboxRecord, Run } from "@spcode/shared/superagent";
 import { afterAll, describe, expect, it } from "vitest";
 import { SuperAgentStore } from "../src/store.js";
@@ -98,9 +99,36 @@ function outbox(id: string, createdAt: number, overrides: Partial<OutboxRecord> 
 }
 
 describe("schema", () => {
-  it("initializes v2 and records version", () => {
+  it("initializes v3 and records version", () => {
     const store = makeStore("schema");
-    expect(store.getMetadata<number>("schema.version")).toBe(2);
+    expect(store.getMetadata<number>("schema.version")).toBe(3);
+    store.close();
+  });
+
+  it("migrates a v2 database to v3 adding metrics tables", () => {
+    const name = "migrate-v2";
+    const path = join(dir, `${name}.sqlite`);
+    // 模拟旧库：仅记录 schema.version=2（表由 CREATE IF NOT EXISTS 补齐）
+    const raw = new DatabaseSync(path);
+    raw.exec("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    raw.prepare("INSERT INTO metadata(key, value) VALUES ('schema.version', '2')").run();
+    raw.close();
+    const store = new SuperAgentStore(path);
+    expect(store.getMetadata<number>("schema.version")).toBe(3);
+    store.addServiceSample({ ts: 1000, activeRuns: 1, queuedRuns: 2, children: 1, outboxBacklog: 0 });
+    store.addUsage({
+      day: "2026-12-01",
+      ts: 1000,
+      conversationId: "cv_1",
+      provider: "p",
+      modelId: "m",
+      inputTokens: 5,
+      outputTokens: 2,
+      costUsd: 0.01,
+    });
+    const metrics = store.metricsSeries({ from: 0, to: 60_000, bucketMs: 60_000 });
+    expect(metrics.activeRuns[0]).toBe(1);
+    expect(metrics.tokenSeries[0]?.input[0]).toBe(5);
     store.close();
   });
 
@@ -307,6 +335,7 @@ describe("transactions and usage", () => {
     const store = makeStore("usage");
     store.addUsage({
       day: "2026-12-01",
+      ts: Date.UTC(2026, 11, 1, 10),
       conversationId: "cv_1",
       provider: "p",
       modelId: "m",
@@ -316,6 +345,7 @@ describe("transactions and usage", () => {
     });
     store.addUsage({
       day: "2026-12-01",
+      ts: Date.UTC(2026, 11, 1, 11),
       conversationId: "cv_1",
       provider: "p",
       modelId: "m",
@@ -326,6 +356,81 @@ describe("transactions and usage", () => {
     const summary = store.usageSummary(7);
     expect(summary[0]?.inputTokens).toBe(17);
     expect(summary[0]?.costUsd).toBeCloseTo(0.03);
+    store.close();
+  });
+});
+
+describe("metrics time series", () => {
+  const BUCKET = 60_000;
+  function seed(store: SuperAgentStore): void {
+    // 两个桶：[0,60s) 与 [60s,120s)
+    store.addServiceSample({ ts: 10_000, activeRuns: 2, queuedRuns: 1, children: 2, outboxBacklog: 0 });
+    store.addServiceSample({ ts: 30_000, activeRuns: 4, queuedRuns: 3, children: 2, outboxBacklog: 0 });
+    store.addServiceSample({ ts: 70_000, activeRuns: 0, queuedRuns: 0, children: 1, outboxBacklog: 0 });
+    store.addUsage({
+      day: "2026-12-01",
+      ts: 20_000,
+      conversationId: "cv_1",
+      provider: "p",
+      modelId: "a",
+      inputTokens: 10,
+      outputTokens: 5,
+      costUsd: 0.01,
+    });
+    store.addUsage({
+      day: "2026-12-01",
+      ts: 80_000,
+      conversationId: "cv_1",
+      provider: "p",
+      modelId: "b",
+      inputTokens: 7,
+      outputTokens: 3,
+      costUsd: 0.02,
+    });
+  }
+
+  it("buckets gauges by average and fills empty buckets with zero", () => {
+    const store = makeStore("metrics-gauges");
+    seed(store);
+    const m = store.metricsSeries({ from: 0, to: 180_000, bucketMs: BUCKET });
+    expect(m.buckets).toEqual([0, 60_000, 120_000]);
+    expect(m.activeRuns).toEqual([3, 0, 0]); // (2+4)/2=3, 0, 缺桶补 0
+    expect(m.queuedRuns).toEqual([2, 0, 0]);
+    store.close();
+  });
+
+  it("splits token series per model aligned to buckets", () => {
+    const store = makeStore("metrics-tokens");
+    seed(store);
+    const m = store.metricsSeries({ from: 0, to: 120_000, bucketMs: BUCKET });
+    expect(m.tokenSeries).toHaveLength(2);
+    const a = m.tokenSeries.find((s) => s.modelId === "a")!;
+    const b = m.tokenSeries.find((s) => s.modelId === "b")!;
+    expect(a.input).toEqual([10, 0]);
+    expect(b.output).toEqual([0, 3]);
+    expect(m.totals.inputTokens).toBe(17);
+    expect(m.totals.costUsd).toBeCloseTo(0.03);
+    store.close();
+  });
+
+  it("usageRange returns totals and per-model breakdown ordered by volume", () => {
+    const store = makeStore("usage-range");
+    seed(store);
+    const r = store.usageRange({ from: 0, to: 120_000 });
+    expect(r.totals.inputTokens).toBe(17);
+    expect(r.byModel[0]?.modelId).toBe("a"); // 15 > 10
+    expect(r.byModel[1]?.modelId).toBe("b");
+    store.close();
+  });
+
+  it("pruneMetrics removes old events and samples", () => {
+    const store = makeStore("metrics-prune");
+    seed(store);
+    const removed = store.pruneMetrics(60_000);
+    expect(removed.usageRemoved).toBe(1); // ts=20_000
+    expect(removed.samplesRemoved).toBe(2); // ts=10_000,30_000
+    const r = store.usageRange({ from: 0, to: 120_000 });
+    expect(r.totals.inputTokens).toBe(7);
     store.close();
   });
 });

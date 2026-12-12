@@ -420,6 +420,52 @@ describe("admin operations", () => {
   });
 });
 
+describe("metrics and usage summary APIs", () => {
+  it("config modelFallbackOrder roundtrip and metrics/summary shapes", async () => {
+    const h = await makeServer();
+    const bootstrap = await call(h.base, "POST", "/api/v1/auth/bootstrap", { body: { token: h.deviceToken } });
+    const cookie = cookieOf(bootstrap.headers);
+    const put = await call(h.base, "PUT", "/api/v1/admin/config", {
+      body: {
+        modelFallbackOrder: [
+          { provider: "p", modelId: "b" },
+          { provider: "p", modelId: "b" },
+        ],
+      },
+      cookie,
+    });
+    expect(put.body.config.modelFallbackOrder).toEqual([{ provider: "p", modelId: "b" }]);
+    // 造一条用量流水 + 采样（ts 落在查询区间内）
+    const now = Date.now();
+    h.store.addUsage({
+      day: "2026-12-01",
+      ts: now - 1000,
+      conversationId: "cv_1",
+      provider: "p",
+      modelId: "a",
+      inputTokens: 10,
+      outputTokens: 5,
+      costUsd: 0.01,
+    });
+    h.store.addServiceSample({ ts: now - 1000, activeRuns: 1, queuedRuns: 0, children: 1, outboxBacklog: 0 });
+    const metrics = await call(h.base, "GET", `/api/v1/admin/metrics?from=${now - 3_600_000}&to=${now}&bucket=60000`, {
+      cookie,
+    });
+    expect(metrics.status).toBe(200);
+    expect(metrics.body.buckets.length).toBe(60);
+    expect(metrics.body.totals.inputTokens).toBe(10);
+    expect(metrics.body.tokenSeries[0].modelId).toBe("a");
+    const summary = await call(h.base, "GET", `/api/v1/admin/usage/summary?from=${now - 3_600_000}&to=${now}`, {
+      cookie,
+    });
+    expect(summary.body.totals.inputTokens).toBe(10);
+    expect(summary.body.byModel[0].modelId).toBe("a");
+    const bad = await call(h.base, "GET", `/api/v1/admin/metrics?from=${now}&to=${now - 1000}`, { cookie });
+    expect(bad.status).toBe(400);
+    await h.cleanup();
+  });
+});
+
 describe("model administration", () => {
   it("filters enabled models and publishes config revisions after mutations", async () => {
     const h = await makeServer();

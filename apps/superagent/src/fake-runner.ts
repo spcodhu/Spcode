@@ -21,6 +21,8 @@ export interface FakeScript {
   permissionRequest?: { requestId: string; toolName?: string; risk?: string; args?: unknown };
   questionRequest?: { requestId: string; questions: Array<{ id: string; question: string; options?: string[] }> };
   failPrompt?: string;
+  /** 按 provider/modelId 指定首次 prompt 失败（驱动运行期回退链）；setModel 后键变化即恢复 */
+  failPromptForModel?: Record<string, string>;
   crashOnPrompt?: boolean;
   renameTo?: string;
   usage?: { inputTokens: number; outputTokens: number; costUsd: number };
@@ -96,6 +98,12 @@ export class FakeSessionRunner implements SessionRunner {
         if (script.failPrompt) {
           emit({ type: "host.error", message: script.failPrompt });
           throw new Error(script.failPrompt);
+        }
+        const modelKey = record.input.model ? `${record.input.model.provider}/${record.input.model.modelId}` : "";
+        const modelFail = script.failPromptForModel?.[modelKey];
+        if (modelFail) {
+          emit({ type: "host.error", message: modelFail });
+          throw new Error(modelFail);
         }
         if (script.renameTo) {
           emit({ type: "session.renamed", sessionId: input.conversationId, title: script.renameTo });
