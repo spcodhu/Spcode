@@ -9,6 +9,7 @@
 
 import type { Confirmation, Conversation, OutboxKind, Run, SuperAgentConfig } from "@spcode/shared/superagent";
 import {
+  buildGroupContextBlock,
   feishuConversationTarget,
   isAuthorizedGroupContext,
   isAuthorizedGroupMessage,
@@ -346,10 +347,23 @@ export class ImGateway {
     const promptBase = text || `（用户发送了 ${attachments.length} 个附件：${attachmentNote || "附件"}，请查看处理）`;
     const promptText =
       target.source === "feishu_group" ? prefixGroupMessage(promptBase, message.operatorOpenId) : promptBase;
+    // 群聊背景：@触发时回补近期历史（含编辑后最新内容/启动前历史）并组装背景块
+    let backgroundContext = "";
+    if (target.source === "feishu_group") {
+      await this.backfillGroupContext(message.chatId);
+      backgroundContext = buildGroupContextBlock(this.deps.store.listContextMessages(message.chatId, { limit: 500 }), {
+        excludeMessageId: message.messageId,
+        maxMessages: config.contextMaxMessages,
+      });
+    }
     this.lastTrigger.set(conversation.id, message.messageId);
     const { run } = this.deps.service.sendMessage(
       conversation.id,
-      { text: promptText, ...(attachments.length ? { attachments } : {}) },
+      {
+        text: promptText,
+        ...(attachments.length ? { attachments } : {}),
+        ...(backgroundContext ? { backgroundContext } : {}),
+      },
       {
         channel: "feishu",
         operatorOpenId: message.operatorOpenId,
@@ -379,6 +393,55 @@ export class ImGateway {
         text: displayText,
       },
     });
+  }
+
+  /** @触发时回补群历史进 im_context（去重/编辑覆盖）；权限不足/失败降级不阻塞主流程。 */
+  private async backfillGroupContext(chatId: string): Promise<void> {
+    if (!this.api?.listMessages) return;
+    const config = this.deps.config();
+    const botOpenId = this.deps.configCenter.feishuConfig()?.botOpenId;
+    const now = this.now();
+    const windowMs = config.contextBackfillHours * 3600_000;
+    const traceId = `ctx_${chatId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80)}`;
+    try {
+      const history = await this.api.listMessages(chatId, { startTime: now - windowMs, maxItems: 200 });
+      let stored = 0;
+      for (const item of history) {
+        if (item.fromBot) continue;
+        const text = item.text
+          .replace(/@_user_\d+/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (!text && !item.unsupportedType) continue;
+        this.deps.store.upsertContextMessage({
+          chatId,
+          messageId: item.messageId,
+          operatorOpenId: item.operatorOpenId,
+          text: item.unsupportedType ? `[不支持的消息类型: ${item.unsupportedType}]` : text,
+          createTime: item.createTime ?? now,
+          updateTime: item.updateTime ?? item.createTime ?? now,
+          isEdit: item.edited,
+          mentionedBot: item.mentions.some((mention) => mention.openId === botOpenId),
+          receivedAt: now,
+        });
+        stored += 1;
+      }
+      this.deps.store.trimContext(chatId, { before: now - windowMs, maxItems: 500 });
+      this.deps.trace.emit({
+        traceId,
+        stage: "im.backfill",
+        event: "done",
+        data: { chatId, fetched: history.length, stored },
+      });
+    } catch (error) {
+      this.deps.trace.emit({
+        traceId,
+        stage: "im.backfill",
+        event: "failed",
+        level: "warn",
+        data: { chatId, error: error instanceof Error ? error.message : String(error) },
+      });
+    }
   }
 
   // -------------------------------------------------------------------------

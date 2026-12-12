@@ -359,7 +359,11 @@ export class ConversationService {
       conversationId,
       role: "user",
       kind: "text",
-      content: { text: input.text, ...(attachments.length ? { attachments } : {}) },
+      content: {
+        text: input.text,
+        ...(attachments.length ? { attachments } : {}),
+        ...(input.backgroundContext ? { backgroundContext: input.backgroundContext } : {}),
+      },
       origin,
       runId: null,
       createdAt: now,
@@ -460,6 +464,10 @@ export class ConversationService {
 
     const trigger = this.store.listMessages(run.conversationId).find((message) => message.id === run.triggerMessageId);
     let text = trigger?.content.text ?? "";
+    // 群聊背景上下文（历史回补组装）前置：仅作背景，不改变触发消息本体
+    if (trigger?.content.backgroundContext) {
+      text = `${trigger.content.backgroundContext}\n\n${text}`;
+    }
     const images: ImageAttachment[] = [];
     for (const attachment of trigger?.content.attachments ?? []) {
       if (attachment.mimeType.startsWith("image/") && attachment.url) {

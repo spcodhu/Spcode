@@ -104,6 +104,13 @@ describe("message parse", () => {
     expect(parsed.attachments).toHaveLength(1);
   });
 
+  it("backgroundContext 可选：空/非串丢弃，有值保留", () => {
+    expect(parseSendMessage({ text: "你好" }).backgroundContext).toBeUndefined();
+    expect(parseSendMessage({ text: "你好", backgroundContext: "  " }).backgroundContext).toBeUndefined();
+    expect(parseSendMessage({ text: "你好", backgroundContext: 123 }).backgroundContext).toBeUndefined();
+    expect(parseSendMessage({ text: "你好", backgroundContext: "[群聊近况] x" }).backgroundContext).toBe("[群聊近况] x");
+  });
+
   it("rejects empty and oversized input", () => {
     expect(() => parseSendMessage({})).toThrow();
     expect(() => parseSendMessage({ text: "   " })).toThrow();

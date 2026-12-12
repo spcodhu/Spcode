@@ -67,6 +67,8 @@ export interface WireAttachment {
 export interface MessageContent {
   text?: string;
   attachments?: WireAttachment[];
+  /** 群聊背景上下文块（历史回补组装）：随 prompt 前置，仅作背景不触发轮次 */
+  backgroundContext?: string;
   /** kind=confirmation 时关联的确认卡 */
   confirmationId?: string;
   /** kind=artifact 时关联的产物 */
@@ -281,6 +283,10 @@ export interface SuperAgentConfig {
   authorizedOperators: string[];
   /** 免@接收授权群内所有消息（需飞书 im:message.group_msg 敏感权限）；仍只响应@，其余作背景上下文 */
   receiveAllGroupMessages: boolean;
+  /** @触发时历史回补窗口（小时）：拉取多久内的群历史作背景 */
+  contextBackfillHours: number;
+  /** 背景上下文块最多保留的消息条数 */
+  contextMaxMessages: number;
   traceRetentionDays: number;
   traceFullText: boolean;
   publicUrl: string;
@@ -302,6 +308,8 @@ export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
   allowedChats: [],
   authorizedOperators: [],
   receiveAllGroupMessages: false,
+  contextBackfillHours: 48,
+  contextMaxMessages: 50,
   traceRetentionDays: 30,
   traceFullText: false,
   publicUrl: "",
@@ -367,6 +375,13 @@ export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
     allowedChats: stringList(value.allowedChats),
     authorizedOperators: stringList(value.authorizedOperators),
     receiveAllGroupMessages: value.receiveAllGroupMessages === true,
+    contextBackfillHours: boundedInteger(
+      value.contextBackfillHours,
+      DEFAULT_SUPERAGENT_CONFIG.contextBackfillHours,
+      1,
+      168,
+    ),
+    contextMaxMessages: boundedInteger(value.contextMaxMessages, DEFAULT_SUPERAGENT_CONFIG.contextMaxMessages, 1, 200),
     traceRetentionDays: boundedInteger(value.traceRetentionDays, DEFAULT_SUPERAGENT_CONFIG.traceRetentionDays, 1, 365),
     traceFullText: value.traceFullText === true,
     publicUrl: /^https?:\/\/[^\s]{1,300}$/.test(publicUrl) ? publicUrl.replace(/\/+$/, "") : "",
@@ -423,6 +438,8 @@ function requiredId(value: unknown, field: string): string {
 export interface SendMessageInput {
   text: string;
   attachments?: Array<{ name: string; mimeType: string; data: string }>;
+  /** 群聊背景上下文块（可选，由 IM 网关历史回补组装） */
+  backgroundContext?: string;
 }
 
 /** 消息入站校验：文本必填（附件可空），附件 base64 有大小上限。 */
@@ -442,7 +459,15 @@ export function parseSendMessage(input: unknown): SendMessageInput {
       data,
     };
   });
-  return { text, ...(parsed.length ? { attachments: parsed } : {}) };
+  const backgroundContext =
+    typeof input.backgroundContext === "string" && input.backgroundContext.trim()
+      ? input.backgroundContext.slice(0, 200_000)
+      : "";
+  return {
+    text,
+    ...(parsed.length ? { attachments: parsed } : {}),
+    ...(backgroundContext ? { backgroundContext } : {}),
+  };
 }
 
 export interface ConfirmationDecisionInput {

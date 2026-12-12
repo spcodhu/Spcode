@@ -8,7 +8,7 @@ import { ConfigCenter } from "../src/config-center.js";
 import { ConversationService } from "../src/conversations.js";
 import { FakeSessionRunner } from "../src/fake-runner.js";
 import { ImGateway } from "../src/im-gateway.js";
-import type { FeishuInboundMessage } from "../src/integrations/feishu/api.js";
+import { FeishuApiError, type FeishuInboundMessage } from "../src/integrations/feishu/api.js";
 import { FakeFeishu } from "../src/integrations/feishu/fake-api.js";
 import { SuperAgentStore } from "../src/store.js";
 import { TraceRecorder } from "../src/trace.js";
@@ -475,6 +475,61 @@ describe("免@背景上下文", () => {
     await h.fake.emitMessage(groupMessage({ text: "bot 发言", mentions: [], fromBot: true }));
     expect(h.store.listContextMessages("oc_other")).toHaveLength(0);
     expect(h.store.listContextMessages("oc_ok")).toHaveLength(0);
+    await h.cleanup();
+  });
+});
+
+describe("历史回补与背景上下文", () => {
+  function historyItem(messageId: string, overrides: Record<string, unknown> = {}) {
+    const time = Date.now() - 3600_000;
+    return {
+      messageId,
+      chatId: "oc_ok",
+      operatorOpenId: "ou_bob",
+      fromBot: false,
+      messageType: "text",
+      text: `历史消息 ${messageId}`,
+      edited: false,
+      createTime: time,
+      updateTime: time,
+      mentions: [],
+      ...overrides,
+    };
+  }
+
+  it("@触发回补历史并前置背景块", async () => {
+    const h = await makeHarness();
+    h.fake.history["oc_ok"] = [historyItem("om_h1"), historyItem("om_h2")];
+    await h.fake.emitMessage(groupMessage());
+    await h.waitFor(() => (h.runner.records[0]?.prompts.length ?? 0) >= 1);
+    const prompt = h.runner.records[0]!.prompts[0]!.text;
+    expect(prompt).toContain("[群聊近况]");
+    expect(prompt).toContain("历史消息 om_h1");
+    expect(prompt).toContain("历史消息 om_h2");
+    await h.cleanup();
+  });
+
+  it("编辑后历史以最新内容入背景并标记已编辑", async () => {
+    const h = await makeHarness();
+    h.fake.history["oc_ok"] = [historyItem("om_e1", { text: "编辑后的最新内容", edited: true })];
+    await h.fake.emitMessage(groupMessage());
+    await h.waitFor(() => (h.runner.records[0]?.prompts.length ?? 0) >= 1);
+    const prompt = h.runner.records[0]!.prompts[0]!.text;
+    expect(prompt).toContain("编辑后的最新内容");
+    expect(prompt).toContain("（已编辑）");
+    await h.cleanup();
+  });
+
+  it("历史接口失败降级：仍触发轮次，无背景块", async () => {
+    const h = await makeHarness();
+    h.fake.listMessages = async () => {
+      throw new FeishuApiError("缺少权限", { code: "SCOPE_MISSING" });
+    };
+    await h.fake.emitMessage(groupMessage());
+    await h.waitFor(() => (h.runner.records[0]?.prompts.length ?? 0) >= 1);
+    const prompt = h.runner.records[0]!.prompts[0]!.text;
+    expect(prompt).not.toContain("[群聊近况]");
+    expect(prompt).toContain("帮我写份周报");
     await h.cleanup();
   });
 });
