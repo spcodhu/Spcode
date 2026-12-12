@@ -354,6 +354,7 @@ export class ImGateway {
       backgroundContext = buildGroupContextBlock(this.deps.store.listContextMessages(message.chatId, { limit: 500 }), {
         excludeMessageId: message.messageId,
         maxMessages: config.contextMaxMessages,
+        timeZone: config.timezone,
       });
     }
     this.lastTrigger.set(conversation.id, message.messageId);
@@ -363,6 +364,7 @@ export class ImGateway {
         text: promptText,
         ...(attachments.length ? { attachments } : {}),
         ...(backgroundContext ? { backgroundContext } : {}),
+        sentAt: message.createTime ?? this.now(),
       },
       {
         channel: "feishu",

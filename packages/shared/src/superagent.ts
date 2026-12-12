@@ -69,6 +69,8 @@ export interface MessageContent {
   attachments?: WireAttachment[];
   /** 群聊背景上下文块（历史回补组装）：随 prompt 前置，仅作背景不触发轮次 */
   backgroundContext?: string;
+  /** 消息发送时间（ms）：IM 用飞书 createTime，Web 用服务端 now；供模型感知消息间隔 */
+  sentAt?: number;
   /** kind=confirmation 时关联的确认卡 */
   confirmationId?: string;
   /** kind=artifact 时关联的产物 */
@@ -287,6 +289,8 @@ export interface SuperAgentConfig {
   contextBackfillHours: number;
   /** 背景上下文块最多保留的消息条数 */
   contextMaxMessages: number;
+  /** 时间锚点/时间戳所用 IANA 时区（默认 Asia/Shanghai） */
+  timezone: string;
   traceRetentionDays: number;
   traceFullText: boolean;
   publicUrl: string;
@@ -310,6 +314,7 @@ export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
   receiveAllGroupMessages: false,
   contextBackfillHours: 48,
   contextMaxMessages: 50,
+  timezone: "Asia/Shanghai",
   traceRetentionDays: 30,
   traceFullText: false,
   publicUrl: "",
@@ -321,6 +326,19 @@ export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
 
 function boundedInteger(value: unknown, fallback: number, min: number, max: number): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback;
+}
+
+/** IANA 时区校验：非法/空回落 Asia/Shanghai（用 Intl 试探，避免格式化的时候才报错）。 */
+function sanitizeTimeZone(value: unknown): string {
+  if (typeof value === "string" && value.trim()) {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: value.trim() });
+      return value.trim();
+    } catch {
+      // 非法时区回落默认
+    }
+  }
+  return DEFAULT_SUPERAGENT_CONFIG.timezone;
 }
 
 function stringList(value: unknown, maxItems = 200): string[] {
@@ -382,6 +400,7 @@ export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
       168,
     ),
     contextMaxMessages: boundedInteger(value.contextMaxMessages, DEFAULT_SUPERAGENT_CONFIG.contextMaxMessages, 1, 200),
+    timezone: sanitizeTimeZone(value.timezone),
     traceRetentionDays: boundedInteger(value.traceRetentionDays, DEFAULT_SUPERAGENT_CONFIG.traceRetentionDays, 1, 365),
     traceFullText: value.traceFullText === true,
     publicUrl: /^https?:\/\/[^\s]{1,300}$/.test(publicUrl) ? publicUrl.replace(/\/+$/, "") : "",
@@ -440,6 +459,8 @@ export interface SendMessageInput {
   attachments?: Array<{ name: string; mimeType: string; data: string }>;
   /** 群聊背景上下文块（可选，由 IM 网关历史回补组装） */
   backgroundContext?: string;
+  /** 消息发送时间（ms，可选）；缺省由服务端补 now */
+  sentAt?: number;
 }
 
 /** 消息入站校验：文本必填（附件可空），附件 base64 有大小上限。 */
@@ -463,10 +484,13 @@ export function parseSendMessage(input: unknown): SendMessageInput {
     typeof input.backgroundContext === "string" && input.backgroundContext.trim()
       ? input.backgroundContext.slice(0, 200_000)
       : "";
+  const sentAt =
+    typeof input.sentAt === "number" && Number.isFinite(input.sentAt) && input.sentAt > 0 ? input.sentAt : undefined;
   return {
     text,
     ...(parsed.length ? { attachments: parsed } : {}),
     ...(backgroundContext ? { backgroundContext } : {}),
+    ...(sentAt !== undefined ? { sentAt } : {}),
   };
 }
 

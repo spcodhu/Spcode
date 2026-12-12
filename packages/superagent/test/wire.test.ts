@@ -71,6 +71,13 @@ describe("config sanitize", () => {
     expect(sanitizeSuperAgentConfig({ receiveAllGroupMessages: "yes" }).receiveAllGroupMessages).toBe(false);
   });
 
+  it("timezone 默认 Asia/Shanghai，非法回落", () => {
+    expect(sanitizeSuperAgentConfig({}).timezone).toBe("Asia/Shanghai");
+    expect(sanitizeSuperAgentConfig({ timezone: "UTC" }).timezone).toBe("UTC");
+    expect(sanitizeSuperAgentConfig({ timezone: "Not/Zone" }).timezone).toBe("Asia/Shanghai");
+    expect(sanitizeSuperAgentConfig({ timezone: 123 }).timezone).toBe("Asia/Shanghai");
+  });
+
   it("sanitizes modelFallbackOrder: trim, dedup, drop invalid, cap", () => {
     const config = sanitizeSuperAgentConfig({
       modelFallbackOrder: [
@@ -109,6 +116,14 @@ describe("message parse", () => {
     expect(parseSendMessage({ text: "你好", backgroundContext: "  " }).backgroundContext).toBeUndefined();
     expect(parseSendMessage({ text: "你好", backgroundContext: 123 }).backgroundContext).toBeUndefined();
     expect(parseSendMessage({ text: "你好", backgroundContext: "[群聊近况] x" }).backgroundContext).toBe("[群聊近况] x");
+  });
+
+  it("sentAt 可选：仅正有限数生效", () => {
+    expect(parseSendMessage({ text: "你好" }).sentAt).toBeUndefined();
+    expect(parseSendMessage({ text: "你好", sentAt: 0 }).sentAt).toBeUndefined();
+    expect(parseSendMessage({ text: "你好", sentAt: -1 }).sentAt).toBeUndefined();
+    expect(parseSendMessage({ text: "你好", sentAt: "1700000000000" }).sentAt).toBeUndefined();
+    expect(parseSendMessage({ text: "你好", sentAt: 1700000000000 }).sentAt).toBe(1700000000000);
   });
 
   it("rejects empty and oversized input", () => {

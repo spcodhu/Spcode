@@ -623,3 +623,30 @@ describe("model fallback order", () => {
     store.close();
   });
 });
+
+describe("时间感知", () => {
+  it("prompt 前置当前时间锚点与发送时间戳", async () => {
+    const { service, store, runner } = makeService();
+    const conversation = service.createConversation({ title: "时间" });
+    const sentAt = 1700000000000; // 2023-11-15 06:13 (Asia/Shanghai)
+    const { run } = service.sendMessage(conversation.id, { text: "你好", sentAt }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    const prompt = runner.records[0]!.prompts[0]!.text;
+    expect(prompt).toContain("[当前时间 ");
+    expect(prompt).toContain("(Asia/Shanghai)");
+    expect(prompt).toContain("[发送于 2023-11-15 06:13] 你好");
+    await service.dispose();
+    store.close();
+  });
+
+  it("Web 消息缺省 sentAt 补 now 并落库", async () => {
+    const { service, store } = makeService();
+    const conversation = service.createConversation({});
+    const before = Date.now();
+    const { message, run } = service.sendMessage(conversation.id, { text: "x" }, { channel: "web" });
+    expect(message.content.sentAt).toBeGreaterThanOrEqual(before);
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    await service.dispose();
+    store.close();
+  });
+});

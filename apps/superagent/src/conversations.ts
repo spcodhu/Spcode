@@ -34,6 +34,7 @@ import {
   assertConversationOperable,
   deriveConversationStatus,
   expireConfirmation,
+  formatTimestamp,
   modelFallbackChain,
   newId,
   nextRunStatus,
@@ -363,6 +364,7 @@ export class ConversationService {
         text: input.text,
         ...(attachments.length ? { attachments } : {}),
         ...(input.backgroundContext ? { backgroundContext: input.backgroundContext } : {}),
+        sentAt: input.sentAt ?? now,
       },
       origin,
       runId: null,
@@ -464,10 +466,17 @@ export class ConversationService {
 
     const trigger = this.store.listMessages(run.conversationId).find((message) => message.id === run.triggerMessageId);
     let text = trigger?.content.text ?? "";
+    const timeZone = this.deps.config().timezone;
+    // 时间感知：每轮用户消息前置发送时间戳，让模型感知历史消息间隔
+    if (trigger?.content.sentAt) {
+      text = `[发送于 ${formatTimestamp(trigger.content.sentAt, timeZone)}] ${text}`;
+    }
     // 群聊背景上下文（历史回补组装）前置：仅作背景，不改变触发消息本体
     if (trigger?.content.backgroundContext) {
       text = `${trigger.content.backgroundContext}\n\n${text}`;
     }
+    // 当前时间锚点：让模型知道“现在”，正确理解“昨天/前几天”等相对时间
+    text = `[当前时间 ${formatTimestamp(now, timeZone)} (${timeZone})]\n${text}`;
     const images: ImageAttachment[] = [];
     for (const attachment of trigger?.content.attachments ?? []) {
       if (attachment.mimeType.startsWith("image/") && attachment.url) {
