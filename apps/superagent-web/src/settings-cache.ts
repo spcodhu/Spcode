@@ -17,6 +17,7 @@ export const SETTINGS_KEYS = {
   plugins: "settings.plugins",
   service: "settings.service",
   traces: "settings.traces",
+  context: "settings.context",
 } as const;
 
 const entries = new Map<string, CacheEntry>();

@@ -15,7 +15,7 @@ async function enter(page: Page): Promise<void> {
 
 async function openSettings(
   page: Page,
-  section: "im" | "service" | "accounts" | "models" | "plugins" = "im",
+  section: "im" | "service" | "accounts" | "models" | "plugins" | "context" = "im",
 ): Promise<void> {
   await page.getByTestId("user-menu").click();
   await page.getByTestId("settings-link").click();
@@ -442,4 +442,21 @@ test("设置页二次进入命中缓存：无骨架屏直接渲染", async ({ pa
   // 缓存命中：不显示骨架屏，供应商行立即可见
   await expect(page.getByTestId("settings-skeleton")).toHaveCount(0);
   await expect(page.locator('[data-testid="provider-row"]').first()).toBeVisible();
+});
+
+test("上下文与压缩设置可保存，IM 免@开关可切换", async ({ page }) => {
+  await enter(page);
+  await openSettings(page, "context");
+  await expect(page.getByTestId("settings-context")).toBeVisible();
+  await expect(page.getByTestId("compaction-max-age")).toBeVisible();
+  await page.getByTestId("context-timezone").fill("UTC");
+  await page.getByTestId("save-context").click();
+  await expect(latestToast(page)).toContainText("上下文设置已保存");
+  // IM 免@开关：默认关 → 开启
+  await page.getByTestId("settings-tab-im").click();
+  const toggle = page.getByTestId("receive-all-group");
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.click();
+  await expect(latestToast(page)).toContainText("已开启免@接收");
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
 });

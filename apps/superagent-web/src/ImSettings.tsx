@@ -11,6 +11,7 @@ import {
   Popconfirm,
   Select,
   Space,
+  Switch,
   Tag,
   Tooltip,
   Typography,
@@ -30,10 +31,11 @@ type ImStatus = Awaited<ReturnType<typeof client.adminImStatus>>;
 type UnauthorizedEvent = ImStatus["recentUnauthorized"][number];
 type SecretKey = "SPCODE_FEISHU_APP_ID" | "SPCODE_FEISHU_APP_SECRET" | "SPCODE_FEISHU_BOT_OPEN_ID";
 
-/** 缓存载荷：连接状态 + 密钥配置标记；白名单从 status 派生。 */
+/** 缓存载荷：连接状态 + 密钥配置标记 + 免@开关；白名单从 status 派生。 */
 interface ImCache {
   status: ImStatus;
   credentials: Record<string, boolean>;
+  receiveAllGroupMessages: boolean;
 }
 
 function errorMessage(error: unknown): string {
@@ -61,6 +63,8 @@ export function ImSection() {
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(!cached);
   const [savingAllowlist, setSavingAllowlist] = useState(false);
+  const [receiveAll, setReceiveAll] = useState(cached?.receiveAllGroupMessages ?? false);
+  const [savingReceiveAll, setSavingReceiveAll] = useState(false);
   const [chatNames, setChatNames] = useState<Record<string, string>>({});
   const [operatorNames, setOperatorNames] = useState<Record<string, string>>({});
   const [resolvedEvents, setResolvedEvents] = useState<Set<string>>(new Set());
@@ -93,12 +97,17 @@ export function ImSection() {
     try {
       const data = await refreshCache(SETTINGS_KEYS.im, async () => {
         const [nextStatus, config] = await Promise.all([client.adminImStatus(), client.adminConfig()]);
-        return { status: nextStatus, credentials: config.credentials };
+        return {
+          status: nextStatus,
+          credentials: config.credentials,
+          receiveAllGroupMessages: config.receiveAllGroupMessages,
+        };
       });
       setStatus(data.status);
       setAllowedChats(data.status.allowedChats ?? []);
       setAuthorizedOperators(data.status.authorizedOperators ?? []);
       setCredentials(data.credentials);
+      setReceiveAll(data.receiveAllGroupMessages);
       setLoadError("");
     } catch (error) {
       setLoadError(errorMessage(error));
@@ -154,6 +163,23 @@ export function ImSection() {
         showToast(errorMessage(error));
       } finally {
         setSavingAllowlist(false);
+      }
+    },
+    [load, showToast],
+  );
+
+  const toggleReceiveAll = useCallback(
+    async (value: boolean) => {
+      setSavingReceiveAll(true);
+      try {
+        await client.adminPutConfig({ receiveAllGroupMessages: value });
+        setReceiveAll(value);
+        showToast(value ? "已开启免@接收（需飞书敏感权限生效）" : "已关闭免@接收");
+        await load();
+      } catch (error) {
+        showToast(errorMessage(error));
+      } finally {
+        setSavingReceiveAll(false);
       }
     },
     [load, showToast],
@@ -356,6 +382,25 @@ export function ImSection() {
               <Typography.Text type="secondary">
                 {status?.connected ? "配置已生效，可以接收和发送消息" : "完成密钥配置后自动建立连接"}
               </Typography.Text>
+            </div>
+          </SettingsPanel>
+
+          <SettingsPanel title="群消息接收" description="控制是否接收授权群内未@机器人的消息。">
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <Typography.Text>接收群内所有消息（免@）</Typography.Text>
+                <Typography.Paragraph type="secondary" className="mb-0 text-xs">
+                  开启后实时接收授权群内所有消息作为背景上下文，仍只响应@消息。需在飞书开放平台申请敏感权限
+                  im:message.group_msg（获取群组中所有消息），经企业管理员审批并重新发布应用后生效；未授予时仅@消息可达。
+                </Typography.Paragraph>
+              </div>
+              <Switch
+                data-testid="receive-all-group"
+                aria-label="接收群内所有消息"
+                checked={receiveAll}
+                loading={savingReceiveAll}
+                onChange={(value) => void toggleReceiveAll(value)}
+              />
             </div>
           </SettingsPanel>
 

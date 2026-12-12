@@ -25,12 +25,14 @@ import {
   IconHistory,
   IconMessage,
   IconPlus,
+  IconSettings,
   IconUserGroup,
 } from "@arco-design/web-react/icon";
 import type { CatalogProvider, ModelCatalogSyncStatus } from "@spcode/shared";
 import type { AccountUserWire } from "@spcode/shared/control-client";
 import { useCallback, useEffect, useState } from "react";
 import { client } from "./api";
+import { ContextSettings } from "./ContextSettings";
 import { ImSection } from "./ImSettings";
 import { ModelSettings } from "./ModelSettings";
 import { PluginSettings } from "./PluginSettings";
@@ -46,6 +48,7 @@ const SECTIONS = [
   { id: "traces", label: "Trace 与日志", icon: IconHistory },
   { id: "accounts", label: "账号与角色", icon: IconUserGroup },
   { id: "im", label: "IM 集成", icon: IconMessage },
+  { id: "context", label: "上下文与压缩", icon: IconSettings },
   { id: "models", label: "模型与供应商", icon: IconCloud },
   { id: "plugins", label: "插件", icon: IconPlus },
 ] as const;
@@ -246,7 +249,7 @@ export function SettingsApp({ route }: { route: string }) {
   useEffect(() => {
     void refreshCache(SETTINGS_KEYS.im, async () => {
       const [status, config] = await Promise.all([client.adminImStatus(), client.adminConfig()]);
-      return { status, credentials: config.credentials };
+      return { status, credentials: config.credentials, receiveAllGroupMessages: config.receiveAllGroupMessages };
     }).catch(() => {});
     void refreshCache(SETTINGS_KEYS.models, async () => {
       const [catalog, config, syncStatus] = await Promise.all([
@@ -310,6 +313,7 @@ export function SettingsApp({ route }: { route: string }) {
             {current === "traces" && <TracesSettings />}
             {current === "accounts" && <AccountsSection />}
             {current === "im" && <ImSection />}
+            {current === "context" && <ContextSettings />}
             {current === "models" && <ModelSettings />}
             {current === "plugins" && <PluginSettings />}
           </div>
