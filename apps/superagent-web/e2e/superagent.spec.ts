@@ -255,6 +255,39 @@ test("模型供应商：自定义供应商和模型 CRUD、启停、费率与默
   await page.getByTestId("save-default-model").click();
   await expect(latestToast(page)).toContainText("默认模型已保存");
 
+  // 备用模型顺序：添加两个模型→调序→保存→重进仍在
+  await page.getByTestId("custom-model-id-input").fill("model-v2");
+  await page.getByTestId("custom-model-name-input").fill("E2E Model Two");
+  await page.getByTestId("custom-model-context-input").fill("128000");
+  await page.getByTestId("custom-model-max-tokens-input").fill("8192");
+  await page.getByTestId("custom-model-submit").click();
+  await expect(page.locator('[data-model="e2e-crud/model-v2"]')).toBeVisible();
+  await page.getByTestId("fallback-model-select").click();
+  await page
+    .locator(".arco-select-popup:visible")
+    .last()
+    .getByRole("option", { name: /E2E Model One/ })
+    .click();
+  await page.getByTestId("add-fallback-model").click();
+  await page.getByTestId("fallback-model-select").click();
+  await page
+    .locator(".arco-select-popup:visible")
+    .last()
+    .getByRole("option", { name: /E2E Model Two/ })
+    .click();
+  await page.getByTestId("add-fallback-model").click();
+  await expect(page.getByTestId("fallback-row-e2e-crud/model-v1")).toBeVisible();
+  await page.getByTestId("fallback-up-e2e-crud/model-v2").click();
+  await page.getByTestId("save-fallback-order").click();
+  await expect(latestToast(page)).toContainText("备用顺序已保存");
+  await expect(page.locator(".fallback-row").first()).toContainText("model-v2");
+  await page.getByTestId("back-to-chat").click();
+  await page.getByTestId("user-menu").click();
+  await page.getByTestId("settings-link").click();
+  await page.getByTestId("settings-tab-models").click();
+  await expect(page.locator(".fallback-row").first()).toContainText("model-v2");
+  await page.locator('[data-provider="e2e-crud"] [data-testid="provider-open"]').click();
+
   await row.getByTestId("model-edit").click();
   await page.getByTestId("custom-model-edit-form").getByTestId("custom-model-name-input").fill("E2E Model Edited");
   await page.getByTestId("custom-model-edit-form").getByTestId("custom-model-submit").click();
@@ -344,7 +377,16 @@ test("系统设置：手动白名单、trace 搜索、日志与 Modal 账号创�
   await expect(page.getByTestId("authorized-operator-ou_e2e")).toBeVisible();
 
   await page.getByTestId("settings-tab-service").click();
-  // trace 表格默认加载最近轮次，无需先输入搜索
+  // 服务大盘：数字卡 + 时间序列图表 + 范围切换
+  await expect(page.getByTestId("metric-active")).toBeVisible();
+  await expect(page.getByTestId("metric-tokens")).toBeVisible();
+  await expect(page.getByTestId("chart-tokens")).toBeVisible();
+  await page.getByTestId("metrics-range-1d").click();
+  await expect(page.getByTestId("metrics-range-1d")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("usage-by-model")).toBeVisible();
+
+  // Trace 与日志独立 tab：trace 表格默认加载最近轮次，无需先输入搜索
+  await page.getByTestId("settings-tab-traces").click();
   await expect(page.getByTestId("trace-results")).toContainText("run_");
   await page.getByTestId("trace-search-input").fill(conversationId);
   await page.getByTestId("trace-search-button").click();

@@ -13,7 +13,17 @@ import {
   Tag,
   Typography,
 } from "@arco-design/web-react";
-import { IconCloud, IconPlus, IconRefresh, IconRight, IconRobot, IconSearch } from "@arco-design/web-react/icon";
+import {
+  IconCloud,
+  IconDelete,
+  IconDown,
+  IconPlus,
+  IconRefresh,
+  IconRight,
+  IconRobot,
+  IconSearch,
+  IconUp,
+} from "@arco-design/web-react/icon";
 import type {
   AddCustomModelInput,
   CatalogModel,
@@ -102,6 +112,10 @@ export function ModelSettings() {
       ? modelKey(cached.config.defaultModel.provider, cached.config.defaultModel.modelId)
       : "",
   );
+  const [fallbackOrder, setFallbackOrder] = useState<Array<{ provider: string; modelId: string }>>(
+    cached?.config.modelFallbackOrder ?? [],
+  );
+  const [fallbackSelect, setFallbackSelect] = useState("");
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
@@ -126,6 +140,7 @@ export function ModelSettings() {
       setDefaultValue(
         data.config.defaultModel ? modelKey(data.config.defaultModel.provider, data.config.defaultModel.modelId) : "",
       );
+      setFallbackOrder(data.config.modelFallbackOrder ?? []);
       setSyncStatus(data.syncStatus);
     } catch (error) {
       showToast(displayError(error));
@@ -156,6 +171,7 @@ export function ModelSettings() {
         } else {
           setDefaultValue("");
         }
+        setFallbackOrder(result.config.modelFallbackOrder ?? []);
         await loadModels();
         showToast(success);
         return true;
@@ -204,6 +220,32 @@ export function ModelSettings() {
     }
     void saveConfig({ disabledModels: [...next] }, enabled ? "模型已启用" : "模型已停用");
   };
+  const isModelAvailable = (provider: string, modelId: string): boolean => {
+    const p = catalog.find((item) => item.provider === provider);
+    if (!p?.configured || disabledProviders.has(provider)) return false;
+    return !disabledModels.has(modelKey(provider, modelId)) && p.models.some((m) => m.modelId === modelId);
+  };
+  const addFallback = () => {
+    const ref = parseModelKey(fallbackSelect);
+    if (!ref) return;
+    if (fallbackOrder.some((m) => m.provider === ref.provider && m.modelId === ref.modelId)) return;
+    setFallbackOrder([...fallbackOrder, ref]);
+    setFallbackSelect("");
+  };
+  const removeFallback = (key: string) =>
+    setFallbackOrder(fallbackOrder.filter((m) => modelKey(m.provider, m.modelId) !== key));
+  const moveFallback = (key: string, dir: -1 | 1) => {
+    const idx = fallbackOrder.findIndex((m) => modelKey(m.provider, m.modelId) === key);
+    const target = idx + dir;
+    if (idx < 0 || target < 0 || target >= fallbackOrder.length) return;
+    const next = [...fallbackOrder];
+    const [item] = next.splice(idx, 1);
+    next.splice(target, 0, item!);
+    setFallbackOrder(next);
+  };
+  const fallbackOptions = enabledDefaults.filter(
+    (opt) => !fallbackOrder.some((m) => modelKey(m.provider, m.modelId) === opt.value),
+  );
   const refreshCatalog = async () => {
     setRefreshing(true);
     try {
@@ -255,6 +297,86 @@ export function ModelSettings() {
                 onClick={() =>
                   void saveConfig({ defaultModel: defaultValue ? parseModelKey(defaultValue) : null }, "默认模型已保存")
                 }
+              >
+                保存
+              </Button>
+            </div>
+          </SettingsPanel>
+
+          <SettingsPanel
+            title="备用模型顺序"
+            description="默认模型不可用时按此顺序自动切换；仅对跟随默认的会话生效，显式选择模型的会话不受影响。"
+          >
+            {fallbackOrder.length > 0 && (
+              <div className="fallback-list">
+                {fallbackOrder.map((m, i) => {
+                  const key = modelKey(m.provider, m.modelId);
+                  const available = isModelAvailable(m.provider, m.modelId);
+                  return (
+                    <div className="fallback-row" key={key} data-testid={`fallback-row-${key}`}>
+                      <span className="fallback-index">{i + 1}</span>
+                      <span className="fallback-name">
+                        {m.provider}/{m.modelId}
+                      </span>
+                      <Tag size="small" color={available ? "green" : "red"}>
+                        {available ? "可用" : "不可用"}
+                      </Tag>
+                      <Space size={4}>
+                        <Button
+                          data-testid={`fallback-up-${key}`}
+                          type="text"
+                          size="mini"
+                          icon={<IconUp />}
+                          disabled={i === 0}
+                          aria-label="上移"
+                          onClick={() => moveFallback(key, -1)}
+                        />
+                        <Button
+                          data-testid={`fallback-down-${key}`}
+                          type="text"
+                          size="mini"
+                          icon={<IconDown />}
+                          disabled={i === fallbackOrder.length - 1}
+                          aria-label="下移"
+                          onClick={() => moveFallback(key, 1)}
+                        />
+                        <Button
+                          data-testid={`fallback-remove-${key}`}
+                          type="text"
+                          size="mini"
+                          status="danger"
+                          icon={<IconDelete />}
+                          aria-label="移除"
+                          onClick={() => removeFallback(key)}
+                        />
+                      </Space>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Select
+                data-testid="fallback-model-select"
+                className="min-w-64 flex-1"
+                placeholder="选择备用模型"
+                showSearch
+                value={fallbackSelect || undefined}
+                options={fallbackOptions}
+                onChange={(value) => setFallbackSelect(String(value ?? ""))}
+              />
+              <Button
+                data-testid="add-fallback-model"
+                icon={<IconPlus />}
+                disabled={!fallbackSelect}
+                onClick={addFallback}
+              >
+                添加
+              </Button>
+              <Button
+                data-testid="save-fallback-order"
+                type="primary"
+                onClick={() => void saveConfig({ modelFallbackOrder: fallbackOrder }, "备用顺序已保存")}
               >
                 保存
               </Button>

@@ -41,7 +41,7 @@ interface StoreState {
   models: ModelInfoWire[];
   modelsRevision: number;
   pluginsRevision: number;
-  /** 轮次状态变更计数：服务诊断 trace 列表据此事件驱动刷新，不做定时轮询。 */
+  /** 轮次状态变更计数：Trace 与日志页 trace 列表据此事件驱动刷新，不做定时轮询。 */
   serviceRevision: number;
   traceRunId: string | null;
 

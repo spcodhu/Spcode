@@ -27,6 +27,19 @@
 :root {
   --ui-font: "PingFang SC", -apple-system, "Segoe UI", "Noto Sans SC", "Helvetica Neue", sans-serif;
   --mono-font: "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  /* 图表模型色板（与桌面端同值，主题无关） */
+  --chart-1: #f2994a;
+  --chart-2: #e56b8c;
+  --chart-3: #3fa97b;
+  --chart-4: #5b9bd5;
+  --chart-5: #b083d8;
+  --chart-6: #d9a045;
+  --chart-7: #4bb3b8;
+  --chart-8: #c76d5b;
+  --chart-9: #8fa95a;
+  --chart-10: #6f7fd4;
+  --chart-11: #c58ab5;
+  --chart-12: #a0a0a8;
 }
 
 html,
@@ -1572,6 +1585,113 @@ button:disabled {
   flex-shrink: 0;
 }
 
+/* Trace 表格重做：去重边框、行 hover、等宽数字、状态色点 */
+.trace-table .arco-table-container {
+  border: none;
+}
+
+.trace-table .arco-table-th {
+  background: transparent;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.trace-table .arco-table-td {
+  border-bottom: 1px solid var(--color-border);
+  font-size: 12px;
+}
+
+.trace-table .arco-table-tr:hover .arco-table-td {
+  background: var(--color-bg-hover);
+}
+
+.trace-id {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.trace-id code {
+  padding: 1px 6px;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-family: var(--mono-font);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--color-bg-hover);
+  border-radius: 4px;
+}
+
+.trace-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.trace-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.trace-num {
+  font-family: var(--mono-font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.trace-copy-btn {
+  padding: 0 2px;
+  color: var(--color-text-tertiary);
+}
+
+/* 备用模型顺序列表 */
+.fallback-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.fallback-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--color-bg-root);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+
+.fallback-index {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  font-family: var(--mono-font);
+  background: var(--color-bg-hover);
+  border-radius: 50%;
+}
+
+.fallback-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .info-hint {
   display: inline-flex;
   align-items: center;
@@ -1623,6 +1743,163 @@ button:disabled {
   font-size: 23px;
   font-weight: 600;
   line-height: 1.2;
+}
+
+/* 服务大盘：时间范围条 + ECS 风格图表网格 */
+.range-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.range-bar .range-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  background: var(--color-bg-hover);
+  border-radius: 8px;
+}
+
+.range-bar .range-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.range-bar .range-btn:hover {
+  color: var(--color-text-primary);
+}
+
+.range-bar .range-btn.active {
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+}
+
+.chart-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.chart-card {
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+}
+
+.chart-card-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chart-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.chart-card-period {
+  font-size: 11px;
+  color: var(--color-text-tertiary);
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 6px 0 4px;
+}
+
+.chart-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.chart-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.chart-plot {
+  position: relative;
+  width: 100%;
+}
+
+.chart-axis-label {
+  fill: var(--color-text-tertiary);
+  font-size: 10px;
+  font-family: var(--mono-font);
+}
+
+.chart-tooltip {
+  position: absolute;
+  z-index: 5;
+  min-width: 120px;
+  max-width: 200px;
+  padding: 6px 8px;
+  pointer-events: none;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+}
+
+.chart-tooltip-time {
+  margin-bottom: 4px;
+  font-size: 10px;
+  color: var(--color-text-tertiary);
+}
+
+.chart-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.chart-tooltip-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-tooltip-value {
+  color: var(--color-text-primary);
+  font-family: var(--mono-font);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1200px) {
+  .chart-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 800px) {
+  .chart-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .connection-bar {
