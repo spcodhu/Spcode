@@ -937,6 +937,24 @@ export function baseName(p: string): string {
   return parts[parts.length - 1] ?? p;
 }
 
+/** 工作区可预览位图扩展名→MIME（主进程 readWorkspaceImage 校验真实签名；SVG 等不在此列，走文本预览） */
+export const IMAGE_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+};
+
+/** 按扩展名判断路径是否为可进灯箱的位图（大小写不敏感；渲染层据此把图片点击路由到全屏预览） */
+export function imageMimeOfPath(p: string): string | undefined {
+  const name = baseName(p);
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return undefined;
+  return IMAGE_MIME_BY_EXTENSION[name.slice(dot).toLowerCase()];
+}
+
 /** 分布式 Omit：调用侧构造命令时省略 id（由通道层补发） */
 export type HostCommandInput = HostCommand extends infer C
   ? C extends { id: string }

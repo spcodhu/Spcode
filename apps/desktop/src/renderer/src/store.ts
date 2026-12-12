@@ -37,6 +37,7 @@ import type {
 import {
   baseName,
   cleanSessionTitle,
+  imageMimeOfPath,
   isModelEnabled,
   normalizeTaskActivity,
   parseRunGuardCustomDetails,
@@ -315,6 +316,8 @@ interface StoreState {
   pendingPermissions: PermissionRequest[];
   /** 右侧工作区面板：按会话记录已打开文件、当前聚焦项与是否被用户收起 */
   workspacePanels: Record<string, WorkspacePanelState>;
+  /** 工作区位图全屏灯箱（点击正文/工具/文件列表的图片入口，与生图画廊同效果）；null = 关闭 */
+  workspaceImagePreview: ImageAttachment | null;
   lastError: string | null;
   /** 轻量通知（定时任务触发等）：自动消失，点击可跳到对应会话 */
   notice: { text: string; presentation?: LocalizedText; sessionId?: string; tone?: "success" } | null;
@@ -1189,6 +1192,7 @@ export const useStore = create<StoreState>((set, get) => ({
   pendingQuestions: [],
   pendingPermissions: [],
   workspacePanels: {},
+  workspaceImagePreview: null,
   lastError: null,
   notice: null,
   updateState: { status: "idle" },
@@ -1830,6 +1834,19 @@ export const useStore = create<StoreState>((set, get) => ({
   async openWorkspaceFile(input) {
     const sessionId = get().activeSessionId;
     if (!sessionId) return;
+    // 位图走全屏灯箱（与生图画廊同一预览效果），不再当文本读而报 binary 错误；
+    // 路径守卫与签名校验仍在主进程 readWorkspaceImage 内，渲染层只按扩展名路由。
+    if (input.kind === "file" && imageMimeOfPath(input.path)) {
+      try {
+        const result = await window.spcode.readWorkspaceImage(input.path, sessionId);
+        set({
+          workspaceImagePreview: { name: baseName(result.path), mimeType: result.mimeType, data: result.data },
+        });
+      } catch (e) {
+        set({ lastError: e instanceof Error ? e.message : String(e) });
+      }
+      return;
+    }
     try {
       const { path, text } =
         input.kind === "plan"

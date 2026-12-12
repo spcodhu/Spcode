@@ -5,6 +5,7 @@ import { ChatView } from "./components/ChatView";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ForkDialog } from "./components/ForkDialog";
 import { Icon } from "./components/Icon";
+import { ImageLightbox } from "./components/ImageLightbox";
 import { ResizeHandle } from "./components/ResizeHandle";
 import { SchedulePage } from "./components/SchedulePage";
 import { SearchPalette } from "./components/SearchPalette";
@@ -32,6 +33,7 @@ export default function App() {
   const activeSessionId = useStore((s) => s.activeSessionId);
   const forkDialogFor = useStore((s) => s.forkDialogFor);
   const setForkDialogFor = useStore((s) => s.setForkDialogFor);
+  const workspaceImagePreview = useStore((s) => s.workspaceImagePreview);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
@@ -67,6 +69,12 @@ export default function App() {
   }, []);
 
   useEffect(() => window.spcode.onWindowCloseRequested(() => setWindowCloseOpen(true)), []);
+
+  // 灯箱展示的是打开时会话工作区的图；切换会话即关闭，避免上一会话的图留在新会话上
+  // biome-ignore lint/correctness/useExhaustiveDependencies: activeSessionId 仅作会话切换信号，effect 体内不引用
+  useEffect(() => {
+    useStore.setState({ workspaceImagePreview: null });
+  }, [activeSessionId]);
 
   const resolveWindowClose = (action: WindowCloseAction) => {
     setWindowCloseOpen(false);
@@ -150,6 +158,14 @@ export default function App() {
         {searchOpen && <SearchPalette onClose={() => setSearchOpen(false)} />}
         {scheduleOpen && <SchedulePage onClose={() => setScheduleOpen(false)} />}
         {windowCloseOpen && <WindowCloseDialog onAction={resolveWindowClose} />}
+        {workspaceImagePreview && (
+          <ImageLightbox
+            images={[workspaceImagePreview]}
+            index={0}
+            onClose={() => useStore.setState({ workspaceImagePreview: null })}
+            onNavigate={() => {}}
+          />
+        )}
         <ToastRegion />
       </div>
     </ErrorBoundary>

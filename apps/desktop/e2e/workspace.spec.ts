@@ -116,7 +116,7 @@ function seed(home: string, todoCount = 3): void {
         content: [
           {
             type: "text",
-            text: "文件已处理：[README.md](file:README.md)，也可以看[notes.txt](notes.txt)。\n\n- 本轮清单：先读 [README.md](README.md)。",
+            text: "文件已处理：[README.md](file:README.md)，也可以看[notes.txt](notes.txt)。\n\n- 本轮清单：先读 [README.md](README.md)。\n\n预览图：[architecture.png](assets/architecture.png)",
           },
         ],
         api: "anthropic-messages",
@@ -536,7 +536,7 @@ test("文件预览：工具调用预览、多标签、顶栏唤回、file: 与�
     await expect(panel.getByTestId("workspace-todo-toggle")).toContainText("1/3");
     await expect(panel.getByTestId("work-task")).toHaveCount(3);
     // 助手正文明确分享的文件自动进入列表，工具调用本身不会生成额外交付项。
-    await expect(panel.getByTestId("workspace-delivered-file")).toHaveCount(2);
+    await expect(panel.getByTestId("workspace-delivered-file")).toHaveCount(3);
     // 任务区在文件标签之前，面板不只有打开计划文件时才出现。
     const sectionTop = await panel
       .getByTestId("workspace-todo-section")
@@ -595,7 +595,7 @@ test("文件预览：工具调用预览、多标签、顶栏唤回、file: 与�
     const panel = window.getByTestId("workspace-panel");
     await expect(panel).toBeVisible();
     const links = window.getByTestId("workspace-file-link");
-    await expect(links).toHaveCount(3);
+    await expect(links).toHaveCount(4);
     // 文件入口留在原 Markdown 结构里：段落里的仍在段内，列表项里的仍在 li 内
     const paragraph = window.locator("p", { has: links.first() }).first();
     await expect(paragraph).toContainText("文件已处理");
@@ -630,6 +630,15 @@ test("文件预览：工具调用预览、多标签、顶栏唤回、file: 与�
       "true",
     );
     await expect(panel.getByTestId("workspace-file-content")).toContainText(README_TEXT);
+
+    // 位图文件入口：点击进全屏灯箱（与生图画廊同效果），主进程真实读盘，不堆文本预览标签
+    await links.filter({ hasText: "architecture.png" }).click();
+    const lightbox = window.getByTestId("image-lightbox");
+    await expect(lightbox).toBeVisible();
+    await expect(window.getByTestId("image-preview-image")).toHaveAttribute("src", /^data:image\/png;base64,/);
+    await expect(panel.getByTestId("workspace-file-tab")).toHaveCount(2);
+    await window.getByTestId("image-preview-close").click();
+    await expect(lightbox).toHaveCount(0);
 
     await app.close();
   }

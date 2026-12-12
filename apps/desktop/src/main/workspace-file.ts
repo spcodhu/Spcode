@@ -15,6 +15,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, resolve, sep } from "node:path";
+import { IMAGE_MIME_BY_EXTENSION } from "@spcode/shared";
 import { resolveSpcodeHome } from "@spcode/shared/node";
 import { decodeImageAttachment, MAX_IMAGE_BYTES } from "./image-file.js";
 
@@ -173,15 +174,6 @@ export function resolveWorkspaceFilePath(rawPath: string, cwd: string, spcodeHom
   if (!info.isFile()) throw new WorkspaceFileError("not-found", `Not a file: ${rawPath}`);
   return real;
 }
-
-const IMAGE_MIME_BY_EXTENSION: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".bmp": "image/bmp",
-};
 
 /** Markdown 内本地图片预览：只在工作区内读取真实位图，渲染进程不获得任意 file:// 加载能力。 */
 export function readWorkspaceImage(
