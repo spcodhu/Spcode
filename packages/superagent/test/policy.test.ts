@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAuthorizedGroupMessage, isAuthorizedPrivateMessage } from "../src/index.js";
+import { isAuthorizedGroupContext, isAuthorizedGroupMessage, isAuthorizedPrivateMessage } from "../src/index.js";
 
 const base = {
   enabled: true,
@@ -24,6 +24,30 @@ describe("group gate", () => {
     expect(isAuthorizedGroupMessage({ ...base, operatorId: "ou_bob" })).toBe(false);
     expect(isAuthorizedGroupMessage({ ...base, allowedChats: [] })).toBe(false);
     expect(isAuthorizedGroupMessage({ ...base, authorizedOperators: [] })).toBe(false);
+  });
+});
+
+describe("group context gate", () => {
+  const ctx = {
+    enabled: true,
+    receiveAllGroupMessages: true,
+    chatId: "oc_allowed",
+    allowedChats: ["oc_allowed"],
+    fromBot: false,
+    mentionedBot: false,
+  };
+
+  it("accepts non-@ message in allowed chat when enabled", () => {
+    expect(isAuthorizedGroupContext(ctx)).toBe(true);
+  });
+
+  it("fails closed on every missing condition", () => {
+    expect(isAuthorizedGroupContext({ ...ctx, enabled: false })).toBe(false);
+    expect(isAuthorizedGroupContext({ ...ctx, receiveAllGroupMessages: false })).toBe(false);
+    expect(isAuthorizedGroupContext({ ...ctx, fromBot: true })).toBe(false);
+    expect(isAuthorizedGroupContext({ ...ctx, mentionedBot: true })).toBe(false);
+    expect(isAuthorizedGroupContext({ ...ctx, chatId: "oc_other" })).toBe(false);
+    expect(isAuthorizedGroupContext({ ...ctx, allowedChats: [] })).toBe(false);
   });
 });
 

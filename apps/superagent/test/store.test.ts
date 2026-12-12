@@ -287,6 +287,60 @@ describe("im events", () => {
   });
 });
 
+describe("im context", () => {
+  function ctx(messageId: string, createTime: number, overrides: Record<string, unknown> = {}) {
+    return {
+      chatId: "oc_x",
+      messageId,
+      operatorOpenId: "ou_x",
+      text: `内容 ${messageId}`,
+      createTime,
+      updateTime: createTime,
+      isEdit: false,
+      mentionedBot: false,
+      receivedAt: createTime,
+      ...overrides,
+    };
+  }
+
+  it("按时间升序累积，编辑覆盖同 message_id", () => {
+    const store = makeStore("ctx");
+    store.upsertContextMessage(ctx("om_b", 2000));
+    store.upsertContextMessage(ctx("om_a", 1000));
+    expect(store.listContextMessages("oc_x").map((m) => m.messageId)).toEqual(["om_a", "om_b"]);
+    store.upsertContextMessage(ctx("om_a", 1000, { text: "编辑后", isEdit: true, updateTime: 3000 }));
+    const list = store.listContextMessages("oc_x");
+    expect(list).toHaveLength(2);
+    expect(list.find((m) => m.messageId === "om_a")?.text).toBe("编辑后");
+    expect(list.find((m) => m.messageId === "om_a")?.isEdit).toBe(true);
+    store.close();
+  });
+
+  it("since 过滤与 limit 截断", () => {
+    const store = makeStore("ctx-filter");
+    store.upsertContextMessage(ctx("om_a", 1000));
+    store.upsertContextMessage(ctx("om_b", 2000));
+    store.upsertContextMessage(ctx("om_c", 3000));
+    expect(store.listContextMessages("oc_x", { since: 2000 }).map((m) => m.messageId)).toEqual(["om_b", "om_c"]);
+    expect(store.listContextMessages("oc_x", { limit: 2 }).map((m) => m.messageId)).toEqual(["om_a", "om_b"]);
+    store.close();
+  });
+
+  it("trim 按时间与条数修剪，cursor 取最新", () => {
+    const store = makeStore("ctx-trim");
+    store.upsertContextMessage(ctx("om_a", 1000));
+    store.upsertContextMessage(ctx("om_b", 2000));
+    store.upsertContextMessage(ctx("om_c", 3000));
+    expect(store.contextCursor("oc_x")).toBe(3000);
+    store.trimContext("oc_x", { before: 2000 });
+    expect(store.listContextMessages("oc_x").map((m) => m.messageId)).toEqual(["om_b", "om_c"]);
+    store.trimContext("oc_x", { maxItems: 1 });
+    expect(store.listContextMessages("oc_x").map((m) => m.messageId)).toEqual(["om_c"]);
+    expect(store.contextCursor("oc_empty")).toBe(0);
+    store.close();
+  });
+});
+
 describe("trace index", () => {
   it("upserts, searches by feishu event and prunes", () => {
     const store = makeStore("trace");

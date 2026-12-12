@@ -65,6 +65,12 @@ describe("config sanitize", () => {
     expect(sanitizeSuperAgentConfig({ publicUrl: "not a url" }).publicUrl).toBe("");
   });
 
+  it("receiveAllGroupMessages 默认 false，仅 true 生效", () => {
+    expect(sanitizeSuperAgentConfig({}).receiveAllGroupMessages).toBe(false);
+    expect(sanitizeSuperAgentConfig({ receiveAllGroupMessages: true }).receiveAllGroupMessages).toBe(true);
+    expect(sanitizeSuperAgentConfig({ receiveAllGroupMessages: "yes" }).receiveAllGroupMessages).toBe(false);
+  });
+
   it("sanitizes modelFallbackOrder: trim, dedup, drop invalid, cap", () => {
     const config = sanitizeSuperAgentConfig({
       modelFallbackOrder: [

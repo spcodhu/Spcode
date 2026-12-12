@@ -218,6 +218,22 @@ export interface ImEvent {
   receivedAt: number;
 }
 
+/** 群聊背景上下文消息（免@累积 / 历史回补）：仅作上下文，不触发轮次。 */
+export interface ImContextMessage {
+  chatId: string;
+  messageId: string;
+  operatorOpenId: string;
+  text: string;
+  /** 毫秒级发送时间 */
+  createTime: number;
+  updateTime: number;
+  /** 是否被编辑过（编辑后以最新内容覆盖旧条目） */
+  isEdit: boolean;
+  /** 是否 @ 了机器人（历史回补可能含 @ 消息） */
+  mentionedBot: boolean;
+  receivedAt: number;
+}
+
 // ---------------------------------------------------------------------------
 // Trace
 // ---------------------------------------------------------------------------
@@ -263,6 +279,8 @@ export interface SuperAgentConfig {
   shareTtlHours: number;
   allowedChats: string[];
   authorizedOperators: string[];
+  /** 免@接收授权群内所有消息（需飞书 im:message.group_msg 敏感权限）；仍只响应@，其余作背景上下文 */
+  receiveAllGroupMessages: boolean;
   traceRetentionDays: number;
   traceFullText: boolean;
   publicUrl: string;
@@ -283,6 +301,7 @@ export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
   shareTtlHours: 24,
   allowedChats: [],
   authorizedOperators: [],
+  receiveAllGroupMessages: false,
   traceRetentionDays: 30,
   traceFullText: false,
   publicUrl: "",
@@ -347,6 +366,7 @@ export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
     shareTtlHours: boundedInteger(value.shareTtlHours, DEFAULT_SUPERAGENT_CONFIG.shareTtlHours, 1, 720),
     allowedChats: stringList(value.allowedChats),
     authorizedOperators: stringList(value.authorizedOperators),
+    receiveAllGroupMessages: value.receiveAllGroupMessages === true,
     traceRetentionDays: boundedInteger(value.traceRetentionDays, DEFAULT_SUPERAGENT_CONFIG.traceRetentionDays, 1, 365),
     traceFullText: value.traceFullText === true,
     publicUrl: /^https?:\/\/[^\s]{1,300}$/.test(publicUrl) ? publicUrl.replace(/\/+$/, "") : "",

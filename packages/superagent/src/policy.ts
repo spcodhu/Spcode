@@ -24,6 +24,28 @@ export function isAuthorizedGroupMessage(input: {
   );
 }
 
+/**
+ * 授权群背景上下文：开启免@接收后，授权群内非 bot、未@ 的消息可累积为背景上下文。
+ * 与触发授权互斥（未@）：只积累上下文，绝不触发轮次或回复。不要求操作人在白名单
+ * （群已授权，成员闲聊皆为背景）；是否触发仍由 isAuthorizedGroupMessage 把关。
+ */
+export function isAuthorizedGroupContext(input: {
+  enabled: boolean;
+  receiveAllGroupMessages: boolean;
+  chatId: string;
+  allowedChats: string[];
+  fromBot: boolean;
+  mentionedBot: boolean;
+}): boolean {
+  return (
+    input.enabled &&
+    input.receiveAllGroupMessages &&
+    !input.fromBot &&
+    !input.mentionedBot &&
+    input.allowedChats.includes(input.chatId)
+  );
+}
+
 /** 授权私聊：操作人在白名单即可（私聊天然指向 bot，无需 @）。 */
 export function isAuthorizedPrivateMessage(input: {
   enabled: boolean;

@@ -10,6 +10,7 @@
 import type { Confirmation, Conversation, OutboxKind, Run, SuperAgentConfig } from "@spcode/shared/superagent";
 import {
   feishuConversationTarget,
+  isAuthorizedGroupContext,
   isAuthorizedGroupMessage,
   isAuthorizedPrivateMessage,
   newId,
@@ -194,7 +195,7 @@ export class ImGateway {
     if (!displayText && !message.unsupportedType) return;
 
     const mentionedBot = message.mentions.some((mention) => mention.openId === feishu?.botOpenId);
-    const authorized =
+    const triggerAuthorized =
       message.chatType === "p2p"
         ? isAuthorizedPrivateMessage({
             enabled,
@@ -211,6 +212,18 @@ export class ImGateway {
             mentionedBot,
             fromBot: message.fromBot,
           });
+    // 免@背景上下文（与触发互斥）：只累积上下文，绝不触发轮次或回复
+    const contextEligible =
+      message.chatType === "group" &&
+      isAuthorizedGroupContext({
+        enabled,
+        receiveAllGroupMessages: config.receiveAllGroupMessages,
+        chatId: message.chatId,
+        allowedChats: config.allowedChats,
+        fromBot: message.fromBot,
+        mentionedBot,
+      });
+    const authorized = triggerAuthorized || contextEligible;
     this.deps.trace.emit({
       traceId: imTraceId,
       stage: "im.gate",
@@ -219,6 +232,7 @@ export class ImGateway {
       data: {
         enabled,
         mentionedBot,
+        kind: contextEligible ? "context" : triggerAuthorized ? "trigger" : "deny",
         chatAllowed: config.allowedChats.includes(message.chatId),
         operatorAllowed: config.authorizedOperators.includes(message.operatorOpenId),
         fromBot: message.fromBot,
@@ -238,6 +252,31 @@ export class ImGateway {
     });
     this.deps.trace.emit({ traceId: imTraceId, stage: "im.dedup", event: fresh ? "fresh" : "duplicate" });
     if (!fresh) return;
+
+    // 非@背景上下文：仅累积（含图片/文件占位），不触发轮次、不回复任何提示
+    if (contextEligible) {
+      if (displayText) {
+        const now = this.now();
+        this.deps.store.upsertContextMessage({
+          chatId: message.chatId,
+          messageId: message.messageId,
+          operatorOpenId: message.operatorOpenId,
+          text: displayText,
+          createTime: message.createTime ?? now,
+          updateTime: message.createTime ?? now,
+          isEdit: false,
+          mentionedBot: false,
+          receivedAt: now,
+        });
+        this.deps.trace.emit({
+          traceId: imTraceId,
+          stage: "im.context",
+          event: "accumulated",
+          data: { chatId: message.chatId, operatorOpenId: message.operatorOpenId, text: displayText },
+        });
+      }
+      return;
+    }
 
     if (!authorized) {
       if (

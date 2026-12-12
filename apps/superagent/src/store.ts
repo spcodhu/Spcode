@@ -15,6 +15,7 @@ import type {
   ConfirmationStatus,
   Conversation,
   ConversationSummary,
+  ImContextMessage,
   ImEvent,
   Message,
   OutboxRecord,
@@ -134,6 +135,19 @@ CREATE TABLE IF NOT EXISTS im_events (
   received_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS im_events_received_idx ON im_events(received_at);
+CREATE TABLE IF NOT EXISTS im_context (
+  chat_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  operator_open_id TEXT NOT NULL,
+  text TEXT NOT NULL,
+  create_time INTEGER NOT NULL,
+  update_time INTEGER NOT NULL,
+  is_edit INTEGER NOT NULL DEFAULT 0,
+  mentioned_bot INTEGER NOT NULL DEFAULT 0,
+  received_at INTEGER NOT NULL,
+  PRIMARY KEY (chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS im_context_chat_idx ON im_context(chat_id, create_time);
 CREATE TABLE IF NOT EXISTS trace_index (
   run_id TEXT PRIMARY KEY,
   conversation_id TEXT NOT NULL,
@@ -912,6 +926,90 @@ export class SuperAgentStore {
       snippet: str(row.snippet),
       receivedAt: num(row.received_at),
     }));
+  }
+
+  // -------------------------------------------------------------------------
+  // im context（群聊背景上下文：免@累积 + 历史回补，按 message_id 去重/编辑覆盖）
+  // -------------------------------------------------------------------------
+
+  /** 写入/覆盖一条背景上下文（编辑后以最新内容覆盖同 message_id 旧条目）。 */
+  upsertContextMessage(message: ImContextMessage): void {
+    this.db
+      .prepare(
+        `INSERT INTO im_context(chat_id, message_id, operator_open_id, text, create_time, update_time, is_edit, mentioned_bot, received_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(chat_id, message_id) DO UPDATE SET
+           operator_open_id = excluded.operator_open_id, text = excluded.text,
+           create_time = excluded.create_time, update_time = excluded.update_time,
+           is_edit = excluded.is_edit, mentioned_bot = excluded.mentioned_bot, received_at = excluded.received_at`,
+      )
+      .run(
+        message.chatId,
+        message.messageId,
+        message.operatorOpenId,
+        message.text,
+        message.createTime,
+        message.updateTime,
+        message.isEdit ? 1 : 0,
+        message.mentionedBot ? 1 : 0,
+        message.receivedAt,
+      );
+  }
+
+  /** 按时间升序返回某群背景上下文；since 限定起始时间，limit 截断条数。 */
+  listContextMessages(chatId: string, options: { since?: number; limit?: number } = {}): ImContextMessage[] {
+    const limit = Math.min(Math.max(options.limit ?? 200, 1), 1000);
+    const rows = (
+      options.since !== undefined
+        ? this.db
+            .prepare(
+              "SELECT * FROM im_context WHERE chat_id = ? AND create_time >= ? ORDER BY create_time ASC, message_id ASC LIMIT ?",
+            )
+            .all(chatId, options.since, limit)
+        : this.db
+            .prepare("SELECT * FROM im_context WHERE chat_id = ? ORDER BY create_time ASC, message_id ASC LIMIT ?")
+            .all(chatId, limit)
+    ) as Row[];
+    return rows.map((row) => this.mapContextMessage(row));
+  }
+
+  /** 滚动窗口修剪：删除早于 before 或超出 maxItems 的旧条目（保留最新）。 */
+  trimContext(chatId: string, options: { before?: number; maxItems?: number }): void {
+    if (options.before !== undefined) {
+      this.db.prepare("DELETE FROM im_context WHERE chat_id = ? AND create_time < ?").run(chatId, options.before);
+    }
+    if (options.maxItems !== undefined) {
+      const maxItems = Math.max(options.maxItems, 0);
+      this.db
+        .prepare(
+          `DELETE FROM im_context WHERE chat_id = ? AND message_id NOT IN (
+             SELECT message_id FROM im_context WHERE chat_id = ? ORDER BY create_time DESC, message_id DESC LIMIT ?
+           )`,
+        )
+        .run(chatId, chatId, maxItems);
+    }
+  }
+
+  /** 背景上下文游标（最新 create_time）：历史回补据此增量拉取；无条目返回 0。 */
+  contextCursor(chatId: string): number {
+    const row = this.db.prepare("SELECT MAX(create_time) AS max_time FROM im_context WHERE chat_id = ?").get(chatId) as
+      | Row
+      | undefined;
+    return num(row?.max_time);
+  }
+
+  private mapContextMessage(row: Row): ImContextMessage {
+    return {
+      chatId: str(row.chat_id),
+      messageId: str(row.message_id),
+      operatorOpenId: str(row.operator_open_id),
+      text: str(row.text),
+      createTime: num(row.create_time),
+      updateTime: num(row.update_time),
+      isEdit: num(row.is_edit) === 1,
+      mentionedBot: num(row.mentioned_bot) === 1,
+      receivedAt: num(row.received_at),
+    };
   }
 
   // -------------------------------------------------------------------------

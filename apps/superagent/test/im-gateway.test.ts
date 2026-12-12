@@ -438,3 +438,43 @@ describe("media messages", () => {
     await h.cleanup();
   });
 });
+
+describe("免@背景上下文", () => {
+  it("开启后非@群消息累积为上下文，不触发轮次不回复", async () => {
+    const h = await makeHarness({ config: { receiveAllGroupMessages: true } });
+    await h.fake.emitMessage(groupMessage({ text: "大家聊聊部署方案", mentions: [] }));
+    const context = h.store.listContextMessages("oc_ok");
+    expect(context).toHaveLength(1);
+    expect(context[0]?.text).toBe("大家聊聊部署方案");
+    expect(context[0]?.mentionedBot).toBe(false);
+    expect(h.store.listConversations()).toHaveLength(0);
+    expect(h.fake.messages).toHaveLength(0);
+    await h.cleanup();
+  });
+
+  it("未开启时非@消息不累积，按未授权落库", async () => {
+    const h = await makeHarness();
+    await h.fake.emitMessage(groupMessage({ text: "随便聊聊", mentions: [] }));
+    expect(h.store.listContextMessages("oc_ok")).toHaveLength(0);
+    expect(h.store.listConversations()).toHaveLength(0);
+    expect(h.store.recentUnauthorized()[0]?.snippet).toContain("随便聊聊");
+    await h.cleanup();
+  });
+
+  it("开启后@消息仍正常触发会话", async () => {
+    const h = await makeHarness({ config: { receiveAllGroupMessages: true } });
+    await h.fake.emitMessage(groupMessage());
+    await h.waitFor(() => h.store.getConversationBySourceKey("feishu_group", "oc_ok") !== undefined);
+    expect(h.store.getConversationBySourceKey("feishu_group", "oc_ok")).toBeTruthy();
+    await h.cleanup();
+  });
+
+  it("非授权群与 bot 自身消息不累积", async () => {
+    const h = await makeHarness({ config: { receiveAllGroupMessages: true } });
+    await h.fake.emitMessage(groupMessage({ chatId: "oc_other", text: "别的群", mentions: [] }));
+    await h.fake.emitMessage(groupMessage({ text: "bot 发言", mentions: [], fromBot: true }));
+    expect(h.store.listContextMessages("oc_other")).toHaveLength(0);
+    expect(h.store.listContextMessages("oc_ok")).toHaveLength(0);
+    await h.cleanup();
+  });
+});
