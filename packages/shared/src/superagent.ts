@@ -35,6 +35,8 @@ export interface Conversation {
   ownerAccountId: string | null;
   createdAt: number;
   lastActiveAt: number;
+  /** 上次时效压缩时间（ms）；null 表示从未压缩，供时间/条数触发判定 */
+  lastCompactionAt: number | null;
   deletedAt: number | null;
 }
 
@@ -291,6 +293,10 @@ export interface SuperAgentConfig {
   contextMaxMessages: number;
   /** 时间锚点/时间戳所用 IANA 时区（默认 Asia/Shanghai） */
   timezone: string;
+  /** 时间触发压缩：距上次活动超过该小时数则压缩旧上下文并按新话题处理（0=禁用） */
+  compactionMaxAgeHours: number;
+  /** 条数触发压缩：距上次压缩超过该用户轮次数则压缩（0=禁用） */
+  compactionMaxTurns: number;
   traceRetentionDays: number;
   traceFullText: boolean;
   publicUrl: string;
@@ -315,6 +321,8 @@ export const DEFAULT_SUPERAGENT_CONFIG: SuperAgentConfig = {
   contextBackfillHours: 48,
   contextMaxMessages: 50,
   timezone: "Asia/Shanghai",
+  compactionMaxAgeHours: 12,
+  compactionMaxTurns: 30,
   traceRetentionDays: 30,
   traceFullText: false,
   publicUrl: "",
@@ -401,6 +409,13 @@ export function sanitizeSuperAgentConfig(input: unknown): SuperAgentConfig {
     ),
     contextMaxMessages: boundedInteger(value.contextMaxMessages, DEFAULT_SUPERAGENT_CONFIG.contextMaxMessages, 1, 200),
     timezone: sanitizeTimeZone(value.timezone),
+    compactionMaxAgeHours: boundedInteger(
+      value.compactionMaxAgeHours,
+      DEFAULT_SUPERAGENT_CONFIG.compactionMaxAgeHours,
+      0,
+      720,
+    ),
+    compactionMaxTurns: boundedInteger(value.compactionMaxTurns, DEFAULT_SUPERAGENT_CONFIG.compactionMaxTurns, 0, 1000),
     traceRetentionDays: boundedInteger(value.traceRetentionDays, DEFAULT_SUPERAGENT_CONFIG.traceRetentionDays, 1, 365),
     traceFullText: value.traceFullText === true,
     publicUrl: /^https?:\/\/[^\s]{1,300}$/.test(publicUrl) ? publicUrl.replace(/\/+$/, "") : "",

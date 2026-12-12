@@ -1129,7 +1129,7 @@ async function handleCommand(cmd: HostCommand): Promise<void> {
         // 过程与结果走 compaction_start/end 事件同步给渲染层
         const ctl = await getOrRevive(cmd.payload.sessionId);
         if (!ctl) throw new Error(i18n.t("integration:session.missing", { id: cmd.payload.sessionId }));
-        const result = await ctl.compact();
+        const result = await ctl.compact(cmd.payload.customInstructions);
         respond(id, true, result);
         break;
       }

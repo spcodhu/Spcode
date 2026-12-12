@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS conversations (
   owner_account_id TEXT,
   created_at INTEGER NOT NULL,
   last_active_at INTEGER NOT NULL,
+  last_compaction_at INTEGER,
   deleted_at INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS conversations_source_key_idx
@@ -243,6 +244,10 @@ export class SuperAgentStore {
     if (!imEventColumns.some((column) => column.name === "chat_type")) {
       this.db.exec("ALTER TABLE im_events ADD COLUMN chat_type TEXT NOT NULL DEFAULT 'group'");
     }
+    const conversationColumns = this.db.prepare("PRAGMA table_info(conversations)").all() as Row[];
+    if (!conversationColumns.some((column) => column.name === "last_compaction_at")) {
+      this.db.exec("ALTER TABLE conversations ADD COLUMN last_compaction_at INTEGER");
+    }
     const row = this.db.prepare("SELECT value FROM metadata WHERE key = 'schema.version'").get() as
       | { value: string }
       | undefined;
@@ -304,8 +309,8 @@ export class SuperAgentStore {
       .prepare(
         `INSERT INTO conversations(id, title, source, source_key, workspace_path, repo_url, repo_branch,
           model_provider, model_id, permission_mode, status, session_file, owner_account_id,
-          created_at, last_active_at, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          created_at, last_active_at, last_compaction_at, deleted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         conversation.id,
@@ -323,6 +328,7 @@ export class SuperAgentStore {
         conversation.ownerAccountId,
         conversation.createdAt,
         conversation.lastActiveAt,
+        conversation.lastCompactionAt,
         conversation.deletedAt,
       );
   }
@@ -344,6 +350,7 @@ export class SuperAgentStore {
       ownerAccountId: nullableStr(row.owner_account_id),
       createdAt: num(row.created_at),
       lastActiveAt: num(row.last_active_at),
+      lastCompactionAt: nullableNum(row.last_compaction_at),
       deletedAt: nullableNum(row.deleted_at),
     };
   }
@@ -409,6 +416,7 @@ export class SuperAgentStore {
         | "repoUrl"
         | "repoBranch"
         | "lastActiveAt"
+        | "lastCompactionAt"
         | "deletedAt"
       >
     >,
@@ -423,6 +431,7 @@ export class SuperAgentStore {
       repoUrl: "repo_url",
       repoBranch: "repo_branch",
       lastActiveAt: "last_active_at",
+      lastCompactionAt: "last_compaction_at",
       deletedAt: "deleted_at",
     };
     const sets: string[] = [];

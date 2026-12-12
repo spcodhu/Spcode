@@ -23,6 +23,8 @@ export interface FakeScript {
   failPrompt?: string;
   /** 按 provider/modelId 指定首次 prompt 失败（驱动运行期回退链）；setModel 后键变化即恢复 */
   failPromptForModel?: Record<string, string>;
+  /** compact 失败（驱动压缩降级不阻塞测试） */
+  failCompact?: string;
   crashOnPrompt?: boolean;
   renameTo?: string;
   usage?: { inputTokens: number; outputTokens: number; costUsd: number };
@@ -34,6 +36,7 @@ export interface FakeHandleRecord {
   input: SessionStartInput;
   prompts: Array<{ text: string; images?: ImageAttachment[] }>;
   modelChanges: ModelRef[];
+  compactions: Array<{ customInstructions?: string }>;
   permissionReplies: Array<{ requestId: string; approved: boolean }>;
   questionReplies: Array<{ requestId: string; answers: QuestionAnswers }>;
   aborted: number;
@@ -67,6 +70,7 @@ export class FakeSessionRunner implements SessionRunner {
       input,
       prompts: [],
       modelChanges: [],
+      compactions: [],
       permissionReplies: [],
       questionReplies: [],
       aborted: 0,
@@ -187,6 +191,13 @@ export class FakeSessionRunner implements SessionRunner {
         if (!record.alive) throw new Error("会话子进程已结束");
         record.modelChanges.push(model);
         record.input = { ...record.input, model };
+      },
+      compact: async (customInstructions) => {
+        if (!record.alive) throw new Error("会话子进程已结束");
+        const script = this.scripts.get(input.conversationId) ?? this.defaultScript;
+        record.compactions.push({ ...(customInstructions ? { customInstructions } : {}) });
+        if (script.failCompact) throw new Error(script.failCompact);
+        return { tokensBefore: 1000, estimatedTokensAfter: 200 };
       },
       replyPermission: (requestId, approved) => {
         record.permissionReplies.push({ requestId, approved });

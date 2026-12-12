@@ -650,3 +650,72 @@ describe("时间感知", () => {
     store.close();
   });
 });
+
+describe("时效压缩", () => {
+  it("长间隔触发压缩并前置时间断点", async () => {
+    const { service, store, runner } = makeService({ config: { compactionMaxAgeHours: 12 } });
+    const conversation = service.createConversation({});
+    const first = service.sendMessage(conversation.id, { text: "旧任务" }, { channel: "web" });
+    await waitFor(() => store.getRun(first.run.id)?.status === "completed");
+    const second = service.sendMessage(
+      conversation.id,
+      { text: "新请求", sentAt: Date.now() + 13 * 3600_000 },
+      { channel: "web" },
+    );
+    await waitFor(() => store.getRun(second.run.id)?.status === "completed");
+    expect(runner.records[0]!.compactions.length).toBeGreaterThanOrEqual(1);
+    expect(runner.records[0]!.prompts[1]!.text).toContain("[时间断点]");
+    expect(runner.records[0]!.prompts[1]!.text).toContain("新请求");
+    expect(store.getConversation(conversation.id)?.lastCompactionAt).not.toBeNull();
+    await service.dispose();
+    store.close();
+  });
+
+  it("超过条数阈值触发压缩", async () => {
+    const { service, store, runner } = makeService({ config: { compactionMaxTurns: 2, compactionMaxAgeHours: 0 } });
+    const conversation = service.createConversation({});
+    for (let i = 0; i < 3; i++) {
+      const { run } = service.sendMessage(conversation.id, { text: `消息${i}` }, { channel: "web" });
+      await waitFor(() => store.getRun(run.id)?.status === "completed");
+    }
+    expect(runner.records[0]!.compactions.length).toBeGreaterThanOrEqual(1);
+    expect(runner.records[0]!.prompts[2]!.text).toContain("[上下文压缩]");
+    await service.dispose();
+    store.close();
+  });
+
+  it("压缩失败不阻塞本轮，断点提示仍生效", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store } = makeService({ runner, config: { compactionMaxAgeHours: 12 } });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, { failCompact: "压缩失败" });
+    const first = service.sendMessage(conversation.id, { text: "旧" }, { channel: "web" });
+    await waitFor(() => store.getRun(first.run.id)?.status === "completed");
+    const second = service.sendMessage(
+      conversation.id,
+      { text: "新", sentAt: Date.now() + 13 * 3600_000 },
+      { channel: "web" },
+    );
+    await waitFor(() => store.getRun(second.run.id)?.status === "completed");
+    expect(runner.records[0]!.prompts[1]!.text).toContain("[时间断点]");
+    await service.dispose();
+    store.close();
+  });
+
+  it("阈值为 0 禁用时效压缩", async () => {
+    const { service, store, runner } = makeService({ config: { compactionMaxAgeHours: 0, compactionMaxTurns: 0 } });
+    const conversation = service.createConversation({});
+    const first = service.sendMessage(conversation.id, { text: "旧" }, { channel: "web" });
+    await waitFor(() => store.getRun(first.run.id)?.status === "completed");
+    const second = service.sendMessage(
+      conversation.id,
+      { text: "新", sentAt: Date.now() + 100 * 3600_000 },
+      { channel: "web" },
+    );
+    await waitFor(() => store.getRun(second.run.id)?.status === "completed");
+    expect(runner.records[0]!.compactions).toHaveLength(0);
+    expect(runner.records[0]!.prompts[1]!.text).not.toContain("[时间断点]");
+    await service.dispose();
+    store.close();
+  });
+});

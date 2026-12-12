@@ -534,7 +534,7 @@ export type HostCommand =
       id: string;
       /** 手动压缩上下文（引擎会先 abort 当前运行；压缩过程走 compaction_start/end 事件） */
       type: "session.compact";
-      payload: { sessionId: string };
+      payload: { sessionId: string; customInstructions?: string };
     }
   | { id: string; type: "session.setModel"; payload: { sessionId: string; model: ModelRef } }
   | { id: string; type: "session.setThinkingLevel"; payload: { sessionId: string; level: string } }

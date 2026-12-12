@@ -955,8 +955,8 @@ You are executing inside an isolated worktree under an approved control-plane wo
    * 然后生成摘要并写 compaction entry；过程与结果走 compaction_start/end 事件。
    * 摘要/保留窗口参数由共享 SettingsManager 的当前值决定（设置页实时可调）。
    */
-  async compact(): Promise<{ tokensBefore: number; estimatedTokensAfter?: number }> {
-    const result = await this.session.compact();
+  async compact(customInstructions?: string): Promise<{ tokensBefore: number; estimatedTokensAfter?: number }> {
+    const result = await this.session.compact(customInstructions);
     return { tokensBefore: result.tokensBefore, estimatedTokensAfter: result.estimatedTokensAfter };
   }
 

@@ -30,6 +30,7 @@ function conversation(overrides: Partial<Conversation> = {}): Conversation {
     ownerAccountId: null,
     createdAt: 1000,
     lastActiveAt: 1000,
+    lastCompactionAt: null,
     deletedAt: null,
     ...overrides,
   };

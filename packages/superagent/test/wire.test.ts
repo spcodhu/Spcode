@@ -78,6 +78,15 @@ describe("config sanitize", () => {
     expect(sanitizeSuperAgentConfig({ timezone: 123 }).timezone).toBe("Asia/Shanghai");
   });
 
+  it("时效压缩阈值：默认 12/30，0 合法（禁用），越界回落", () => {
+    const d = sanitizeSuperAgentConfig({});
+    expect(d.compactionMaxAgeHours).toBe(12);
+    expect(d.compactionMaxTurns).toBe(30);
+    expect(sanitizeSuperAgentConfig({ compactionMaxAgeHours: 0, compactionMaxTurns: 0 }).compactionMaxAgeHours).toBe(0);
+    expect(sanitizeSuperAgentConfig({ compactionMaxAgeHours: 9999 }).compactionMaxAgeHours).toBe(12);
+    expect(sanitizeSuperAgentConfig({ compactionMaxTurns: -5 }).compactionMaxTurns).toBe(30);
+  });
+
   it("sanitizes modelFallbackOrder: trim, dedup, drop invalid, cap", () => {
     const config = sanitizeSuperAgentConfig({
       modelFallbackOrder: [

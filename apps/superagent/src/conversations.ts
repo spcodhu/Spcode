@@ -209,6 +209,7 @@ export class ConversationService {
       ownerAccountId: options.ownerAccountId ?? null,
       createdAt: now,
       lastActiveAt: now,
+      lastCompactionAt: null,
       deletedAt: null,
     };
     this.store.insertConversation(conversation);
@@ -534,6 +535,34 @@ export class ConversationService {
           permissionMode: conversation.permissionMode,
         },
       });
+      // 时间/条数时效压缩：长间隔或过多轮次 → 压缩旧上下文并前置断点提示（压缩失败不阻塞本轮）
+      const episode = this.evaluateEpisodeCompaction(conversation, trigger, now);
+      if (episode) {
+        const compactSpan = this.trace.startSpan({
+          traceId: run.id,
+          stage: "context.compact",
+          event: "start",
+          conversationId: conversation.id,
+          runId: run.id,
+          data: { reason: episode.reason, gapHours: episode.gapHours, turns: episode.turns },
+        });
+        try {
+          await child.handle.compact(episode.instructions);
+          compactSpan.end("compacted");
+        } catch (error) {
+          compactSpan.end("failed", { error: String(error) }, "warn");
+        }
+        this.store.updateConversation(conversation.id, { lastCompactionAt: now });
+        text = `${episode.note}\n${text}`;
+        this.trace.emit({
+          traceId: run.id,
+          stage: "context.compact",
+          event: "note",
+          conversationId: conversation.id,
+          runId: run.id,
+          data: { reason: episode.reason, note: episode.note },
+        });
+      }
       // 回退链：跟随默认的会话 = [当前模型, ...备用顺序] 过滤可用去重；显式会话严格单模型。
       const chain = explicit ? (child.model ? [child.model] : []) : await this.buildFallbackChain(child.model);
       const attempts: Array<ModelRef | null> = chain.length ? chain : [child.model];
@@ -603,6 +632,39 @@ export class ConversationService {
       const accum = this.accum.get(run.id);
       await this.finishRun(run.id, accum?.cancelled ? "cancelled" : "failed", message);
     }
+  }
+
+  /**
+   * 时间/条数时效压缩判定：距上次活动超过 compactionMaxAgeHours，或距上次压缩的用户轮次
+   * 超过 compactionMaxTurns，则压缩旧上下文并把本次消息按新话题处理。短对话压缩可能无操作，
+   * 但断点提示仍生效（保证语义正确）。两个阈值均为 0 时禁用。
+   */
+  private evaluateEpisodeCompaction(
+    conversation: Conversation,
+    trigger: Message | undefined,
+    now: number,
+  ): { note: string; instructions: string; reason: string; gapHours: number; turns: number } | null {
+    const config = this.deps.config();
+    if (config.compactionMaxAgeHours <= 0 && config.compactionMaxTurns <= 0) return null;
+    const messages = this.store.listMessages(conversation.id);
+    const triggerIndex = messages.findIndex((message) => message.id === trigger?.id);
+    const previous = triggerIndex > 0 ? messages[triggerIndex - 1] : undefined;
+    const triggerTime = trigger?.content.sentAt ?? trigger?.createdAt ?? now;
+    const gapHours = previous ? Math.max(0, triggerTime - previous.createdAt) / 3600_000 : 0;
+    const since = conversation.lastCompactionAt ?? 0;
+    const turns = messages.filter((message) => message.role === "user" && message.createdAt > since).length;
+    const ageTrigger = config.compactionMaxAgeHours > 0 && gapHours >= config.compactionMaxAgeHours;
+    const turnTrigger = config.compactionMaxTurns > 0 && turns > config.compactionMaxTurns;
+    if (!ageTrigger && !turnTrigger) return null;
+    const reason = ageTrigger && turnTrigger ? "age+turns" : ageTrigger ? "age" : "turns";
+    const gapText = gapHours >= 24 ? `约 ${(gapHours / 24).toFixed(1)} 天` : `约 ${gapHours.toFixed(1)} 小时`;
+    const note = ageTrigger
+      ? `[时间断点] 距上次对话已过去${gapText}。之前的对话仅作背景参考，请把本次消息当作一个新的请求，不要默认延续旧任务的语气或未完成步骤。`
+      : `[上下文压缩] 本会话已累积较多轮次（${turns} 轮），早期对话已折叠为摘要；请聚焦本次消息，必要时参考摘要中的关键结论。`;
+    const instructions =
+      "这是一次因长时间间隔或过多轮次触发的上下文压缩。请把早期对话总结为简洁背景：已完成的事、关键结论、未决事项与可复用事实；" +
+      "丢弃过时的过程性细节与寒暄。压缩后模型会把新消息当作新话题处理。";
+    return { note, instructions, reason, gapHours, turns };
   }
 
   private async ensureChild(

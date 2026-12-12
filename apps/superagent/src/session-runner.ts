@@ -58,6 +58,8 @@ export interface SessionHandle {
   prompt(text: string, images?: ImageAttachment[]): Promise<void>;
   /** 切换当前 Pi 会话模型并持久化 model_change；成功后才允许控制面落库 */
   setModel(model: ModelRef): Promise<void>;
+  /** 手动压缩上下文（可附摘要侧重点）；resolve 于压缩完成 */
+  compact(customInstructions?: string): Promise<{ tokensBefore: number; estimatedTokensAfter?: number }>;
   replyPermission(requestId: string, approved: boolean): void;
   replyQuestion(requestId: string, answers: QuestionAnswers): void;
   abort(): Promise<void>;
@@ -244,6 +246,13 @@ export class NodeSessionRunner implements SessionRunner {
       setModel: async (model) => {
         if (settled) throw new Error("会话子进程已结束");
         await call({ type: "session.setModel", payload: { sessionId: input.conversationId, model } });
+      },
+      compact: async (customInstructions) => {
+        if (settled) throw new Error("会话子进程已结束");
+        return await call<{ tokensBefore: number; estimatedTokensAfter?: number }>({
+          type: "session.compact",
+          payload: { sessionId: input.conversationId, ...(customInstructions ? { customInstructions } : {}) },
+        });
       },
       replyPermission: (requestId, approved) => {
         push({ type: "permission.reply", payload: { requestId, approved } });
