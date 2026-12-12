@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "status": "pass",
-  "reviewedCommit": "06abc28bb6eb44ee8428feb17491a7f0488e3de4",
-  "baseline": "v1.2.0-beta.1",
-  "date": "2026-12-08",
+  "reviewedCommit": "498b107fdd9749f1e7ce307c41cee96503afe51c",
+  "baseline": "v1.2.0",
+  "date": "2026-12-12",
   "reviewer": "agent",
-  "report": "docs/code-review/R12-2026-12-08.md",
+  "report": "docs/code-review/R13-2026-12-12.md",
   "findings": {
     "p0": 0,
     "p1": 0,
