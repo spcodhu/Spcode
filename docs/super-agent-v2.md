@@ -8,7 +8,7 @@
 
 部署在用户服务器上的**通用数字员工**：一个常驻 Node 服务，两个入口——
 
-- **Web 控制台**（域名 + HTTPS）：chat-first。对话、下达任务、看执行过程、批确认、取产物；IM/账号/模型/服务诊断收在"系统设置"。
+- **Web 控制台**（域名 + HTTPS）：chat-first。对话、下达任务、看执行过程、批确认、取产物；服务大盘/Trace 与日志/IM/账号/模型收在"系统设置"。
 - **飞书 IM**：授权群 @ 机器人、授权账号私聊直接派活。像同事一样：口语化受理 → 安静干活 → 回结果 + 产物链接；需要拍板时发确认卡。不向 IM 透出工具日志/内部 ID 等细节。
 
 与旧方案（phase-2）的本质区别：
@@ -79,6 +79,8 @@ SPCODE_SUPERAGENT_FAKE_RUNNER=1 pnpm --filter @spcode/superagent-server start
 
 真实模型：去掉 FAKE_RUNNER，登录后系统设置 → 模型与供应商配置密钥和默认模型。支持 Pi 内置多供应商目录、完整兼容协议、自定义供应商/模型 CRUD、启停、在线发现导入、目录同步和费率覆盖；密钥只写不回显。配置变化不打断当前轮次，下一轮使用新 revision。数据在 `~/.spcode/superagent/`。
 
+**备用模型顺序**：模型与供应商页可配置有序备用列表（`modelFallbackOrder`）。默认模型不可用（缺失/停用/无密钥）时按顺序选下一个可用模型；运行期模型报错且本轮尚未执行任何工具时，自动切换备用模型重试本轮（已执行工具不重试，避免重复副作用），并在会话内插 notice 说明切换。显式选择模型的会话严格只用该模型，不回退。
+
 ### 插件
 
 系统设置 → 插件可安装并选配 **Pi 原生插件**：精确 npm 版本、完整 Git commit 或受信本地目录。首版支持工具、技能、提示词和受约束的 `context.append`；Provider、压缩和任意上下文变换不开放，DSH/Cordis 包不直接兼容。安装默认停用，启停/排序/更新在当前轮次结束后生效。详见 [插件架构与开发指南](super-agent-plugins.md)。
@@ -109,7 +111,8 @@ agent 把要交给用户的文件写工作区 `outbox/` 目录 → 轮次结束�
 
 - 运维日志：终端 + `/data/superagent/logs/superagent.log`（轮转）+ 系统设置实时日志页。
 - 每轮全链 trace：`traces/<runId>.jsonl`（message.persist→run.queue→run.start→child.spawn→session.open→prompt.send→pi.event(每个工具)→permission.request/decide→artifact.register→run.end→outbox.enqueue/send→im.reply）；IM 前置阶段在 `traces/im_<eventId>.jsonl`。
-- 检索：系统设置 → 服务诊断 → trace 搜索（飞书 eventId / 会话 id / 轮次 id）；会话内"执行轨迹"抽屉看瀑布时间线。
+- 服务大盘：系统设置首位「服务大盘」，执行中/排队/今日 Tokens/今日成本数字卡 + ECS 风格时间序列图表（1小时~14天窗口，分钟级采样 + 逐次 token 流水，按模型拆曲线）+ 按模型用量表；服务操作（重启/清理）收在页头按钮。
+- 检索：系统设置 → 「Trace 与日志」独立 tab → trace 搜索（飞书 eventId / 会话 id / 轮次 id）+ 实时日志弹窗；会话内"执行轨迹"抽屉看瀑布时间线。
 - 脱敏：密钥/token 永不入 trace；文本默认截断（`SPCODE_TRACE_FULL_TEXT=1` 全量）；保留期默认 30 天可清理。
 
 ## 5. 验证命令（与 ci.yml 对齐）
