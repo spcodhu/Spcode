@@ -1,10 +1,20 @@
-import type { FeishuApi, FeishuCardAction, FeishuChatMember, FeishuChatOption, FeishuInboundMessage } from "./api.js";
+import type {
+  FeishuApi,
+  FeishuCardAction,
+  FeishuChatMember,
+  FeishuChatOption,
+  FeishuHistoryMessage,
+  FeishuHistoryQuery,
+  FeishuInboundMessage,
+} from "./api.js";
 
 /** 可控 Fake：只替代飞书网络，不替代 Gate、Outbox、Worker 或 Git。 */
 export class FakeFeishu implements FeishuApi {
   readonly messages: Array<{ kind: string; target: string; content: unknown; messageId: string }> = [];
   error: Error | null = null;
   hang = false;
+  /** 历史消息 fixture：chatId → 消息列表（按 createTime 升序）；测试可直接赋值。 */
+  history: Record<string, FeishuHistoryMessage[]> = {};
   private messageCallback: ((message: FeishuInboundMessage) => Promise<void> | void) | null = null;
   private cardCallback: ((action: FeishuCardAction) => Promise<void> | void) | null = null;
 
@@ -60,6 +70,17 @@ export class FakeFeishu implements FeishuApi {
       oc_operations: [{ openId: "ou_wangwu", name: "王五" }],
     };
     return fixture[chatId] ?? [];
+  }
+  async listMessages(chatId: string, query: FeishuHistoryQuery = {}): Promise<FeishuHistoryMessage[]> {
+    if (this.error) throw this.error;
+    const maxItems = query.maxItems ?? 200;
+    return (this.history[chatId] ?? [])
+      .filter((message) => {
+        if (query.startTime !== undefined && (message.createTime ?? 0) < query.startTime) return false;
+        if (query.endTime !== undefined && (message.createTime ?? 0) > query.endTime) return false;
+        return true;
+      })
+      .slice(0, maxItems);
   }
 
   private async record(kind: string, target: string, content: unknown): Promise<string> {

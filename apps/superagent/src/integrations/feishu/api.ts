@@ -50,6 +50,96 @@ export interface FeishuChatMember {
   name: string;
 }
 
+/** 历史消息（im.message.list 归一化形态）：用于触发时回补上下文，返回的是编辑后的最新内容。 */
+export interface FeishuHistoryMessage {
+  messageId: string;
+  chatId: string;
+  operatorOpenId: string;
+  fromBot: boolean;
+  messageType: string;
+  /** 纯文本（图片/文件以占位附注表示，历史回补不下载资源） */
+  text: string;
+  unsupportedType?: string;
+  /** 毫秒级时间戳 */
+  createTime?: number;
+  updateTime?: number;
+  /** 被编辑过（updated 标记或 update_time > create_time） */
+  edited: boolean;
+  rootId?: string;
+  threadId?: string;
+  mentions: Array<{ openId: string; name: string; key: string }>;
+}
+
+export interface FeishuHistoryQuery {
+  /** 起始时间（ms，含）；缺省不限 */
+  startTime?: number;
+  /** 结束时间（ms，含）；缺省不限 */
+  endTime?: number;
+  /** 单页条数，默认 50（接口上限） */
+  pageSize?: number;
+  /** 跨页累计上限，默认 200 */
+  maxItems?: number;
+}
+
+/**
+ * 飞书时间戳归一化为毫秒：receive 事件与 list 接口的秒/毫秒口径不一致，
+ * 按位数判定（10 位秒级 → ×1000；13 位毫秒级原样），避免单位错配。
+ */
+export function normalizeFeishuTimestamp(value: unknown): number | undefined {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return n < 1e11 ? Math.round(n * 1000) : Math.round(n);
+}
+
+/**
+ * 历史消息归一化（纯函数，导出供单测）：跳过已删除；附件不下载（仅占位附注）；
+ * 编辑判定（updated 标记或 update_time > create_time）供上层覆盖旧内容。
+ */
+export function normalizeFeishuHistoryMessage(
+  item: Record<string, any>,
+  chatId: string,
+  botOpenId: string,
+): FeishuHistoryMessage | null {
+  const messageId = String(item.message_id ?? "");
+  if (!messageId || item.deleted) return null;
+  const messageType = String(item.msg_type ?? "");
+  const operatorOpenId = String(item.sender?.id ?? "");
+  const fromBot = item.sender?.sender_type !== "user" || operatorOpenId === botOpenId;
+  const mentions = Array.isArray(item.mentions)
+    ? item.mentions.map((mention: any) => ({
+        openId: String(mention.id ?? ""),
+        name: String(mention.name ?? ""),
+        key: String(mention.key ?? ""),
+      }))
+    : [];
+  const createTime = normalizeFeishuTimestamp(item.create_time);
+  const updateTime = normalizeFeishuTimestamp(item.update_time);
+  const edited =
+    item.updated === true || (createTime !== undefined && updateTime !== undefined && updateTime > createTime);
+  const base = {
+    messageId,
+    chatId: String(item.chat_id ?? chatId),
+    operatorOpenId,
+    fromBot,
+    messageType,
+    createTime,
+    updateTime,
+    edited,
+    ...(item.root_id ? { rootId: String(item.root_id) } : {}),
+    ...(item.thread_id ? { threadId: String(item.thread_id) } : {}),
+    mentions,
+  };
+  const parsed = parseInboundContent(messageType, String(item.body?.content ?? ""));
+  if (parsed === null) {
+    return { ...base, text: "", unsupportedType: messageType || "unknown" };
+  }
+  const notes = parsed.resources.map((resource) =>
+    resource.kind === "image" ? "[图片]" : `[文件] ${resource.name ?? ""}`,
+  );
+  const text = [parsed.text, ...notes].filter(Boolean).join("\n");
+  return { ...base, text };
+}
+
 export interface FeishuApi {
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -64,6 +154,8 @@ export interface FeishuApi {
   sendPrivateCard?(openId: string, card: Record<string, unknown>): Promise<string>;
   listChats?(): Promise<FeishuChatOption[]>;
   listChatMembers?(chatId: string): Promise<FeishuChatMember[]>;
+  /** 获取会话历史消息（含未@消息与编辑后最新内容）；权限不足时抛 SCOPE_MISSING。 */
+  listMessages?(chatId: string, query?: FeishuHistoryQuery): Promise<FeishuHistoryMessage[]>;
 }
 
 export class FeishuApiError extends Error {
@@ -359,6 +451,35 @@ export class LarkFeishuApi implements FeishuApi {
       pageToken = response.data?.has_more ? response.data.page_token : undefined;
     } while (pageToken);
     return members;
+  }
+
+  async listMessages(chatId: string, query: FeishuHistoryQuery = {}): Promise<FeishuHistoryMessage[]> {
+    const pageSize = Math.min(Math.max(query.pageSize ?? 50, 1), 50);
+    const maxItems = Math.min(Math.max(query.maxItems ?? 200, 1), 1000);
+    const out: FeishuHistoryMessage[] = [];
+    let pageToken: string | undefined;
+    do {
+      const response = await this.client.im.message.list({
+        params: {
+          container_id_type: "chat",
+          container_id: chatId,
+          sort_type: "ByCreateTimeAsc",
+          page_size: pageSize,
+          // list 接口 start_time/end_time 为秒级
+          ...(query.startTime ? { start_time: String(Math.floor(query.startTime / 1000)) } : {}),
+          ...(query.endTime ? { end_time: String(Math.floor(query.endTime / 1000)) } : {}),
+          ...(pageToken ? { page_token: pageToken } : {}),
+        },
+      });
+      this.assert(response);
+      for (const item of response.data?.items ?? []) {
+        const normalized = normalizeFeishuHistoryMessage(item as Record<string, any>, chatId, this.config.botOpenId);
+        if (normalized) out.push(normalized);
+        if (out.length >= maxItems) return out.slice(0, maxItems);
+      }
+      pageToken = response.data?.has_more ? response.data.page_token : undefined;
+    } while (pageToken);
+    return out;
   }
 
   private async create(chatId: string, msgType: "text", content: { text: string }): Promise<string> {
