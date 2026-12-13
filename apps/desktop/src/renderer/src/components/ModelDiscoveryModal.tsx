@@ -42,7 +42,8 @@ export function ModelDiscoveryModal({
   const [defaultContext, setDefaultContext] = useState("128000");
   const [defaultMaxTokens, setDefaultMaxTokens] = useState("16384");
   const [defaultReasoning, setDefaultReasoning] = useState(false);
-  const [defaultVision, setDefaultVision] = useState(false);
+  // 视觉默认开启（与添加模型表单对齐）
+  const [defaultVision, setDefaultVision] = useState(true);
   const [defaultRole, setDefaultRole] = useState<SystemMessageRole>("auto");
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<ModelImportResult | null>(null);

@@ -909,7 +909,8 @@ function AddModelForm({
   const [context, setContext] = useState(model?.contextWindow ? String(model.contextWindow) : "");
   const [maxTokens, setMaxTokens] = useState(model?.maxTokens ? String(model.maxTokens) : "131072");
   const [reasoning, setReasoning] = useState(model?.reasoning ?? true);
-  const [vision, setVision] = useState(model?.vision ?? false);
+  // 视觉默认开启：旧默认 false 会把视觉模型写成纯文本元数据（与 superagent-web 对齐）
+  const [vision, setVision] = useState(model?.vision ?? true);
   const [systemMessageRole, setSystemMessageRole] = useState<SystemMessageRole>(model?.systemMessageRole ?? "auto");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

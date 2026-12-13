@@ -244,10 +244,16 @@ test("模型供应商：自定义供应商和模型 CRUD、启停、费率与默
   await page.getByTestId("custom-model-name-input").fill("E2E Model One");
   await page.getByTestId("custom-model-context-input").fill("128000");
   await page.getByTestId("custom-model-max-tokens-input").fill("8192");
+  // 视觉开关默认开启（旧默认 false 曾把视觉模型写成纯文本元数据）
+  await expect(page.getByTestId("custom-model-add-form").getByTestId("custom-model-vision-switch")).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
   await page.getByTestId("custom-model-submit").click();
   const row = page.locator('[data-model="e2e-crud/model-v1"]');
   await expect(row).toBeVisible();
   await expect(row).toContainText("E2E Model One");
+  await expect(row.getByTestId("model-vision-tag")).toBeVisible();
 
   const toggle = row.getByTestId("model-enabled-toggle");
   await toggle.click();
@@ -298,6 +304,11 @@ test("模型供应商：自定义供应商和模型 CRUD、启停、费率与默
   await page.locator('[data-provider="e2e-crud"] [data-testid="provider-open"]').click();
 
   await row.getByTestId("model-edit").click();
+  // 编辑回填与保存值一致（vision=true）
+  await expect(page.getByTestId("custom-model-edit-form").getByTestId("custom-model-vision-switch")).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
   await page.getByTestId("custom-model-edit-form").getByTestId("custom-model-name-input").fill("E2E Model Edited");
   await page.getByTestId("custom-model-edit-form").getByTestId("custom-model-submit").click();
   await expect(row).toContainText("E2E Model Edited");

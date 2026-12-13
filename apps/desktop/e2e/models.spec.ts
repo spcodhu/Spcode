@@ -125,6 +125,8 @@ test("自定义模型：编辑持久化与删除保护，在线发现导入不�
     await form.getByTestId("custom-model-context-input").fill("128000");
     await form.getByTestId("custom-model-max-tokens-input").fill("8192");
     await form.getByRole("switch", { name: "推理模型", exact: true }).click();
+    // 视觉默认开启（新默认）；点击一次关闭并验证持久化
+    await expect(form.getByRole("switch", { name: "支持视觉", exact: true })).toHaveAttribute("aria-checked", "true");
     await form.getByRole("switch", { name: "支持视觉", exact: true }).click();
     await form.getByTestId("custom-model-submit").click();
     await expect(window.getByText("k3.1-pro-renamed", { exact: true })).toBeVisible({ timeout: 15000 });
@@ -136,7 +138,7 @@ test("自定义模型：编辑持久化与删除保护，在线发现导入不�
     await expect(form.getByTestId("custom-model-context-input")).toHaveValue("128000");
     await expect(form.getByTestId("custom-model-max-tokens-input")).toHaveValue("8192");
     await expect(form.getByRole("switch", { name: "推理模型", exact: true })).toHaveAttribute("aria-checked", "false");
-    await expect(form.getByRole("switch", { name: "支持视觉", exact: true })).toHaveAttribute("aria-checked", "true");
+    await expect(form.getByRole("switch", { name: "支持视觉", exact: true })).toHaveAttribute("aria-checked", "false");
     await form.getByRole("button", { name: "取消", exact: true }).click();
 
     // 删除：确认后行消失
@@ -223,6 +225,11 @@ test("自定义模型：编辑持久化与删除保护，在线发现导入不�
       await modal.getByTestId("discovery-default-context").fill("64000");
       await modal.getByTestId("discovery-default-max-tokens").fill("8192");
       await modal.getByRole("switch", { name: "推理模型", exact: true }).click();
+      // 视觉默认开启；点击一次关闭，导入后应持久化 false
+      await expect(modal.getByRole("switch", { name: "支持视觉", exact: true })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      );
       await modal.getByRole("switch", { name: "支持视觉", exact: true }).click();
       await modal.getByTestId("discovery-default-role").click();
       await modal.locator('[role="option"][data-value="system"]').click();
@@ -240,7 +247,10 @@ test("自定义模型：编辑持久化与删除保护，在线发现导入不�
       await expect(form.getByTestId("custom-model-context-input")).toHaveValue("64000");
       await expect(form.getByTestId("custom-model-max-tokens-input")).toHaveValue("8192");
       await expect(form.getByRole("switch", { name: "推理模型", exact: true })).toHaveAttribute("aria-checked", "true");
-      await expect(form.getByRole("switch", { name: "支持视觉", exact: true })).toHaveAttribute("aria-checked", "true");
+      await expect(form.getByRole("switch", { name: "支持视觉", exact: true })).toHaveAttribute(
+        "aria-checked",
+        "false",
+      );
       await expect(form.getByTestId("custom-model-system-role-select")).toHaveAttribute("data-value", "system");
       await form.getByRole("button", { name: "取消", exact: true }).click();
 

@@ -692,6 +692,11 @@ function ProviderDetail({
                           推理
                         </Tag>
                       )}
+                      {model.vision && (
+                        <Tag size="small" color="green" className="model-row-tag" data-testid="model-vision-tag">
+                          视觉
+                        </Tag>
+                      )}
                     </div>
                     <div className="model-row-meta">
                       {model.modelId} · 上下文 {model.contextWindow} · 输出 {model.maxTokens}
@@ -905,7 +910,8 @@ function ModelEditor({
   const [context, setContext] = useState(model?.contextWindow ? String(model.contextWindow) : "");
   const [maxTokens, setMaxTokens] = useState(model?.maxTokens ? String(model.maxTokens) : "131072");
   const [reasoning, setReasoning] = useState(model?.reasoning ?? true);
-  const [vision, setVision] = useState(model?.vision ?? false);
+  // 视觉默认开启：所接兼容端点模型普遍支持图片输入，旧默认 false 会把视觉模型写成纯文本元数据
+  const [vision, setVision] = useState(model?.vision ?? true);
   const [role, setRole] = useState<SystemMessageRole>(model?.systemMessageRole ?? "auto");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -987,7 +993,7 @@ function ModelEditor({
           <Switch checked={reasoning} onChange={setReasoning} />
         </Form.Item>
         <Form.Item label="支持图片输入">
-          <Switch checked={vision} onChange={setVision} />
+          <Switch checked={vision} onChange={setVision} data-testid="custom-model-vision-switch" />
         </Form.Item>
         {ROLE_APIS.has(model?.api ?? provider.api ?? provider.models[0]?.api ?? "") && (
           <Form.Item label="系统消息角色">

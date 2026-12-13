@@ -41,7 +41,8 @@ export function ModelDiscovery({
   const [context, setContext] = useState("128000");
   const [maxTokens, setMaxTokens] = useState("16384");
   const [reasoning, setReasoning] = useState(false);
-  const [vision, setVision] = useState(false);
+  // 视觉默认开启（与添加模型表单对齐）；在线发现带 capabilities 时仍优先模型自身标记
+  const [vision, setVision] = useState(true);
   const [role, setRole] = useState<SystemMessageRole>("auto");
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<ModelImportResult | null>(null);
