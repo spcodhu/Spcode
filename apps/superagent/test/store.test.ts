@@ -344,6 +344,21 @@ describe("im context", () => {
     store.close();
   });
 
+  it("attachments 引用往返：写入读回、无附件覆盖清空", () => {
+    const store = makeStore("ctx-att");
+    const wire = {
+      name: "img.png",
+      mimeType: "image/png",
+      size: 3,
+      url: "/api/v1/conversations/cv_x/files/uploads/im_om_a_0_img.png",
+    };
+    store.upsertContextMessage(ctx("om_a", 1000, { attachments: [wire] }));
+    expect(store.listContextMessages("oc_x")[0]?.attachments).toEqual([wire]);
+    store.upsertContextMessage(ctx("om_a", 1000, { text: "编辑后" }));
+    expect(store.listContextMessages("oc_x")[0]?.attachments).toBeUndefined();
+    store.close();
+  });
+
   it("trim 按时间与条数修剪，cursor 取最新", () => {
     const store = makeStore("ctx-trim");
     store.upsertContextMessage(ctx("om_a", 1000));

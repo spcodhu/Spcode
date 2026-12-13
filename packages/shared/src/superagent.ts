@@ -244,6 +244,8 @@ export interface ImContextMessage {
   /** 是否 @ 了机器人（历史回补可能含 @ 消息） */
   mentionedBot: boolean;
   receivedAt: number;
+  /** 已落盘 uploads/ 的附件引用（图片随@轮次直送模型）；无附件为空 */
+  attachments?: WireAttachment[];
 }
 
 // ---------------------------------------------------------------------------
@@ -478,6 +480,8 @@ function requiredId(value: unknown, field: string): string {
 export interface SendMessageInput {
   text: string;
   attachments?: Array<{ name: string; mimeType: string; data: string }>;
+  /** 已落盘 uploads/ 的上下文附件引用（IM 上下文图片直送）：合并进消息附件但不重复落盘 */
+  contextAttachments?: WireAttachment[];
   /** 群聊背景上下文块（可选，由 IM 网关历史回补组装） */
   backgroundContext?: string;
   /** 消息发送时间（ms，可选）；缺省由服务端补 now */

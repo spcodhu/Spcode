@@ -7,7 +7,7 @@
  * - 全链 trace：im.inbound/im.gate/im.dedup 落 im_<eventId>，受理之后落轮次 trace。
  */
 
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type {
   Confirmation,
@@ -16,6 +16,7 @@ import type {
   OutboxKind,
   Run,
   SuperAgentConfig,
+  WireAttachment,
 } from "@spcode/shared/superagent";
 import {
   buildGroupContextBlock,
@@ -42,12 +43,18 @@ import { confirmationResolvedCard, fallbackAcceptedText, OutboxDispatcher } from
 import { createShareLink } from "./share.js";
 import type { SuperAgentStore } from "./store.js";
 import type { TraceRecorder } from "./trace.js";
-import { contextUploadPrefix, saveContextUploads } from "./workspace.js";
+import { contextUploadPrefix, mimeOf, saveContextUploads } from "./workspace.js";
 
 /** 单次回补资源下载总量上限，避免 @ 触发时集中网络开销。 */
 const MAX_BACKFILL_DOWNLOADS = 20;
 /** 单条上下文消息最多处理的资源数（与 IM 适配层对齐）。 */
 const MAX_CONTEXT_RESOURCES = 9;
+/** 每轮直送上下文图片张数上限（最新优先）。 */
+const MAX_CONTEXT_IMAGES = 4;
+/** 直送单张上下文图片原始大小上限。 */
+const MAX_CONTEXT_IMAGE_BYTES = 5 * 1024 * 1024;
+/** 直送上下文图片总量上限。 */
+const MAX_CONTEXT_IMAGES_TOTAL_BYTES = 10 * 1024 * 1024;
 
 /** 上下文附件附注：落盘成功用真实路径（模型可 read 查看），失败保留占位。 */
 function contextResourceNote(kind: "image" | "file", name: string | undefined, fileName: string | null): string {
@@ -284,6 +291,7 @@ export class ImGateway {
     // 图片/文件附件落群会话 uploads/，上下文引用真实路径（否则模型只看到占位符）
     if (contextEligible) {
       let contextText = displayText;
+      let contextAttachments: WireAttachment[] = [];
       if (attachments.length) {
         const target = feishuConversationTarget({
           chatId: message.chatId,
@@ -291,8 +299,14 @@ export class ImGateway {
           operatorOpenId: message.operatorOpenId,
           ...(message.threadId ? { threadId: message.threadId } : {}),
         });
-        const notes = this.saveContextAttachments(target, message.messageId, attachments, displayText || "[群聊附件]");
-        contextText = [text, ...notes].filter(Boolean).join(" ");
+        const persisted = this.saveContextAttachments(
+          target,
+          message.messageId,
+          attachments,
+          displayText || "[群聊附件]",
+        );
+        contextText = [text, ...persisted.notes].filter(Boolean).join(" ");
+        contextAttachments = persisted.attachments;
       }
       if (contextText) {
         const now = this.now();
@@ -306,6 +320,7 @@ export class ImGateway {
           isEdit: false,
           mentionedBot: false,
           receivedAt: now,
+          ...(contextAttachments.length ? { attachments: contextAttachments } : {}),
         });
         this.deps.trace.emit({
           traceId: imTraceId,
@@ -399,12 +414,16 @@ export class ImGateway {
         timeZone: config.timezone,
       });
     }
+    // 上下文图片直送：非@消息的图片随本轮进模型（不依赖 agent 主动 read），上限控制 prompt 体积
+    const contextAttachments =
+      target.source === "feishu_group" ? this.collectContextImages(message.chatId, conversation) : [];
     this.lastTrigger.set(conversation.id, message.messageId);
     const { run } = this.deps.service.sendMessage(
       conversation.id,
       {
         text: promptText,
         ...(attachments.length ? { attachments } : {}),
+        ...(contextAttachments.length ? { contextAttachments } : {}),
         ...(backgroundContext ? { backgroundContext } : {}),
         sentAt: message.createTime ?? this.now(),
       },
@@ -460,7 +479,7 @@ export class ImGateway {
         // 实时累积/上次回补已落盘引用：保留旧行，不重复下载也不覆盖丢引用
         if (prev && !item.edited && prev.text.includes("uploads/")) continue;
         const resources = item.resources ?? [];
-        const notes = resources.length
+        const persisted = resources.length
           ? await this.downloadContextResources(
               feishuConversationTarget({
                 chatId,
@@ -472,14 +491,14 @@ export class ImGateway {
               resources,
               budget,
             )
-          : [];
+          : { notes: [] as string[], attachments: [] as WireAttachment[] };
         const cleaned = item.text
           .replace(/@_user_\d+/g, " ")
           .replace(/\s+/g, " ")
           .trim();
         const text = item.unsupportedType
           ? `[不支持的消息类型: ${item.unsupportedType}]`
-          : [cleaned, ...notes].filter(Boolean).join(" ");
+          : [cleaned, ...persisted.notes].filter(Boolean).join(" ");
         if (!text) continue;
         this.deps.store.upsertContextMessage({
           chatId,
@@ -491,6 +510,7 @@ export class ImGateway {
           isEdit: item.edited,
           mentionedBot: item.mentions.some((mention) => mention.openId === botOpenId),
           receivedAt: now,
+          ...(persisted.attachments.length ? { attachments: persisted.attachments } : {}),
         });
         stored += 1;
       }
@@ -512,19 +532,42 @@ export class ImGateway {
     }
   }
 
-  /** 实时累积的附件落群会话 uploads/（确定性命名），返回上下文附注。 */
+  /** 收集上下文已落盘图片（最新优先、去重、张数/大小上限）；文件缺失跳过。 */
+  private collectContextImages(chatId: string, conversation: Conversation): WireAttachment[] {
+    const rows = this.deps.store.listContextMessages(chatId, { limit: 500 });
+    const out: WireAttachment[] = [];
+    const seen = new Set<string>();
+    let total = 0;
+    for (const row of [...rows].reverse()) {
+      for (const attachment of row.attachments ?? []) {
+        if (out.length >= MAX_CONTEXT_IMAGES) return out;
+        if (!attachment.mimeType.startsWith("image/") || !attachment.url) continue;
+        const fileName = decodeURIComponent(attachment.url.split("/").pop() ?? "");
+        if (seen.has(fileName)) continue;
+        seen.add(fileName);
+        const size = attachment.size ?? 0;
+        if (size > MAX_CONTEXT_IMAGE_BYTES || total + size > MAX_CONTEXT_IMAGES_TOTAL_BYTES) continue;
+        if (!existsSync(join(conversation.workspacePath, "uploads", fileName))) continue;
+        total += size;
+        out.push(attachment);
+      }
+    }
+    return out;
+  }
+
+  /** 实时累积的附件落群会话 uploads/（确定性命名），返回上下文附注与落盘引用。 */
   private saveContextAttachments(
     target: { source: ConversationSource; sourceKey: string },
     messageId: string,
     attachments: InboundAttachment[],
     title: string,
-  ): string[] {
+  ): { notes: string[]; attachments: WireAttachment[] } {
     const conversation = this.deps.service.createConversation(
       { title: title.slice(0, 40) },
       { source: target.source, sourceKey: target.sourceKey },
     );
     const saved = saveContextUploads(conversation.workspacePath, conversation.id, messageId, attachments);
-    return saved.map((wire, index) => {
+    const notes = saved.map((wire, index) => {
       const fileName = decodeURIComponent((wire.url ?? "").split("/").pop() ?? "");
       const attachment = attachments[index]!;
       return contextResourceNote(
@@ -533,6 +576,7 @@ export class ImGateway {
         fileName,
       );
     });
+    return { notes, attachments: saved };
   }
 
   /** 回补历史资源：文件已存在跳过下载（去重/旧占位自愈），否则预算内下载落盘；失败降级占位。 */
@@ -541,7 +585,7 @@ export class ImGateway {
     messageId: string,
     resources: InboundResource[],
     budget: { left: number },
-  ): Promise<string[]> {
+  ): Promise<{ notes: string[]; attachments: WireAttachment[] }> {
     const conversation = this.deps.service.createConversation(
       { title: "[群聊附件]" },
       { source: target.source, sourceKey: target.sourceKey },
@@ -553,10 +597,23 @@ export class ImGateway {
       // uploads/ 尚未创建
     }
     const notes: string[] = [];
+    const savedAttachments: WireAttachment[] = [];
     for (const [index, resource] of resources.slice(0, MAX_CONTEXT_RESOURCES).entries()) {
       const prefix = contextUploadPrefix(messageId, index);
       const existingName = entries.find((entry) => entry.startsWith(prefix));
       if (existingName) {
+        let size = 0;
+        try {
+          size = statSync(join(conversation.workspacePath, "uploads", existingName)).size;
+        } catch {
+          // 读不到大小按 0 计（直送上限另有校验）
+        }
+        savedAttachments.push({
+          name: resource.name ?? existingName,
+          mimeType: mimeOf(existingName),
+          size,
+          url: `/api/v1/conversations/${conversation.id}/files/uploads/${encodeURIComponent(existingName)}`,
+        });
         notes.push(contextResourceNote(resource.kind, resource.name, existingName));
         continue;
       }
@@ -576,9 +633,10 @@ export class ImGateway {
       const [saved] = saveContextUploads(conversation.workspacePath, conversation.id, messageId, [attachment], index);
       const fileName = decodeURIComponent((saved?.url ?? "").split("/").pop() ?? "");
       entries.push(fileName);
+      if (saved) savedAttachments.push(saved);
       notes.push(contextResourceNote(resource.kind, resource.name, fileName));
     }
-    return notes;
+    return { notes, attachments: savedAttachments };
   }
 
   // -------------------------------------------------------------------------

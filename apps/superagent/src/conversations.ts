@@ -371,6 +371,9 @@ export class ConversationService {
     const attachments = input.attachments?.length
       ? saveUploads(conversation.workspacePath, conversationId, input.attachments)
       : [];
+    // 上下文附件引用已落盘：合并进消息附件但不重复 saveUploads（IM 上下文图片直送）
+    const contextAttachments = (input.contextAttachments ?? []).filter((attachment) => attachment.url);
+    const allAttachments = [...attachments, ...contextAttachments];
     const message: Message = {
       id: newId("msg"),
       conversationId,
@@ -378,7 +381,7 @@ export class ConversationService {
       kind: "text",
       content: {
         text: input.text,
-        ...(attachments.length ? { attachments } : {}),
+        ...(allAttachments.length ? { attachments: allAttachments } : {}),
         ...(input.backgroundContext ? { backgroundContext: input.backgroundContext } : {}),
         sentAt: input.sentAt ?? now,
       },

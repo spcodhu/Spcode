@@ -24,6 +24,7 @@ import type {
   RunStatus,
   ShareLink,
   TraceIndexEntry,
+  WireAttachment,
 } from "@spcode/shared/superagent";
 
 const SCHEMA_VERSION = 3;
@@ -146,6 +147,7 @@ CREATE TABLE IF NOT EXISTS im_context (
   is_edit INTEGER NOT NULL DEFAULT 0,
   mentioned_bot INTEGER NOT NULL DEFAULT 0,
   received_at INTEGER NOT NULL,
+  attachments_json TEXT,
   PRIMARY KEY (chat_id, message_id)
 );
 CREATE INDEX IF NOT EXISTS im_context_chat_idx ON im_context(chat_id, create_time);
@@ -247,6 +249,10 @@ export class SuperAgentStore {
     const conversationColumns = this.db.prepare("PRAGMA table_info(conversations)").all() as Row[];
     if (!conversationColumns.some((column) => column.name === "last_compaction_at")) {
       this.db.exec("ALTER TABLE conversations ADD COLUMN last_compaction_at INTEGER");
+    }
+    const contextColumns = this.db.prepare("PRAGMA table_info(im_context)").all() as Row[];
+    if (!contextColumns.some((column) => column.name === "attachments_json")) {
+      this.db.exec("ALTER TABLE im_context ADD COLUMN attachments_json TEXT");
     }
     const row = this.db.prepare("SELECT value FROM metadata WHERE key = 'schema.version'").get() as
       | { value: string }
@@ -953,12 +959,13 @@ export class SuperAgentStore {
   upsertContextMessage(message: ImContextMessage): void {
     this.db
       .prepare(
-        `INSERT INTO im_context(chat_id, message_id, operator_open_id, text, create_time, update_time, is_edit, mentioned_bot, received_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO im_context(chat_id, message_id, operator_open_id, text, create_time, update_time, is_edit, mentioned_bot, received_at, attachments_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(chat_id, message_id) DO UPDATE SET
            operator_open_id = excluded.operator_open_id, text = excluded.text,
            create_time = excluded.create_time, update_time = excluded.update_time,
-           is_edit = excluded.is_edit, mentioned_bot = excluded.mentioned_bot, received_at = excluded.received_at`,
+           is_edit = excluded.is_edit, mentioned_bot = excluded.mentioned_bot, received_at = excluded.received_at,
+           attachments_json = excluded.attachments_json`,
       )
       .run(
         message.chatId,
@@ -970,6 +977,7 @@ export class SuperAgentStore {
         message.isEdit ? 1 : 0,
         message.mentionedBot ? 1 : 0,
         message.receivedAt,
+        message.attachments?.length ? JSON.stringify(message.attachments) : null,
       );
   }
 
@@ -1016,6 +1024,10 @@ export class SuperAgentStore {
   }
 
   private mapContextMessage(row: Row): ImContextMessage {
+    const attachments = parseJson<WireAttachment[]>(
+      row.attachments_json === null || row.attachments_json === undefined ? "" : String(row.attachments_json),
+      [],
+    );
     return {
       chatId: str(row.chat_id),
       messageId: str(row.message_id),
@@ -1026,6 +1038,7 @@ export class SuperAgentStore {
       isEdit: num(row.is_edit) === 1,
       mentionedBot: num(row.mentioned_bot) === 1,
       receivedAt: num(row.received_at),
+      ...(attachments.length ? { attachments } : {}),
     };
   }
 

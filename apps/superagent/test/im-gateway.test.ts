@@ -690,12 +690,35 @@ describe("群聊图片上下文落盘", () => {
     expect(uploads).toHaveLength(1);
     const context = h.store.listContextMessages("oc_ok");
     expect(context[0]?.text).toContain(`uploads/${uploads[0]}`);
-    // @ 触发：背景块带真实路径，模型可按需 read 查看图片
+    expect(context[0]?.attachments).toHaveLength(1);
+    // @ 触发：背景块带真实路径，且上下文图片随轮次直送模型
     await h.fake.emitMessage(groupMessage({ text: "@_user_1 能看见图片上的内容不" }));
     await h.waitFor(() => (h.runner.records[0]?.prompts.length ?? 0) >= 1);
     const prompt = h.runner.records[0]!.prompts[0]!.text;
     expect(prompt).toContain("[群聊近况]");
     expect(prompt).toContain(`uploads/${uploads[0]}`);
+    expect(h.runner.records[0]!.prompts[0]!.images).toHaveLength(1);
+    await h.cleanup();
+  });
+
+  it("上下文图片直送上限：5 张只送最新 4 张", async () => {
+    const h = await makeHarness({ config: { receiveAllGroupMessages: true } });
+    for (let i = 0; i < 5; i++) {
+      await h.fake.emitMessage(
+        groupMessage({
+          text: "",
+          messageType: "image",
+          mentions: [],
+          attachments: [
+            { name: `img${i}.png`, mimeType: "image/png", data: Buffer.from(`png${i}`).toString("base64") },
+          ],
+          resources: [{ key: `img_v3_${i}`, type: "image", kind: "image" }],
+        }),
+      );
+    }
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 看看这些图" }));
+    await h.waitFor(() => (h.runner.records[0]?.prompts.length ?? 0) >= 1);
+    expect(h.runner.records[0]!.prompts[0]!.images).toHaveLength(4);
     await h.cleanup();
   });
 
@@ -724,12 +747,15 @@ describe("群聊图片上下文落盘", () => {
     const uploads = readdirSync(join(conversation.workspacePath, "uploads"));
     expect(uploads).toHaveLength(1);
     expect(h.fake.downloadCalls).toEqual(["om_himg:img_v3_x"]);
+    expect(h.store.listContextMessages("oc_ok").find((m) => m.messageId === "om_himg")?.attachments).toHaveLength(1);
     const prompt = h.runner.records[0]!.prompts[0]!.text;
     expect(prompt).toContain(`uploads/${uploads[0]}`);
-    // 第二次触发：文件已存在，跳过下载
+    expect(h.runner.records[0]!.prompts[0]!.images).toHaveLength(1);
+    // 第二次触发：文件已存在，跳过下载；上下文图片仍直送
     await h.fake.emitMessage(groupMessage({ text: "@_user_1 再看看" }));
     await h.waitFor(() => (h.runner.records[0]?.prompts.length ?? 0) >= 2);
     expect(h.fake.downloadCalls).toHaveLength(1);
+    expect(h.runner.records[0]!.prompts[1]!.images).toHaveLength(1);
     await h.cleanup();
   });
 

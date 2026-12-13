@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getDefaultLogSink, LogSink, setDefaultLogSink } from "@spcode/shared/logger";
@@ -21,7 +21,7 @@ function makeService(
     idleExitMs?: number;
     permissionTtlMs?: number;
     questionTtlMs?: number;
-    listAvailableModels?: () => Promise<Array<{ provider: string; modelId: string }>>;
+    listAvailableModels?: () => Promise<Array<{ provider: string; modelId: string; vision?: boolean }>>;
   } = {},
 ) {
   const name = `case_${counter++}`;
@@ -69,6 +69,35 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+describe("上下文附件直送", () => {
+  const png = { name: "img.png", mimeType: "image/png", data: Buffer.from("png").toString("base64") };
+
+  it("contextAttachments 合并进消息附件并随 prompt 进模型，不重复落盘", async () => {
+    const { service, store, runner } = makeService();
+    const conversation = service.createConversation({});
+    mkdirSync(join(conversation.workspacePath, "uploads"), { recursive: true });
+    writeFileSync(join(conversation.workspacePath, "uploads", "im_om_x_0_img.png"), Buffer.from("png"));
+    const wire = {
+      name: "img.png",
+      mimeType: "image/png",
+      size: 3,
+      url: `/api/v1/conversations/${conversation.id}/files/uploads/im_om_x_0_img.png`,
+    };
+    const { run } = service.sendMessage(
+      conversation.id,
+      { text: "看看这张", contextAttachments: [wire] },
+      { channel: "feishu", operatorOpenId: "ou_a" },
+    );
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    const userMessage = store.listMessages(conversation.id).find((m) => m.role === "user")!;
+    expect(userMessage.content.attachments).toHaveLength(1);
+    expect(runner.records[0]!.prompts[0]!.images).toHaveLength(1);
+    expect(readdirSync(join(conversation.workspacePath, "uploads"))).toHaveLength(1);
+    await service.dispose();
+    store.close();
+  });
+});
 
 describe("basic flow", () => {
   it("message → run → assistant reply → artifacts → complete trace", async () => {
