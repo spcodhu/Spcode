@@ -1,6 +1,6 @@
-import { copyFileSync } from "node:fs";
+import { copyFileSync, realpathSync } from "node:fs";
 import { build } from "esbuild";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -20,6 +20,11 @@ copyFileSync(
   resolve(root, "node_modules/@larksuiteoapi/node-sdk/package.json"),
   resolve(root, "dist/lark-sdk/package.json"),
 );
+
+// pi 内 bundled jiti 运行时按 bundle 位置加载 ../dist/babel.cjs（esbuild 不打包该资产），
+// 不补齐则 TS 插件加载必失败（plugin-runtime 单测依赖）。jiti 是 pi 的直接依赖，位于其 .pnpm 同级 node_modules。
+const piDir = realpathSync(resolve(root, "node_modules/@earendil-works/pi-coding-agent"));
+copyFileSync(join(dirname(dirname(piDir)), "jiti/dist/babel.cjs"), resolve(root, "dist/babel.cjs"));
 
 const common = {
   bundle: true,
