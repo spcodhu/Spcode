@@ -7,7 +7,16 @@
  * - 全链 trace：im.inbound/im.gate/im.dedup 落 im_<eventId>，受理之后落轮次 trace。
  */
 
-import type { Confirmation, Conversation, OutboxKind, Run, SuperAgentConfig } from "@spcode/shared/superagent";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import type {
+  Confirmation,
+  Conversation,
+  ConversationSource,
+  OutboxKind,
+  Run,
+  SuperAgentConfig,
+} from "@spcode/shared/superagent";
 import {
   buildGroupContextBlock,
   feishuConversationTarget,
@@ -25,12 +34,28 @@ import type {
   FeishuChatMember,
   FeishuChatOption,
   FeishuInboundMessage,
+  InboundAttachment,
 } from "./integrations/feishu/api.js";
 import { FeishuApiError, LarkFeishuApi } from "./integrations/feishu/api.js";
+import type { InboundResource } from "./integrations/feishu/content.js";
 import { confirmationResolvedCard, fallbackAcceptedText, OutboxDispatcher } from "./integrations/feishu/outbox.js";
 import { createShareLink } from "./share.js";
 import type { SuperAgentStore } from "./store.js";
 import type { TraceRecorder } from "./trace.js";
+import { contextUploadPrefix, saveContextUploads } from "./workspace.js";
+
+/** 单次回补资源下载总量上限，避免 @ 触发时集中网络开销。 */
+const MAX_BACKFILL_DOWNLOADS = 20;
+/** 单条上下文消息最多处理的资源数（与 IM 适配层对齐）。 */
+const MAX_CONTEXT_RESOURCES = 9;
+
+/** 上下文附件附注：落盘成功用真实路径（模型可 read 查看），失败保留占位。 */
+function contextResourceNote(kind: "image" | "file", name: string | undefined, fileName: string | null): string {
+  if (!fileName) return kind === "image" ? "[图片]" : `[文件] ${name ?? ""}`;
+  return kind === "image"
+    ? `[图片] 已存工作区 uploads/${fileName}（read 工具可查看内容）`
+    : `[文件] ${name ?? fileName} 已存工作区 uploads/${fileName}`;
+}
 
 export interface ImGatewayDeps {
   store: SuperAgentStore;
@@ -254,15 +279,27 @@ export class ImGateway {
     this.deps.trace.emit({ traceId: imTraceId, stage: "im.dedup", event: fresh ? "fresh" : "duplicate" });
     if (!fresh) return;
 
-    // 非@背景上下文：仅累积（含图片/文件占位），不触发轮次、不回复任何提示
+    // 非@背景上下文：仅累积，不触发轮次、不回复任何提示；
+    // 图片/文件附件落群会话 uploads/，上下文引用真实路径（否则模型只看到占位符）
     if (contextEligible) {
-      if (displayText) {
+      let contextText = displayText;
+      if (attachments.length) {
+        const target = feishuConversationTarget({
+          chatId: message.chatId,
+          chatType: message.chatType,
+          operatorOpenId: message.operatorOpenId,
+          ...(message.threadId ? { threadId: message.threadId } : {}),
+        });
+        const notes = this.saveContextAttachments(target, message.messageId, attachments, displayText || "[群聊附件]");
+        contextText = [text, ...notes].filter(Boolean).join(" ");
+      }
+      if (contextText) {
         const now = this.now();
         this.deps.store.upsertContextMessage({
           chatId: message.chatId,
           messageId: message.messageId,
           operatorOpenId: message.operatorOpenId,
-          text: displayText,
+          text: contextText,
           createTime: message.createTime ?? now,
           updateTime: message.createTime ?? now,
           isEdit: false,
@@ -273,7 +310,7 @@ export class ImGateway {
           traceId: imTraceId,
           stage: "im.context",
           event: "accumulated",
-          data: { chatId: message.chatId, operatorOpenId: message.operatorOpenId, text: displayText },
+          data: { chatId: message.chatId, operatorOpenId: message.operatorOpenId, text: contextText },
         });
       }
       return;
@@ -407,19 +444,43 @@ export class ImGateway {
     const traceId = `ctx_${chatId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80)}`;
     try {
       const history = await this.api.listMessages(chatId, { startTime: now - windowMs, maxItems: 200 });
+      const existing = new Map(
+        this.deps.store.listContextMessages(chatId, { limit: 500 }).map((item) => [item.messageId, item]),
+      );
+      const budget = { left: MAX_BACKFILL_DOWNLOADS };
       let stored = 0;
       for (const item of history) {
         if (item.fromBot) continue;
-        const text = item.text
+        const prev = existing.get(item.messageId);
+        // 实时累积/上次回补已落盘引用：保留旧行，不重复下载也不覆盖丢引用
+        if (prev && !item.edited && prev.text.includes("uploads/")) continue;
+        const resources = item.resources ?? [];
+        const notes = resources.length
+          ? await this.downloadContextResources(
+              feishuConversationTarget({
+                chatId,
+                chatType: "group",
+                operatorOpenId: item.operatorOpenId,
+                ...(item.threadId ? { threadId: item.threadId } : {}),
+              }),
+              item.messageId,
+              resources,
+              budget,
+            )
+          : [];
+        const cleaned = item.text
           .replace(/@_user_\d+/g, " ")
           .replace(/\s+/g, " ")
           .trim();
-        if (!text && !item.unsupportedType) continue;
+        const text = item.unsupportedType
+          ? `[不支持的消息类型: ${item.unsupportedType}]`
+          : [cleaned, ...notes].filter(Boolean).join(" ");
+        if (!text) continue;
         this.deps.store.upsertContextMessage({
           chatId,
           messageId: item.messageId,
           operatorOpenId: item.operatorOpenId,
-          text: item.unsupportedType ? `[不支持的消息类型: ${item.unsupportedType}]` : text,
+          text,
           createTime: item.createTime ?? now,
           updateTime: item.updateTime ?? item.createTime ?? now,
           isEdit: item.edited,
@@ -444,6 +505,75 @@ export class ImGateway {
         data: { chatId, error: error instanceof Error ? error.message : String(error) },
       });
     }
+  }
+
+  /** 实时累积的附件落群会话 uploads/（确定性命名），返回上下文附注。 */
+  private saveContextAttachments(
+    target: { source: ConversationSource; sourceKey: string },
+    messageId: string,
+    attachments: InboundAttachment[],
+    title: string,
+  ): string[] {
+    const conversation = this.deps.service.createConversation(
+      { title: title.slice(0, 40) },
+      { source: target.source, sourceKey: target.sourceKey },
+    );
+    const saved = saveContextUploads(conversation.workspacePath, conversation.id, messageId, attachments);
+    return saved.map((wire, index) => {
+      const fileName = decodeURIComponent((wire.url ?? "").split("/").pop() ?? "");
+      const attachment = attachments[index]!;
+      return contextResourceNote(
+        attachment.mimeType.startsWith("image/") ? "image" : "file",
+        attachment.name,
+        fileName,
+      );
+    });
+  }
+
+  /** 回补历史资源：文件已存在跳过下载（去重/旧占位自愈），否则预算内下载落盘；失败降级占位。 */
+  private async downloadContextResources(
+    target: { source: ConversationSource; sourceKey: string },
+    messageId: string,
+    resources: InboundResource[],
+    budget: { left: number },
+  ): Promise<string[]> {
+    const conversation = this.deps.service.createConversation(
+      { title: "[群聊附件]" },
+      { source: target.source, sourceKey: target.sourceKey },
+    );
+    let entries: string[] = [];
+    try {
+      entries = readdirSync(join(conversation.workspacePath, "uploads"));
+    } catch {
+      // uploads/ 尚未创建
+    }
+    const notes: string[] = [];
+    for (const [index, resource] of resources.slice(0, MAX_CONTEXT_RESOURCES).entries()) {
+      const prefix = contextUploadPrefix(messageId, index);
+      const existingName = entries.find((entry) => entry.startsWith(prefix));
+      if (existingName) {
+        notes.push(contextResourceNote(resource.kind, resource.name, existingName));
+        continue;
+      }
+      let attachment: InboundAttachment | null = null;
+      if (budget.left > 0 && this.api?.downloadResource) {
+        budget.left -= 1;
+        try {
+          attachment = await this.api.downloadResource(messageId, resource.key, resource.type, resource.name);
+        } catch {
+          attachment = null;
+        }
+      }
+      if (!attachment) {
+        notes.push(contextResourceNote(resource.kind, resource.name, null));
+        continue;
+      }
+      const [saved] = saveContextUploads(conversation.workspacePath, conversation.id, messageId, [attachment], index);
+      const fileName = decodeURIComponent((saved?.url ?? "").split("/").pop() ?? "");
+      entries.push(fileName);
+      notes.push(contextResourceNote(resource.kind, resource.name, fileName));
+    }
+    return notes;
   }
 
   // -------------------------------------------------------------------------

@@ -61,13 +61,14 @@ describe("normalizeFeishuHistoryMessage", () => {
     expect(normalizeFeishuHistoryMessage(rawItem({ message_id: "" }), "oc_group", BOT)).toBeNull();
   });
 
-  it("图片消息仅占位附注，不下载资源", () => {
+  it("图片消息暴露 resources 供网关下载落盘，归一化不下载", () => {
     const message = normalizeFeishuHistoryMessage(
       rawItem({ msg_type: "image", body: { content: JSON.stringify({ image_key: "img_v3_x" }) } }),
       "oc_group",
       BOT,
     );
-    expect(message?.text).toBe("[图片]");
+    expect(message?.text).toBe("");
+    expect(message?.resources).toEqual([{ key: "img_v3_x", type: "image", kind: "image" }]);
   });
 
   it("不支持类型标记 unsupportedType", () => {

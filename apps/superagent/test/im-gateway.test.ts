@@ -533,3 +533,98 @@ describe("历史回补与背景上下文", () => {
     await h.cleanup();
   });
 });
+
+describe("群聊图片上下文落盘", () => {
+  const pngAttachment = { name: "img.png", mimeType: "image/png", data: Buffer.from("png-bytes").toString("base64") };
+  const imageResource = { key: "img_v3_x", type: "image" as const, kind: "image" as const };
+
+  it("非@图片消息落盘并被上下文引用，随后@触发背景带真实路径", async () => {
+    const h = await makeHarness({ config: { receiveAllGroupMessages: true } });
+    await h.fake.emitMessage(
+      groupMessage({
+        text: "",
+        messageType: "image",
+        mentions: [],
+        attachments: [pngAttachment],
+        resources: [imageResource],
+      }),
+    );
+    // 仅累积：不触发轮次、不回复
+    expect(h.runner.records[0]?.prompts ?? []).toHaveLength(0);
+    expect(h.fake.messages).toHaveLength(0);
+    const conversation = h.store.getConversationBySourceKey("feishu_group", "oc_ok");
+    expect(conversation).toBeTruthy();
+    const uploads = readdirSync(join(conversation!.workspacePath, "uploads"));
+    expect(uploads).toHaveLength(1);
+    const context = h.store.listContextMessages("oc_ok");
+    expect(context[0]?.text).toContain(`uploads/${uploads[0]}`);
+    // @ 触发：背景块带真实路径，模型可按需 read 查看图片
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 能看见图片上的内容不" }));
+    await h.waitFor(() => (h.runner.records[0]?.prompts.length ?? 0) >= 1);
+    const prompt = h.runner.records[0]!.prompts[0]!.text;
+    expect(prompt).toContain("[群聊近况]");
+    expect(prompt).toContain(`uploads/${uploads[0]}`);
+    await h.cleanup();
+  });
+
+  it("免@未开启时回补下载图片落盘，重复触发不重复下载", async () => {
+    const h = await makeHarness();
+    const time = Date.now() - 3600_000;
+    h.fake.history.oc_ok = [
+      {
+        messageId: "om_himg",
+        chatId: "oc_ok",
+        operatorOpenId: "ou_bob",
+        fromBot: false,
+        messageType: "image",
+        text: "",
+        resources: [imageResource],
+        edited: false,
+        createTime: time,
+        updateTime: time,
+        mentions: [],
+      },
+    ];
+    h.fake.resourceDownloads["om_himg:img_v3_x"] = pngAttachment;
+    await h.fake.emitMessage(groupMessage());
+    await h.waitFor(() => (h.runner.records[0]?.prompts.length ?? 0) >= 1);
+    const conversation = h.store.getConversationBySourceKey("feishu_group", "oc_ok")!;
+    const uploads = readdirSync(join(conversation.workspacePath, "uploads"));
+    expect(uploads).toHaveLength(1);
+    expect(h.fake.downloadCalls).toEqual(["om_himg:img_v3_x"]);
+    const prompt = h.runner.records[0]!.prompts[0]!.text;
+    expect(prompt).toContain(`uploads/${uploads[0]}`);
+    // 第二次触发：文件已存在，跳过下载
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 再看看" }));
+    await h.waitFor(() => (h.runner.records[0]?.prompts.length ?? 0) >= 2);
+    expect(h.fake.downloadCalls).toHaveLength(1);
+    await h.cleanup();
+  });
+
+  it("回补下载失败降级为占位，不阻塞触发", async () => {
+    const h = await makeHarness();
+    const time = Date.now() - 3600_000;
+    h.fake.history.oc_ok = [
+      {
+        messageId: "om_himg2",
+        chatId: "oc_ok",
+        operatorOpenId: "ou_bob",
+        fromBot: false,
+        messageType: "image",
+        text: "",
+        resources: [imageResource],
+        edited: false,
+        createTime: time,
+        updateTime: time,
+        mentions: [],
+      },
+    ];
+    await h.fake.emitMessage(groupMessage());
+    await h.waitFor(() => (h.runner.records[0]?.prompts.length ?? 0) >= 1);
+    const prompt = h.runner.records[0]!.prompts[0]!.text;
+    expect(prompt).toContain("[图片]");
+    expect(prompt).not.toContain("uploads/");
+    await h.cleanup();
+  });
+
+});

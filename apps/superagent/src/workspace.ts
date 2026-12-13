@@ -83,6 +83,35 @@ export function saveUploads(
   });
 }
 
+/** IM 背景上下文附件确定性文件名前缀：实时累积与历史回补同消息同序号一致，供存在性去重。 */
+export function contextUploadPrefix(messageId: string, index: number): string {
+  return `im_${safeFileName(messageId)}_${index}_`;
+}
+
+/** IM 背景上下文附件落 uploads/：确定性命名（messageId+序号），两路径幂等覆盖同文件。 */
+export function saveContextUploads(
+  workspacePath: string,
+  conversationId: string,
+  messageId: string,
+  attachments: Array<{ name: string; mimeType: string; data: string }>,
+  startIndex = 0,
+): WireAttachment[] {
+  const dir = join(workspacePath, "uploads");
+  mkdirSync(dir, { recursive: true });
+  return attachments.map((attachment, offset) => {
+    const index = startIndex + offset;
+    const buffer = Buffer.from(attachment.data, "base64");
+    const name = `${contextUploadPrefix(messageId, index)}${safeFileName(attachment.name)}`;
+    writeFileSync(join(dir, name), buffer);
+    return {
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      size: buffer.length,
+      url: `/api/v1/conversations/${conversationId}/files/uploads/${encodeURIComponent(name)}`,
+    };
+  });
+}
+
 export const OUTBOX_MAX_FILES = 20;
 export const OUTBOX_MAX_BYTES = 50 * 1024 * 1024;
 

@@ -1,8 +1,16 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { ensureWorkspace, mimeOf, OUTBOX_MAX_FILES, saveUploads, scanOutbox } from "../src/workspace.js";
+import {
+  contextUploadPrefix,
+  ensureWorkspace,
+  mimeOf,
+  OUTBOX_MAX_FILES,
+  saveContextUploads,
+  saveUploads,
+  scanOutbox,
+} from "../src/workspace.js";
 
 const dir = mkdtempSync(join(tmpdir(), "spcode-v2-ws-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -26,6 +34,21 @@ describe("workspace", () => {
     const fileName = decodeURIComponent(attachments[0]!.url!.split("/").pop()!);
     expect(fileName).not.toContain("..");
     expect(readFileSync(join(ws, "uploads", fileName)).toString()).toBe("png");
+  });
+
+  it("context uploads use deterministic names and idempotent overwrite", () => {
+    const ws = ensureWorkspace(dir, "cv_ctx");
+    const attachments = [{ name: "img.png", mimeType: "image/png", data: Buffer.from("png").toString("base64") }];
+    const first = saveContextUploads(ws, "cv_ctx", "om_1", attachments);
+    const fileName = decodeURIComponent(first[0]!.url!.split("/").pop()!);
+    expect(fileName).toBe(`${contextUploadPrefix("om_1", 0)}img.png`);
+    // 同消息同资源重复落盘：同名覆盖不产生重复文件
+    const second = saveContextUploads(ws, "cv_ctx", "om_1", attachments);
+    expect(second[0]?.url).toBe(first[0]?.url);
+    expect(readdirSync(join(ws, "uploads"))).toHaveLength(1);
+    // startIndex 与资源序号对齐（回补逐条落盘）
+    const third = saveContextUploads(ws, "cv_ctx", "om_1", attachments, 2);
+    expect(decodeURIComponent(third[0]!.url!.split("/").pop()!)).toBe(`${contextUploadPrefix("om_1", 2)}img.png`);
   });
 });
 

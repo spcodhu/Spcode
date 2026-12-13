@@ -6,6 +6,7 @@ import type {
   FeishuHistoryMessage,
   FeishuHistoryQuery,
   FeishuInboundMessage,
+  InboundAttachment,
 } from "./api.js";
 
 /** 可控 Fake：只替代飞书网络，不替代 Gate、Outbox、Worker 或 Git。 */
@@ -15,6 +16,10 @@ export class FakeFeishu implements FeishuApi {
   hang = false;
   /** 历史消息 fixture：chatId → 消息列表（按 createTime 升序）；测试可直接赋值。 */
   history: Record<string, FeishuHistoryMessage[]> = {};
+  /** 资源下载 fixture：`messageId:fileKey` → 附件（null 模拟失败）；未配置返回 null。 */
+  resourceDownloads: Record<string, InboundAttachment | null> = {};
+  /** downloadResource 调用记录（供去重断言）。 */
+  downloadCalls: string[] = [];
   private messageCallback: ((message: FeishuInboundMessage) => Promise<void> | void) | null = null;
   private cardCallback: ((action: FeishuCardAction) => Promise<void> | void) | null = null;
 
@@ -81,6 +86,18 @@ export class FakeFeishu implements FeishuApi {
         return true;
       })
       .slice(0, maxItems);
+  }
+
+  async downloadResource(
+    messageId: string,
+    fileKey: string,
+    _type: "image" | "file",
+    _name?: string,
+  ): Promise<InboundAttachment | null> {
+    if (this.error) throw this.error;
+    const key = `${messageId}:${fileKey}`;
+    this.downloadCalls.push(key);
+    return this.resourceDownloads[key] ?? null;
   }
 
   private async record(kind: string, target: string, content: unknown): Promise<string> {

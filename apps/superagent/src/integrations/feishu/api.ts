@@ -2,7 +2,7 @@ import { createRequire } from "node:module";
 import type * as Lark from "@larksuiteoapi/node-sdk";
 import axios from "axios";
 import { HttpsProxyAgent } from "https-proxy-agent";
-import { parseInboundContent } from "./content.js";
+import { type InboundResource, parseInboundContent } from "./content.js";
 
 /** 入站附件：与 SendMessageInput.attachments 对齐（base64），经网关直接透传会话引擎。 */
 export interface InboundAttachment {
@@ -22,6 +22,8 @@ export interface FeishuInboundMessage {
   messageType?: string;
   /** 下载完成的图片/文件附件（base64） */
   attachments?: InboundAttachment[];
+  /** 解析出的资源清单（与 attachments 顺序对应，失败项缺失）；供网关上下文落盘引用 */
+  resources?: InboundResource[];
   /** 不支持的消息类型（sticker/merge_forward/…）；此时 text/attachments 为空 */
   unsupportedType?: string;
   createTime?: number;
@@ -57,8 +59,10 @@ export interface FeishuHistoryMessage {
   operatorOpenId: string;
   fromBot: boolean;
   messageType: string;
-  /** 纯文本（图片/文件以占位附注表示，历史回补不下载资源） */
+  /** 纯文本（不含资源附注；占位/落盘引用由网关组装） */
   text: string;
+  /** 图片/文件资源清单（归一化不下载，由网关按需下载落盘） */
+  resources?: InboundResource[];
   unsupportedType?: string;
   /** 毫秒级时间戳 */
   createTime?: number;
@@ -92,7 +96,7 @@ export function normalizeFeishuTimestamp(value: unknown): number | undefined {
 }
 
 /**
- * 历史消息归一化（纯函数，导出供单测）：跳过已删除；附件不下载（仅占位附注）；
+ * 历史消息归一化（纯函数，导出供单测）：跳过已删除；附件不下载（暴露 resources 供网关落盘）；
  * 编辑判定（updated 标记或 update_time > create_time）供上层覆盖旧内容。
  */
 export function normalizeFeishuHistoryMessage(
@@ -133,11 +137,7 @@ export function normalizeFeishuHistoryMessage(
   if (parsed === null) {
     return { ...base, text: "", unsupportedType: messageType || "unknown" };
   }
-  const notes = parsed.resources.map((resource) =>
-    resource.kind === "image" ? "[图片]" : `[文件] ${resource.name ?? ""}`,
-  );
-  const text = [parsed.text, ...notes].filter(Boolean).join("\n");
-  return { ...base, text };
+  return { ...base, text: parsed.text, ...(parsed.resources.length ? { resources: parsed.resources } : {}) };
 }
 
 export interface FeishuApi {
@@ -156,6 +156,13 @@ export interface FeishuApi {
   listChatMembers?(chatId: string): Promise<FeishuChatMember[]>;
   /** 获取会话历史消息（含未@消息与编辑后最新内容）；权限不足时抛 SCOPE_MISSING。 */
   listMessages?(chatId: string, query?: FeishuHistoryQuery): Promise<FeishuHistoryMessage[]>;
+  /** 下载消息内图片/文件资源（历史回补落盘用）；超限或失败返回 null，调用侧降级为占位附注。 */
+  downloadResource?(
+    messageId: string,
+    fileKey: string,
+    type: "image" | "file",
+    name?: string,
+  ): Promise<InboundAttachment | null>;
 }
 
 export class FeishuApiError extends Error {
@@ -286,7 +293,12 @@ export class LarkFeishuApi implements FeishuApi {
           notes.push(`[超出附件上限] 仅处理前 ${MAX_ATTACHMENTS} 个附件`);
         }
         const text = [parsed.text, ...notes].filter(Boolean).join("\n");
-        await this.messageCallback?.({ ...base, text, ...(attachments.length ? { attachments } : {}) });
+        await this.messageCallback?.({
+          ...base,
+          text,
+          ...(attachments.length ? { attachments } : {}),
+          ...(parsed.resources.length ? { resources: parsed.resources } : {}),
+        });
       },
       "card.action.trigger": async (raw: unknown) => {
         const data = raw as Record<string, any>;
@@ -373,7 +385,7 @@ export class LarkFeishuApi implements FeishuApi {
   }
 
   /** 下载消息内图片/文件资源；超限或失败返回 null，调用侧降级为文本附注。 */
-  private async downloadResource(
+  async downloadResource(
     messageId: string,
     fileKey: string,
     type: "image" | "file",
