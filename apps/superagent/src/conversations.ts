@@ -10,7 +10,15 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { type HostEvent, isModelEnabled, type ModelRef, type QuestionAnswers } from "@spcode/shared";
+import {
+  applyRunSegmentEvent,
+  capRunSegments,
+  type HostEvent,
+  isModelEnabled,
+  type ModelRef,
+  type QuestionAnswers,
+  type RunProcessSegment,
+} from "@spcode/shared";
 import { getLogger } from "@spcode/shared/logger";
 import type {
   Artifact,
@@ -95,6 +103,10 @@ interface RunAccum {
   cancelled?: boolean;
   deltaBuffer: string;
   flushTimer?: NodeJS.Timeout;
+  /** 执行过程段流（双端共用 reducer 累积）：轮次结束持久化供 Web 回放 */
+  segments: RunProcessSegment[];
+  thinkingBuffer: string;
+  thinkingFlushTimer?: NodeJS.Timeout;
 }
 
 interface ChildEntry {
@@ -456,6 +468,8 @@ export class ConversationService {
       lastEventAt: now,
       usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUsd: 0, turns: 0 },
       deltaBuffer: "",
+      segments: [],
+      thinkingBuffer: "",
     });
     this.trace.emit({
       traceId: run.id,
@@ -622,9 +636,15 @@ export class ConversationService {
             accum.text = "";
             accum.error = undefined;
             accum.deltaBuffer = "";
+            accum.segments = [];
+            accum.thinkingBuffer = "";
             if (accum.flushTimer) {
               clearTimeout(accum.flushTimer);
               accum.flushTimer = undefined;
+            }
+            if (accum.thinkingFlushTimer) {
+              clearTimeout(accum.thinkingFlushTimer);
+              accum.thinkingFlushTimer = undefined;
             }
           }
         }
@@ -995,6 +1015,7 @@ export class ConversationService {
     const type = String(piEvent.type ?? "");
     const accum = runId ? this.accum.get(runId) : undefined;
     if (accum) accum.lastEventAt = this.now();
+    if (accum) applyRunSegmentEvent(accum.segments, piEvent);
 
     if (type === "message_update") {
       const ame = piEvent.assistantMessageEvent as { type?: string; delta?: string } | undefined;
@@ -1012,6 +1033,24 @@ export class ConversationService {
                 conversationId,
                 runId,
                 event: { type: "message_update", assistantMessageEvent: { type: "text_delta", delta } },
+              });
+            }
+          }, 120);
+        }
+      }
+      if (ame?.type === "thinking_delta" && ame.delta && accum) {
+        accum.thinkingBuffer += ame.delta;
+        if (!accum.thinkingFlushTimer && runId) {
+          accum.thinkingFlushTimer = setTimeout(() => {
+            accum.thinkingFlushTimer = undefined;
+            const delta = accum.thinkingBuffer;
+            accum.thinkingBuffer = "";
+            if (delta) {
+              this.emit({
+                type: "run.activity",
+                conversationId,
+                runId,
+                event: { type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta } },
               });
             }
           }, 120);
@@ -1246,9 +1285,36 @@ export class ConversationService {
     const conversation = this.store.getConversation(run.conversationId);
     if (!conversation) return;
     const accum = this.accum.get(runId);
-    if (accum?.flushTimer) {
-      clearTimeout(accum.flushTimer);
-      accum.flushTimer = undefined;
+    if (accum) {
+      // 收尾前补发未 flush 的尾 delta，避免 live 文本/思考缺尾巴
+      if (accum.flushTimer) {
+        clearTimeout(accum.flushTimer);
+        accum.flushTimer = undefined;
+      }
+      if (accum.deltaBuffer) {
+        const delta = accum.deltaBuffer;
+        accum.deltaBuffer = "";
+        this.emit({
+          type: "run.activity",
+          conversationId: run.conversationId,
+          runId,
+          event: { type: "message_update", assistantMessageEvent: { type: "text_delta", delta } },
+        });
+      }
+      if (accum.thinkingFlushTimer) {
+        clearTimeout(accum.thinkingFlushTimer);
+        accum.thinkingFlushTimer = undefined;
+      }
+      if (accum.thinkingBuffer) {
+        const delta = accum.thinkingBuffer;
+        accum.thinkingBuffer = "";
+        this.emit({
+          type: "run.activity",
+          conversationId: run.conversationId,
+          runId,
+          event: { type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta } },
+        });
+      }
     }
     const now = this.now();
     const finalStatus = accum?.cancelled ? "cancelled" : status;
@@ -1283,7 +1349,7 @@ export class ConversationService {
           createdAt: now,
         });
       }
-      if (accum && accum.toolCount > 0) {
+      if (accum && (accum.toolCount > 0 || accum.segments.length > 0)) {
         this.store.insertMessage({
           id: newId("msg"),
           conversationId: conversation.id,
@@ -1294,6 +1360,7 @@ export class ConversationService {
               toolCount: accum.toolCount,
               durationMs: now - accum.startedAt,
               summary: `${accum.toolCount} 次工具调用`,
+              segments: capRunSegments(accum.segments),
             },
           },
           origin: { channel: conversation.source === "web" ? "web" : "feishu" },

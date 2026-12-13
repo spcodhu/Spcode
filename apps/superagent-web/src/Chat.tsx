@@ -38,8 +38,9 @@ import {
   IconShareAlt,
   IconStop,
 } from "@arco-design/web-react/icon";
+import type { RunProcessSegment } from "@spcode/shared";
 import type { Confirmation, Message, TraceSpan } from "@spcode/shared/superagent";
-import { Markdown } from "@spcode/ui";
+import { Markdown, RunActivityTimeline } from "@spcode/ui";
 import { useEffect, useRef, useState } from "react";
 import { client } from "./api";
 import { type LiveRun, useStore } from "./store";
@@ -466,7 +467,13 @@ function ArtifactChips({ artifactIds }: { artifactIds: string[] }) {
   );
 }
 
-function MessageItem({ message }: { message: Message }) {
+function MessageItem({
+  message,
+  process,
+}: {
+  message: Message;
+  process?: { segments: RunProcessSegment[]; startedAt?: number };
+}) {
   const { theme } = useTheme();
   if (message.role === "user") {
     return (
@@ -523,7 +530,16 @@ function MessageItem({ message }: { message: Message }) {
     <div className="assistant-message" data-testid={`message-${message.id}`}>
       <span className="assistant-avatar">S</span>
       <div className="assistant-content">
-        <Markdown text={message.content.text ?? ""} themeBase={theme} />
+        {process?.segments.length ? (
+          <RunActivityTimeline
+            segments={process.segments}
+            active={false}
+            startedAt={process.startedAt}
+            themeBase={theme}
+          />
+        ) : (
+          <Markdown text={message.content.text ?? ""} themeBase={theme} />
+        )}
       </div>
     </div>
   );
@@ -533,41 +549,18 @@ function LiveActivity({ live }: { live: LiveRun }) {
   const { theme } = useTheme();
   return (
     <div className="live-activity" data-testid="live-activity">
-      {live.tools.length > 0 && (
-        <div className="live-tools">
-          {live.tools.map((tool) => (
-            <div key={tool.id} className="live-tool-row">
-              <span
-                className={
-                  tool.status === "running"
-                    ? "text-success"
-                    : tool.status === "error"
-                      ? "text-danger"
-                      : "text-text-tertiary"
-                }
-              >
-                {tool.status === "running" ? "●" : tool.status === "error" ? "✗" : "✓"}
-              </span>
-              <strong>{tool.name}</strong>
-              <span>{tool.summary}</span>
-            </div>
-          ))}
-        </div>
-      )}
+      <RunActivityTimeline
+        segments={live.segments}
+        active
+        progressSegment={live.segments[live.segments.length - 1]}
+        startedAt={live.startedAt}
+        themeBase={theme}
+      />
       {live.notices.map((notice) => (
         <div key={notice.id} className={`plugin-notice ${notice.level ?? "info"}`} data-testid="plugin-notice">
           {notice.text}
         </div>
       ))}
-      {live.text && (
-        <div className="assistant-message">
-          <span className="assistant-avatar">S</span>
-          <div className="assistant-content">
-            <Markdown text={live.text} themeBase={theme} />
-            <span className="animate-pulse">▍</span>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -797,7 +790,7 @@ function ConversationView() {
   const bottomRef = useRef<HTMLDivElement>(null);
   const messageCount = detail?.messages.length ?? 0;
   const liveText = Object.values(live)
-    .map((run) => run.text)
+    .map((run) => run.segments.flatMap((s) => (s.kind === "text" ? [s.text] : [])).join(""))
     .join("");
 
   useEffect(() => {
@@ -817,6 +810,17 @@ function ConversationView() {
   const conversation = detail.conversation;
   const activeLive = detail.activeRun ? live[detail.activeRun.id] : undefined;
   const latestRun = detail.runs[0];
+  // 历史轮次过程：activity.segments 与 assistant 正文按 runId 配对，复用桌面端时间线回放
+  const processByRun = new Map<string, { segments: RunProcessSegment[]; startedAt?: number }>();
+  for (const message of detail.messages) {
+    const segments = message.content.activity?.segments;
+    if (message.kind === "activity" && message.runId && segments?.length) {
+      processByRun.set(message.runId, {
+        segments,
+        startedAt: detail.runs.find((r) => r.id === message.runId)?.startedAt ?? undefined,
+      });
+    }
+  }
 
   const saveRepo = async () => {
     setSavingRepo(true);
@@ -902,9 +906,16 @@ function ConversationView() {
       <div className="messages-scroll">
         <div className="messages-content">
           {!detail.messages.length && !activeLive && <EmptyConversation />}
-          {detail.messages.map((message) => (
-            <MessageItem key={message.id} message={message} />
-          ))}
+          {detail.messages.map((message) => {
+            if (message.kind === "activity" && message.runId && processByRun.has(message.runId)) return null;
+            return (
+              <MessageItem
+                key={message.id}
+                message={message}
+                process={message.role === "assistant" && message.runId ? processByRun.get(message.runId) : undefined}
+              />
+            );
+          })}
           {activeLive && <LiveActivity live={activeLive} />}
           {detail.pendingConfirmations.map((confirmation) => (
             <ConfirmationCard key={confirmation.id} confirmation={confirmation} />

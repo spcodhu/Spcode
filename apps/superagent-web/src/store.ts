@@ -4,6 +4,7 @@
  */
 
 import { Message } from "@arco-design/web-react";
+import { applyRunSegmentEvent, type RunProcessSegment } from "@spcode/shared";
 import type { AccountUserWire, ControlHealth, ConversationDetail, ModelInfoWire } from "@spcode/shared/control-client";
 import { ControlApiError } from "@spcode/shared/control-client";
 import type { Confirmation, ConversationSummary, SuperAgentEvent } from "@spcode/shared/superagent";
@@ -12,16 +13,9 @@ import { create } from "zustand";
 import { client } from "./api";
 import { clearCache, invalidateCache, SETTINGS_KEYS } from "./settings-cache";
 
-export interface LiveTool {
-  id: string;
-  name: string;
-  summary: string;
-  status: "running" | "done" | "error";
-}
-
 export interface LiveRun {
-  text: string;
-  tools: LiveTool[];
+  /** 与桌面端同款时间线段流（共享 reducer 累积） */
+  segments: RunProcessSegment[];
   notices: Array<{ id: string; text: string; level?: string }>;
   startedAt: number;
 }
@@ -63,16 +57,6 @@ interface StoreState {
   showToast: (message: string) => void;
   openTrace: (runId: string | null) => void;
   applyEvent: (event: SuperAgentEvent | { type: "control.hello" }) => void;
-}
-
-function summarizeArgs(args: unknown): string {
-  if (!args || typeof args !== "object") return "";
-  const record = args as Record<string, unknown>;
-  if (typeof record.command === "string") return record.command.slice(0, 120);
-  if (typeof record.path === "string") return record.path;
-  if (typeof record.query === "string") return record.query;
-  if (typeof record.url === "string") return record.url;
-  return JSON.stringify(record).slice(0, 120);
 }
 
 let refreshQueued = false;
@@ -316,13 +300,11 @@ export const useStore = create<StoreState>((set, get) => ({
       }
       case "run.activity": {
         const live = { ...state.live };
-        const run = live[event.runId] ?? { text: "", tools: [], notices: [], startedAt: Date.now() };
+        const run = live[event.runId] ?? { segments: [], notices: [], startedAt: Date.now() };
         const piEvent = event.event as Record<string, unknown>;
         const type = String(piEvent.type ?? "");
-        if (type === "message_update") {
-          const ame = piEvent.assistantMessageEvent as { type?: string; delta?: string } | undefined;
-          if (ame?.type === "text_delta" && ame.delta) run.text += ame.delta;
-        } else if (type === "plugin.notify") {
+        applyRunSegmentEvent(run.segments, piEvent);
+        if (type === "plugin.notify") {
           run.notices = [
             ...run.notices,
             {
@@ -341,22 +323,6 @@ export const useStore = create<StoreState>((set, get) => ({
             ...run.notices,
             { id: `widget-${run.notices.length}`, text: piEvent.lines.join("\n"), level: "info" },
           ];
-        } else if (type === "tool_execution_start") {
-          run.tools = [
-            ...run.tools,
-            {
-              id: String(piEvent.toolCallId ?? run.tools.length),
-              name: String(piEvent.toolName ?? "tool"),
-              summary: summarizeArgs(piEvent.args),
-              status: "running",
-            },
-          ];
-        } else if (type === "tool_execution_end") {
-          run.tools = run.tools.map((tool) =>
-            tool.id === String(piEvent.toolCallId ?? "")
-              ? { ...tool, status: piEvent.isError ? "error" : "done" }
-              : tool,
-          );
         }
         live[event.runId] = run;
         set({ live });

@@ -190,8 +190,17 @@ test("对话 → 外向确认 → 批准 → 流式回复与产物下载", async
   const confirmation = page.locator("[data-testid^='confirmation-']");
   await expect(confirmation).toBeVisible();
   await expect(confirmation).toContainText("git push origin main");
+  // 实时执行过程：桌面端同款时间线（运行中可见）
+  await expect(page.getByTestId("live-activity")).toBeVisible();
   await page.getByTestId("approve-button").click();
   await expect(page.locator("[data-testid^='message-']").filter({ hasText: "好的，已完成。" }).first()).toBeVisible();
+  // 历史回放：执行过程折叠时间线保留工具步骤，展开可见输入/输出
+  const process = page.locator("[data-testid='run-process']").last();
+  await expect(process).toBeVisible();
+  await expect(process.locator("[data-testid='run-tool-count']")).toContainText("1");
+  const step = page.locator("[data-testid='run-tool-step']").last();
+  await step.locator("button").first().click();
+  await expect(page.locator("[data-testid='run-step-detail']").last()).toContainText("echo hi");
   const artifact = page.locator("[data-testid^='artifact-']");
   await expect(artifact).toBeVisible();
   await expect(artifact).toContainText("report.md");

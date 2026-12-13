@@ -705,6 +705,43 @@ describe("时效压缩", () => {
     store.close();
   });
 
+  it("轮次过程 segments 持久化且 thinking_delta 聚合转发", async () => {
+    const runner = new FakeSessionRunner();
+    const { service, store, events } = makeService({ runner });
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, {
+      events: [
+        { type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "思考中" } },
+        { type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "echo hi" } },
+        {
+          type: "tool_execution_end",
+          toolCallId: "t1",
+          toolName: "bash",
+          result: { content: [{ type: "text", text: "hi" }] },
+          isError: false,
+        },
+      ],
+      finalText: "完成",
+    });
+    const { run } = service.sendMessage(conversation.id, { text: "跑一下" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    const activity = store.listMessages(conversation.id).find((m) => m.kind === "activity");
+    const segments = activity?.content.activity?.segments;
+    expect(segments?.length).toBeGreaterThan(0);
+    expect(segments!.some((s) => s.kind === "thinking" && s.done)).toBe(true);
+    expect(segments!.some((s) => s.kind === "tools")).toBe(true);
+    expect(segments!.at(-1)?.kind).toBe("text");
+    expect(
+      events.some(
+        (e) =>
+          e.type === "run.activity" &&
+          (e.event as { assistantMessageEvent?: { type?: string } }).assistantMessageEvent?.type === "thinking_delta",
+      ),
+    ).toBe(true);
+    await service.dispose();
+    store.close();
+  });
+
   it("runtime 侧结清过期 pending 确认并通知 IM hook", async () => {
     const { service, store, runner, confirmationsCreated, confirmationsResolved } = makeService();
     const conversation = service.createConversation({});

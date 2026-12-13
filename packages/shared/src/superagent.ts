@@ -78,7 +78,13 @@ export interface MessageContent {
   /** kind=artifact 时关联的产物 */
   artifactIds?: string[];
   /** kind=activity 时的轮次执行摘要（历史水合用；实时活动走 WSS） */
-  activity?: { toolCount: number; durationMs: number; summary: string };
+  activity?: {
+    toolCount: number;
+    durationMs: number;
+    summary: string;
+    /** 执行过程段流（工具/思考/正文）：Web 复用桌面端 RunActivityTimeline 回放；旧数据缺省走 legacy 渲染 */
+    segments?: import("./run-segments.js").RunProcessSegment[];
+  };
 }
 
 export interface MessageOrigin {

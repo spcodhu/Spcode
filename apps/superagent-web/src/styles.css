@@ -1,4 +1,12 @@
 @import "tailwindcss";
+@import "@spcode/ui/markdown.css";
+
+/* Tailwind 不扫 node_modules：共享 UI 包与 streamdown 内部工具类需显式 @source（与桌面端同口径） */
+@source "../../../packages/ui/src";
+@source "../../../packages/ui/node_modules/streamdown/dist/*.js";
+@source "../../../packages/ui/node_modules/@streamdown/code/dist/*.js";
+@source "../../../packages/ui/node_modules/@streamdown/math/dist/*.js";
+@source "../../../packages/ui/node_modules/@streamdown/mermaid/dist/*.js";
 
 @theme {
   --color-bg-root: #f7f7f5;
@@ -144,6 +152,20 @@ code,
 pre,
 .mono {
   font-family: var(--mono-font);
+}
+
+/* 与桌面一致的折叠动画：grid 行高 0fr↔1fr 过渡，任意内容高度平滑 */
+.collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.25s ease;
+}
+.collapse-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+.collapse-inner {
+  overflow: hidden;
+  min-height: 0;
 }
 
 button:not(:disabled) {
