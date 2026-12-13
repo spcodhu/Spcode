@@ -112,6 +112,13 @@ async function makeHarness(
   };
 }
 
+/** 测试专用：缩短 unknown 对账宽限期（生产默认 30s）。 */
+function setReconcileGrace(h: { gateway: ImGateway }, graceMs: number): void {
+  const dispatcher = (h.gateway as unknown as { dispatcher: { options: { reconcileGraceMs?: number } } | null })
+    .dispatcher;
+  dispatcher!.options.reconcileGraceMs = graceMs;
+}
+
 describe("group flow", () => {
   it("authorized @ creates conversation, ack then result, full trace", async () => {
     const h = await makeHarness();
@@ -284,8 +291,128 @@ describe("confirmation and question via IM", () => {
   });
 });
 
+describe("confirmation reliability", () => {
+  it("确认卡发送超时：点击回填 imMessageId 并完成裁决与终态更新", async () => {
+    const h = await makeHarness();
+    const conversation = h.service.createConversation({}, { source: "feishu_group", sourceKey: "oc_ok" });
+    h.runner.scripts.set(conversation.id, { permissionRequest: { requestId: "req_to" }, finalText: "推送完成" });
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 推送代码" }));
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "reply"));
+    h.fake.timeoutNextSend = true;
+    await h.waitFor(() => h.store.pendingConfirmations(conversation.id).length === 1);
+    const confirmation = h.store.pendingConfirmations(conversation.id)[0]!;
+    await h.waitFor(() =>
+      h.fake.messages.some((m) => m.kind === "replyCard" && JSON.stringify(m.content).includes("等待确认")),
+    );
+    // 卡已送达但响应丢失：imMessageId 未回填
+    expect(h.store.getConfirmation(confirmation.id)?.imMessageId).toBeNull();
+    const cardMessage = h.fake.messages.find(
+      (m) => m.kind === "replyCard" && JSON.stringify(m.content).includes("等待确认"),
+    )!;
+    h.fake.history["oc_ok"] = [
+      {
+        messageId: cardMessage.messageId,
+        chatId: "oc_ok",
+        operatorOpenId: "ou_bot",
+        fromBot: true,
+        messageType: "interactive",
+        text: "",
+        rawContent: JSON.stringify(cardMessage.content),
+        edited: false,
+        mentions: [],
+        createTime: Date.now(),
+      },
+    ];
+    await h.fake.emitCard({
+      eventId: "card_to",
+      operatorOpenId: "ou_alice",
+      chatId: "oc_ok",
+      messageId: cardMessage.messageId,
+      value: { action: "confirmation.decide", confirmationId: confirmation.id, approved: "true" },
+    });
+    await h.waitFor(() => h.store.getConfirmation(confirmation.id)?.status === "approved");
+    expect(h.store.getConfirmation(confirmation.id)?.imMessageId).toBe(cardMessage.messageId);
+    // unknown 对账命中 → 解堵 → 终态更新与结果卡顺次送达
+    setReconcileGrace(h, 0);
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "update" && m.target === cardMessage.messageId));
+    await h.waitFor(() =>
+      h.fake.messages.some((m) => m.kind === "replyCard" && JSON.stringify(m.content).includes("推送完成")),
+    );
+    expect(h.runner.records[0]?.permissionReplies).toEqual([{ requestId: "req_to", approved: true }]);
+    await h.waitFor(() => h.store.outboxBacklog() === 0);
+    await h.cleanup();
+  });
+
+  it("终态更新超时：unknown 幂等重试补绿卡片", async () => {
+    const h = await makeHarness();
+    const conversation = h.service.createConversation({}, { source: "feishu_group", sourceKey: "oc_ok" });
+    h.runner.scripts.set(conversation.id, { permissionRequest: { requestId: "req_upd" }, finalText: "推送完成" });
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 推送代码" }));
+    await h.waitFor(() => h.store.pendingConfirmations(conversation.id).length === 1);
+    const confirmation = h.store.pendingConfirmations(conversation.id)[0]!;
+    await h.waitFor(() => h.store.getConfirmation(confirmation.id)?.imMessageId !== null);
+    const cardMessage = h.fake.messages.find(
+      (m) => m.kind === "replyCard" && JSON.stringify(m.content).includes("等待确认"),
+    )!;
+    h.fake.timeoutNextSend = true;
+    await h.fake.emitCard({
+      eventId: "card_upd",
+      operatorOpenId: "ou_alice",
+      chatId: "oc_ok",
+      messageId: cardMessage.messageId,
+      value: { action: "confirmation.decide", confirmationId: confirmation.id, approved: "true" },
+    });
+    await h.waitFor(() => h.store.listOutboxByStatus("unknown").length === 1);
+    setReconcileGrace(h, 0);
+    await h.waitFor(() => h.store.listOutboxByStatus("unknown").length === 0);
+    await h.waitFor(() =>
+      h.fake.messages.some((m) => m.kind === "replyCard" && JSON.stringify(m.content).includes("推送完成")),
+    );
+    expect(
+      h.fake.messages.filter((m) => m.kind === "update" && m.target === cardMessage.messageId).length,
+    ).toBeGreaterThanOrEqual(2);
+    await h.cleanup();
+  });
+
+  it("残留橙卡点击自愈：补发终态卡且不重复裁决", async () => {
+    const h = await makeHarness();
+    const conversation = h.service.createConversation({}, { source: "feishu_group", sourceKey: "oc_ok" });
+    h.runner.scripts.set(conversation.id, { permissionRequest: { requestId: "req_stale" }, finalText: "推送完成" });
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 推送代码" }));
+    await h.waitFor(() => h.store.pendingConfirmations(conversation.id).length === 1);
+    const confirmation = h.store.pendingConfirmations(conversation.id)[0]!;
+    await h.waitFor(() => h.store.getConfirmation(confirmation.id)?.imMessageId !== null);
+    const cardMessage = h.fake.messages.find(
+      (m) => m.kind === "replyCard" && JSON.stringify(m.content).includes("等待确认"),
+    )!;
+    // 终态更新非重试错误 → failed，卡片残留橙态
+    h.fake.error = new FeishuApiError("update not allowed", {});
+    await h.fake.emitCard({
+      eventId: "card_ok",
+      operatorOpenId: "ou_alice",
+      chatId: "oc_ok",
+      messageId: cardMessage.messageId,
+      value: { action: "confirmation.decide", confirmationId: confirmation.id, approved: "true" },
+    });
+    await h.waitFor(() => h.store.getConfirmation(confirmation.id)?.status === "approved");
+    await h.waitFor(() => h.store.listOutboxByStatus("failed").length >= 1);
+    h.fake.error = null;
+    const repliesBefore = h.runner.records[0]?.permissionReplies.length ?? 0;
+    await h.fake.emitCard({
+      eventId: "card_stale",
+      operatorOpenId: "ou_alice",
+      chatId: "oc_ok",
+      messageId: cardMessage.messageId,
+      value: { action: "confirmation.decide", confirmationId: confirmation.id, approved: "true" },
+    });
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "update" && m.target === cardMessage.messageId));
+    expect(h.runner.records[0]?.permissionReplies.length).toBe(repliesBefore);
+    await h.cleanup();
+  });
+});
+
 describe("reliability", () => {
-  it("restart recovers sending to unknown without resend", async () => {
+  it("restart recovers sending to unknown; reconcile only after grace", async () => {
     const h = await makeHarness();
     const conversation = h.service.createConversation({}, { source: "feishu_group", sourceKey: "oc_ok" });
     h.store.insertOutbox({
@@ -298,13 +425,18 @@ describe("reliability", () => {
       nextRunAt: 0,
       externalMessageId: null,
       lastError: null,
-      createdAt: 1000,
+      createdAt: Date.now(),
     });
     await h.gateway.stop();
     await h.gateway.start();
     expect(h.store.getOutbox("ob_legacy")?.status).toBe("unknown");
+    // 宽限期内不盲目重发
     await new Promise((r) => setTimeout(r, 100));
     expect(h.fake.messages.filter((m) => JSON.stringify(m.content).includes("遗留"))).toHaveLength(0);
+    // 宽限后对账：历史为空 → bounded 重发，不再永久阻塞
+    setReconcileGrace(h, 0);
+    await h.waitFor(() => h.fake.messages.some((m) => JSON.stringify(m.content).includes("遗留")));
+    expect(h.store.getOutbox("ob_legacy")?.status).toBe("sent");
     await h.cleanup();
   });
 

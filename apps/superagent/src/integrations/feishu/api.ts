@@ -64,6 +64,8 @@ export interface FeishuHistoryMessage {
   /** 图片/文件资源清单（归一化不下载，由网关按需下载落盘） */
   resources?: InboundResource[];
   unsupportedType?: string;
+  /** 原始 body.content（interactive 卡等无法解析为文本时供 outbox 对账匹配） */
+  rawContent?: string;
   /** 毫秒级时间戳 */
   createTime?: number;
   updateTime?: number;
@@ -126,6 +128,7 @@ export function normalizeFeishuHistoryMessage(
     operatorOpenId,
     fromBot,
     messageType,
+    ...(item.body?.content ? { rawContent: String(item.body.content) } : {}),
     createTime,
     updateTime,
     edited,

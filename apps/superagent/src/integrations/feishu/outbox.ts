@@ -34,6 +34,8 @@ export function fallbackAcceptedText(queued: boolean): string {
 export interface OutboxOptions {
   timeoutMs?: number;
   pollMs?: number;
+  /** unknown 记录对账宽限期：超时投递可能已送达，宽限后对账/重试，不永久阻塞保序队列 */
+  reconcileGraceMs?: number;
   trace?: TraceRecorder;
   /** 发送后回调（测试故障注入） */
   afterSend?: () => void;
@@ -67,7 +69,7 @@ export class OutboxDispatcher {
   async dispatchOne(): Promise<boolean> {
     if (this.running || this.stopping) return false;
     const record = this.store.claimOutbox(Date.now());
-    if (!record) return false;
+    if (!record) return this.reconcileUnknown();
     this.running = true;
     const traceId = typeof record.payload.traceId === "string" ? record.payload.traceId : `ob_${record.id}`;
     const span = this.options.trace?.startSpan({
@@ -126,6 +128,97 @@ export class OutboxDispatcher {
     } finally {
       this.running = false;
     }
+  }
+
+  /** unknown 对账：幂等终态更新直接重试；其余按历史消息对账 sent/bounded 重发/failed，绝不永久阻塞保序队列。 */
+  async reconcileUnknown(): Promise<boolean> {
+    if (this.running || this.stopping) return false;
+    const now = Date.now();
+    const record = this.store.listUnknownOutbox(now - (this.options.reconcileGraceMs ?? 30_000), 1)[0];
+    if (!record) return false;
+    this.running = true;
+    const traceId = typeof record.payload.traceId === "string" ? record.payload.traceId : `ob_${record.id}`;
+    const span = this.options.trace?.startSpan({
+      traceId,
+      stage: "outbox.reconcile",
+      event: "start",
+      conversationId: record.conversationId,
+      data: { outboxId: record.id, kind: record.kind, attempts: record.attempts },
+    });
+    try {
+      // 卡片更新是幂等 patch：无需对账，直接退避重试
+      if (record.kind === "notice" && typeof record.payload.updateMessageId === "string" && record.payload.card) {
+        if (record.attempts < 8) {
+          // 幂等 patch 重试无需长退避：1s 起步，限流时随 attempts 递增
+          const backoff = Math.min(record.attempts * 1_000, 30_000);
+          this.store.updateOutbox(record.id, { status: "pending", nextRunAt: now + backoff });
+          span?.end("retry", { backoffMs: backoff });
+        } else {
+          this.store.updateOutbox(record.id, { status: "failed", lastError: "终态更新重试耗尽" });
+          span?.end("failed", {}, "error");
+        }
+        return true;
+      }
+      const delivered = await this.findDeliveredMessage(record);
+      if (delivered) {
+        this.store.updateOutbox(record.id, { status: "sent", externalMessageId: delivered });
+        if (record.kind === "confirmation" || record.kind === "question") {
+          const confirmationId = record.payload.confirmationId;
+          if (typeof confirmationId === "string") {
+            this.store.updateConfirmation(confirmationId, { imMessageId: delivered });
+          }
+        }
+        span?.end("matched", { externalMessageId: delivered });
+        return true;
+      }
+      // 对账未命中（或历史接口不可用）：bounded 重发，避免永久静默
+      const resendBudget = record.kind === "confirmation" || record.kind === "question" ? 3 : 2;
+      if (record.attempts < resendBudget) {
+        this.store.updateOutbox(record.id, { status: "pending", nextRunAt: now });
+        span?.end("resend", { attempts: record.attempts });
+      } else {
+        this.store.updateOutbox(record.id, { status: "failed", lastError: "对账未命中且重发预算耗尽" });
+        span?.end("failed", {}, "error");
+      }
+      return true;
+    } finally {
+      this.running = false;
+    }
+  }
+
+  /** 对账 unknown 记录是否实际已送达：确认/提问卡按 rawContent 的 confirmationId 匹配，文本精确匹配、结果卡前缀匹配。 */
+  private async findDeliveredMessage(record: OutboxRecord): Promise<string | null> {
+    if (!this.api.listMessages) return null;
+    const payload = record.payload;
+    const chatId = String(payload.chatId ?? record.conversationId);
+    try {
+      const history = await this.api.listMessages(chatId, { startTime: record.createdAt - 60_000, maxItems: 100 });
+      for (const item of history) {
+        if (!item.fromBot) continue;
+        if (record.kind === "confirmation" || record.kind === "question") {
+          const confirmationId = payload.confirmationId;
+          if (
+            typeof confirmationId === "string" &&
+            (item.rawContent ?? "").includes(`"confirmationId":"${confirmationId}"`)
+          ) {
+            return item.messageId;
+          }
+          continue;
+        }
+        const text = String(payload.text ?? "");
+        if (!text) continue;
+        if (record.kind === "result") {
+          // 卡片 content 是 JSON 字符串：换行等被转义，用转义后的前缀匹配
+          const needle = JSON.stringify(text.slice(0, 200)).slice(1, -1);
+          if ((item.rawContent ?? "").includes(needle)) return item.messageId;
+          continue;
+        }
+        if (item.text === text) return item.messageId;
+      }
+    } catch {
+      // 历史接口不可用/权限缺失：降级 bounded 重发
+    }
+    return null;
   }
 
   private async send(record: OutboxRecord): Promise<string> {

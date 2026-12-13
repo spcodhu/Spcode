@@ -591,9 +591,35 @@ export class ImGateway {
     if (!confirmationId) return;
     if (value.action !== "confirmation.decide" && value.action !== "question.answer") return;
     const confirmation = this.deps.store.getConfirmation(confirmationId);
-    if (confirmation?.status !== "pending") return;
-    const conversation = this.deps.store.getConversation(confirmation.conversationId);
-    if (!conversation) return;
+    const conversation = confirmation ? this.deps.store.getConversation(confirmation.conversationId) : null;
+    if (!confirmation || !conversation) {
+      this.deps.trace.emit({
+        traceId: `card_${action.eventId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 100)}`,
+        stage: "im.card",
+        event: "ignored",
+        level: "warn",
+        data: { confirmationId, reason: !confirmation ? "missing_confirmation" : "missing_conversation" },
+      });
+      return;
+    }
+    // 回调携带被点卡片的 message id：发送超时丢 imMessageId 时在此回填，终态更新不再被跳过
+    if (!confirmation.imMessageId && action.messageId) {
+      this.deps.store.updateConfirmation(confirmationId, { imMessageId: action.messageId });
+      confirmation.imMessageId = action.messageId;
+    }
+    if (confirmation.status !== "pending") {
+      // 残留卡自愈：已裁决/过期但卡片未更新（如此前终态更新投递失败）→ 幂等补发终态卡，不重复裁决
+      this.deps.trace.emit({
+        traceId: confirmation.runId,
+        stage: "im.card",
+        event: "stale_healed",
+        conversationId: conversation.id,
+        runId: confirmation.runId,
+        data: { confirmationId, status: confirmation.status, operatorOpenId: action.operatorOpenId },
+      });
+      this.updateConfirmationCard(confirmation, conversation);
+      return;
+    }
     const config = this.deps.config();
     const chatId = conversation.sourceKey.split(":")[0]!;
     const authorized =

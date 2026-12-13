@@ -258,6 +258,23 @@ describe("outbox", () => {
     store.close();
   });
 
+  it("unknown 宽限后可领取对账，终态化后解堵后续记录", () => {
+    const store = makeStore("outbox-unknown");
+    store.insertConversation(conversation());
+    store.insertOutbox(outbox("ob_1", 1000));
+    store.insertOutbox(outbox("ob_2", 2000));
+    store.claimOutbox(5000);
+    store.updateOutbox("ob_1", { status: "unknown" });
+    // 宽限期内不领取
+    expect(store.listUnknownOutbox(5000 - 30_000)).toHaveLength(0);
+    expect(store.listUnknownOutbox(1000)).toHaveLength(1);
+    // unknown 仍保序阻塞；对账终态化后解堵
+    expect(store.claimOutbox(5000)).toBeNull();
+    store.updateOutbox("ob_1", { status: "sent", externalMessageId: "om_1" });
+    expect(store.claimOutbox(5000)?.id).toBe("ob_2");
+    store.close();
+  });
+
   it("respects nextRunAt backoff", () => {
     const store = makeStore("outbox-backoff");
     store.insertConversation(conversation());

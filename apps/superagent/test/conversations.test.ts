@@ -33,6 +33,7 @@ function makeService(
   const runner = options.runner ?? new FakeSessionRunner();
   const config = { ...DEFAULT_SUPERAGENT_CONFIG, ...options.config };
   const confirmationsCreated: string[] = [];
+  const confirmationsResolved: Array<{ id: string; status: string }> = [];
   const runsFinished: Array<{ runId: string; status: string; text: string; artifactCount: number }> = [];
   const service = new ConversationService({
     store,
@@ -43,6 +44,8 @@ function makeService(
     emit: (event) => events.push(event),
     hooks: {
       onConfirmationCreated: (confirmation) => confirmationsCreated.push(confirmation.id),
+      onConfirmationResolved: (confirmation) =>
+        confirmationsResolved.push({ id: confirmation.id, status: confirmation.status }),
       onRunFinished: (run, _conv, outcome) =>
         runsFinished.push({
           runId: run.id,
@@ -56,7 +59,7 @@ function makeService(
     questionTtlMs: options.questionTtlMs,
     listAvailableModels: options.listAvailableModels,
   });
-  return { service, store, trace, events, runner, dataDir, confirmationsCreated, runsFinished };
+  return { service, store, trace, events, runner, dataDir, confirmationsCreated, confirmationsResolved, runsFinished };
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
@@ -698,6 +701,37 @@ describe("时效压缩", () => {
     );
     await waitFor(() => store.getRun(second.run.id)?.status === "completed");
     expect(runner.records[0]!.prompts[1]!.text).toContain("[时间断点]");
+    await service.dispose();
+    store.close();
+  });
+
+  it("runtime 侧结清过期 pending 确认并通知 IM hook", async () => {
+    const { service, store, runner, confirmationsCreated, confirmationsResolved } = makeService();
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, {
+      permissionRequest: { requestId: "req_rt" },
+      runtimeSettlesPermission: true,
+      finalText: "收尾",
+    });
+    const { run } = service.sendMessage(conversation.id, { text: "推送" }, { channel: "web" });
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    const confirmationId = confirmationsCreated[0]!;
+    expect(store.getConfirmation(confirmationId)?.status).toBe("expired");
+    expect(confirmationsResolved).toContainEqual({ id: confirmationId, status: "expired" });
+    await service.dispose();
+    store.close();
+  });
+
+  it("stopConversation 过期 pending 确认并通知 IM hook", async () => {
+    const { service, store, runner, confirmationsCreated, confirmationsResolved } = makeService();
+    const conversation = service.createConversation({});
+    runner.scripts.set(conversation.id, { permissionRequest: { requestId: "req_stop" }, finalText: "完成" });
+    service.sendMessage(conversation.id, { text: "推送" }, { channel: "web" });
+    await waitFor(() => store.pendingConfirmations(conversation.id).length === 1);
+    service.stopConversation(conversation.id);
+    const confirmationId = confirmationsCreated[0]!;
+    expect(store.getConfirmation(confirmationId)?.status).toBe("expired");
+    expect(confirmationsResolved).toContainEqual({ id: confirmationId, status: "expired" });
     await service.dispose();
     store.close();
   });

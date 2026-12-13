@@ -8,12 +8,15 @@ import type {
   FeishuInboundMessage,
   InboundAttachment,
 } from "./api.js";
+import { FeishuApiError } from "./api.js";
 
 /** 可控 Fake：只替代飞书网络，不替代 Gate、Outbox、Worker 或 Git。 */
 export class FakeFeishu implements FeishuApi {
   readonly messages: Array<{ kind: string; target: string; content: unknown; messageId: string }> = [];
   error: Error | null = null;
   hang = false;
+  /** 一次性故障注入：下一次发送/更新已记录送达但抛超时错误（模拟响应丢失→outbox unknown）。 */
+  timeoutNextSend = false;
   /** 历史消息 fixture：chatId → 消息列表（按 createTime 升序）；测试可直接赋值。 */
   history: Record<string, FeishuHistoryMessage[]> = {};
   /** 资源下载 fixture：`messageId:fileKey` → 附件（null 模拟失败）；未配置返回 null。 */
@@ -57,6 +60,7 @@ export class FakeFeishu implements FeishuApi {
   }
   async updateCard(messageId: string, card: Record<string, unknown>): Promise<void> {
     this.messages.push({ kind: "update", target: messageId, content: card, messageId });
+    this.throwIfTimeoutInjected();
   }
   async listChats(): Promise<FeishuChatOption[]> {
     if (this.error) throw this.error;
@@ -100,11 +104,19 @@ export class FakeFeishu implements FeishuApi {
     return this.resourceDownloads[key] ?? null;
   }
 
+  private throwIfTimeoutInjected(): void {
+    if (this.timeoutNextSend) {
+      this.timeoutNextSend = false;
+      throw new FeishuApiError("飞书发送超时", { timeout: true });
+    }
+  }
+
   private async record(kind: string, target: string, content: unknown): Promise<string> {
     if (this.error) throw this.error;
     if (this.hang) return new Promise(() => {});
     const messageId = `om_${this.messages.length + 1}`;
     this.messages.push({ kind, target, content, messageId });
+    this.throwIfTimeoutInjected();
     return messageId;
   }
 }

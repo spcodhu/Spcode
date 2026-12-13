@@ -71,6 +71,17 @@ describe("normalizeFeishuHistoryMessage", () => {
     expect(message?.resources).toEqual([{ key: "img_v3_x", type: "image", kind: "image" }]);
   });
 
+  it("rawContent 透传原始 body.content（interactive 卡对账依赖）", () => {
+    const cardContent = JSON.stringify({ header: { title: { content: "等待确认" } }, elements: [] });
+    const message = normalizeFeishuHistoryMessage(
+      rawItem({ msg_type: "interactive", body: { content: cardContent } }),
+      "oc_group",
+      BOT,
+    );
+    expect(message?.unsupportedType).toBe("interactive");
+    expect(message?.rawContent).toBe(cardContent);
+  });
+
   it("不支持类型标记 unsupportedType", () => {
     const message = normalizeFeishuHistoryMessage(
       rawItem({ msg_type: "sticker", body: { content: JSON.stringify({}) } }),

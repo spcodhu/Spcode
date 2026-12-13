@@ -331,6 +331,9 @@ export class ConversationService {
           status: "expired",
           decidedBy: null,
         });
+        const expired = this.store.getConfirmation(confirmation.id);
+        const conv = this.store.getConversation(id);
+        if (expired && conv) this.deps.hooks?.onConfirmationResolved?.(expired, conv);
       }
       this.trace.emit({ traceId: run.id, stage: "run.end", event: "cancelled", conversationId: id, runId: run.id });
       this.emit({ type: "run.updated", conversationId: id, run: this.store.getRun(run.id)! });
@@ -962,6 +965,9 @@ export class ConversationService {
             status: "expired",
             decidedBy: null,
           });
+          const expired = this.store.getConfirmation(confirmation.id);
+          const conv = this.store.getConversation(conversationId);
+          if (expired && conv) this.deps.hooks?.onConfirmationResolved?.(expired, conv);
         }
         break;
       }
@@ -1169,7 +1175,8 @@ export class ConversationService {
       status: next.status,
       decidedBy: next.decidedBy,
     });
-    this.replyToRuntime(next, decision.approved, decision.answers ?? {});
+    // 边界点击（now≥expiresAt）记录为 expired 时不得回传 approved
+    this.replyToRuntime(next, next.status === "approved", decision.answers ?? {});
     const conversation = this.store.getConversation(next.conversationId);
     if (conversation) this.deps.hooks?.onConfirmationResolved?.(next, conversation);
     return next;

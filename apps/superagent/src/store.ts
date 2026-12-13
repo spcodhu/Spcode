@@ -900,6 +900,14 @@ export class SuperAgentStore {
     return rows.map((row) => this.outboxFromRow(row));
   }
 
+  /** unknown 对账领取：超过宽限期仍结果未知的记录（幂等重试/历史对账/终态化，避免永久保序阻塞）。 */
+  listUnknownOutbox(before: number, limit = 1): OutboxRecord[] {
+    const rows = this.db
+      .prepare("SELECT * FROM outbox WHERE status = 'unknown' AND created_at <= ? ORDER BY created_at ASC LIMIT ?")
+      .all(before, Math.min(Math.max(limit, 1), 20)) as Row[];
+    return rows.map((row) => this.outboxFromRow(row));
+  }
+
   // -------------------------------------------------------------------------
   // im events（去重 + 未授权观测）
   // -------------------------------------------------------------------------

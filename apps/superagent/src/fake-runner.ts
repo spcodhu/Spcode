@@ -19,6 +19,8 @@ export interface FakeScript {
   events?: Array<Record<string, unknown>>;
   finalText?: string;
   permissionRequest?: { requestId: string; toolName?: string; risk?: string; args?: unknown };
+  /** 模拟 runtime 侧结清（超时/abort）：发 permission.request 后立即 permission.resolved，不等控制面裁决 */
+  runtimeSettlesPermission?: boolean;
   questionRequest?: { requestId: string; questions: Array<{ id: string; question: string; options?: string[] }> };
   failPrompt?: string;
   /** 按 provider/modelId 指定首次 prompt 失败（驱动运行期回退链）；setModel 后键变化即恢复 */
@@ -133,7 +135,19 @@ export class FakeSessionRunner implements SessionRunner {
               risk: (request.risk ?? "outward") as "outward",
             },
           } as HostEvent);
-          const approved = await decision;
+          let approved: boolean;
+          if (script.runtimeSettlesPermission) {
+            pendingPermission = null;
+            approved = false;
+            emit({
+              type: "permission.resolved",
+              requestId: request.requestId,
+              approved: false,
+              by: "local",
+            } as HostEvent);
+          } else {
+            approved = await decision;
+          }
           emitPi({ type: "permission_resolved", requestId: request.requestId, approved });
         }
         if (script.questionRequest) {
