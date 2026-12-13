@@ -70,8 +70,62 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3000): Promise<void
   }
 }
 
-describe("上下文附件直送", () => {
+describe("vision 降级说明与上下文附件直送", () => {
   const png = { name: "img.png", mimeType: "image/png", data: Buffer.from("png").toString("base64") };
+
+  it("有图且当前模型非视觉：prompt 带降级说明且 trace warn，不切换模型", async () => {
+    const { service, store, runner, trace } = makeService({
+      config: { defaultModel: { provider: "fake", modelId: "fake-model" } },
+      listAvailableModels: async () => [
+        { provider: "fake", modelId: "fake-model", vision: false },
+        { provider: "fake", modelId: "vl", vision: true },
+      ],
+    });
+    const conversation = service.createConversation({});
+    const { run } = service.sendMessage(
+      conversation.id,
+      { text: "看图", attachments: [png] },
+      { channel: "web", accountId: "u" },
+    );
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    const prompt = runner.records[0]!.prompts[0]!;
+    expect(prompt.images).toHaveLength(1);
+    expect(prompt.text).toContain("[视觉说明]");
+    expect(runner.records[0]!.modelChanges).toHaveLength(0);
+    expect(trace.read(run.id).some((span) => span.stage === "model.vision")).toBe(true);
+    await service.dispose();
+    store.close();
+  });
+
+  it("有图且当前模型视觉：无降级说明", async () => {
+    const { service, store, runner } = makeService({
+      config: { defaultModel: { provider: "fake", modelId: "fake-model" } },
+      listAvailableModels: async () => [{ provider: "fake", modelId: "fake-model", vision: true }],
+    });
+    const conversation = service.createConversation({});
+    const { run } = service.sendMessage(
+      conversation.id,
+      { text: "看图", attachments: [png] },
+      { channel: "web", accountId: "u" },
+    );
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    expect(runner.records[0]!.prompts[0]!.text).not.toContain("[视觉说明]");
+    await service.dispose();
+    store.close();
+  });
+
+  it("无图不触发视觉说明（即使模型非视觉）", async () => {
+    const { service, store, runner } = makeService({
+      config: { defaultModel: { provider: "fake", modelId: "fake-model" } },
+      listAvailableModels: async () => [{ provider: "fake", modelId: "fake-model", vision: false }],
+    });
+    const conversation = service.createConversation({});
+    const { run } = service.sendMessage(conversation.id, { text: "聊天" }, { channel: "web", accountId: "u" });
+    await waitFor(() => store.getRun(run.id)?.status === "completed");
+    expect(runner.records[0]!.prompts[0]!.text).not.toContain("[视觉说明]");
+    await service.dispose();
+    store.close();
+  });
 
   it("contextAttachments 合并进消息附件并随 prompt 进模型，不重复落盘", async () => {
     const { service, store, runner } = makeService();

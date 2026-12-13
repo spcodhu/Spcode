@@ -79,8 +79,8 @@ export interface ServiceDeps {
   runner: SessionRunner;
   /** 控制面用实时 Pi 目录解析模型；测试缺省时只按启停配置判断 */
   resolveModel?: (requested: ModelRef | null, explicit: boolean) => Promise<ModelRef | null>;
-  /** 可用模型目录（启用且已配密钥），供运行期回退链过滤；测试缺省时不回退 */
-  listAvailableModels?: () => Promise<ModelRef[]>;
+  /** 可用模型目录（启用且已配密钥，带 vision 标记），供运行期回退链过滤与视觉降级说明；测试缺省时不回退 */
+  listAvailableModels?: () => Promise<Array<ModelRef & { vision?: boolean }>>;
   plugins?: () => SuperAgentPluginSnapshot;
   onPluginDiagnostic?: (error: { extensionPath: string; event: string; error: string; stack?: string }) => void;
   emit?: (event: SuperAgentEvent) => void;
@@ -582,6 +582,25 @@ export class ConversationService {
           runId: run.id,
           data: { reason: episode.reason, note: episode.note },
         });
+      }
+      // 视觉降级说明：有图但当前模型未开视觉时 pi 会静默丢图；
+      // 不切换模型（尊重显式选择与计费语义），说明兜底路径并引导开启配置
+      if (images.length && this.deps.listAvailableModels) {
+        const available = await this.deps.listAvailableModels();
+        const current = available.find(
+          (model) => model.provider === child.model?.provider && model.modelId === child.model?.modelId,
+        );
+        if (current?.vision === false) {
+          text += `\n\n[视觉说明] 当前模型 ${child.model?.provider}/${child.model?.modelId} 未开启视觉，图片不会进入模型。图片已存工作区 uploads/（见上文路径），可用 OCR 等工具兜底分析，并告知用户可在模型设置开启「支持图片输入」或改用支持视觉的模型。`;
+          this.trace.emit({
+            traceId: run.id,
+            stage: "model.vision",
+            event: "non_vision_note",
+            level: "warn",
+            conversationId: conversation.id,
+            data: { model: child.model, imageCount: images.length },
+          });
+        }
       }
       // 回退链：跟随默认的会话 = [当前模型, ...备用顺序] 过滤可用去重；显式会话严格单模型。
       const chain = explicit ? (child.model ? [child.model] : []) : await this.buildFallbackChain(child.model);

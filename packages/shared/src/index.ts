@@ -26,6 +26,8 @@ export interface ModelInfo {
   thinkingLevels: string[];
   /** 是否已有可用凭证 */
   available: boolean;
+  /** 支持图片输入（pi 目录 input 含 image；自定义模型由表单视觉开关写入） */
+  vision?: boolean;
   /** 目录默认单价（USD / 1M tokens），仅作展示与新记录默认计价 */
   cost: ModelPriceRates;
   /** false = 自定义模型无法确定默认价，不能把 0 当成真实免费 */

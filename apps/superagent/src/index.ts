@@ -163,7 +163,7 @@ async function main(): Promise<void> {
         current.disabledProviders,
         current.disabledModels,
       );
-      return available.map((model) => ({ provider: model.provider, modelId: model.modelId }));
+      return available.map((model) => ({ provider: model.provider, modelId: model.modelId, vision: model.vision }));
     },
     emit: (event) => server.broadcast(event),
     getGithubToken: () => configCenter.getSecret("SPCODE_GITHUB_TOKEN"),

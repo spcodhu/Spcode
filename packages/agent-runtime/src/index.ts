@@ -285,6 +285,7 @@ function toModelInfo(m: {
   contextWindow?: number;
   maxTokens?: number;
   reasoning?: boolean;
+  input?: string[];
   cost?: ModelPriceRates;
 }): ModelInfo {
   const pricing = catalogPricing(modelOverlay, m);
@@ -297,6 +298,7 @@ function toModelInfo(m: {
     // 具体档位由 session 创建后按模型 clamp；这里只标注是否支持思考
     thinkingLevels: m.reasoning ? ["minimal", "low", "medium", "high", "xhigh", "max"] : [],
     available: true,
+    vision: m.input?.includes("image") ?? false,
     ...pricing,
   };
 }
