@@ -627,4 +627,28 @@ describe("群聊图片上下文落盘", () => {
     await h.cleanup();
   });
 
+  it("纯@消息触发轮次并回复，不再静默丢弃", async () => {
+    const h = await makeHarness();
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 " }));
+    await h.waitFor(() => h.fake.messages.some((m) => m.kind === "reply"));
+    expect(h.store.getConversationBySourceKey("feishu_group", "oc_ok")).toBeTruthy();
+    await h.waitFor(() => (h.runner.records[0]?.prompts.length ?? 0) >= 1);
+    expect(h.runner.records[0]!.prompts[0]!.text).toContain("用户 @ 了你");
+    await h.cleanup();
+  });
+
+  it("待决提问时纯@不当答案，排队新轮次", async () => {
+    const h = await makeHarness();
+    const conversation = h.service.createConversation({}, { source: "feishu_group", sourceKey: "oc_ok" });
+    h.runner.scripts.set(conversation.id, {
+      questionRequest: { requestId: "q_at", questions: [{ id: "0", question: "选哪个？", options: ["A", "B"] }] },
+      finalText: "完成",
+    });
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 帮我看看" }));
+    await h.waitFor(() => h.store.pendingConfirmations(conversation.id).length === 1);
+    await h.fake.emitMessage(groupMessage({ text: "@_user_1 " }));
+    await h.waitFor(() => h.store.activeRuns(conversation.id).length === 2);
+    expect(h.runner.records[0]!.questionReplies).toHaveLength(0);
+    await h.cleanup();
+  });
 });

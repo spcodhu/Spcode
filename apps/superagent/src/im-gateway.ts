@@ -199,7 +199,8 @@ export class ImGateway {
       .map((attachment) => (attachment.mimeType.startsWith("image/") ? "[图片]" : `[文件] ${attachment.name}`))
       .join(" ");
     // 展示文本：无文字附件消息也能形成标题/摘要/受理语
-    const displayText = [text, attachmentNote].filter(Boolean).join(" ").trim();
+    let displayText = [text, attachmentNote].filter(Boolean).join(" ").trim();
+    const mentionedBot = message.mentions.some((mention) => mention.openId === feishu?.botOpenId);
     const imTraceId = `im_${message.eventId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 100)}`;
     this.deps.trace.emit({
       traceId: imTraceId,
@@ -218,9 +219,9 @@ export class ImGateway {
         text: displayText,
       },
     });
-    if (!displayText && !message.unsupportedType) return;
-
-    const mentionedBot = message.mentions.some((mention) => mention.openId === feishu?.botOpenId);
+    // 纯 @ 消息（无文字无附件）不再静默丢弃：合成展示文本后走触发链路
+    if (!displayText && !message.unsupportedType && !mentionedBot) return;
+    if (!displayText && mentionedBot) displayText = "@机器人";
     const triggerAuthorized =
       message.chatType === "p2p"
         ? isAuthorizedPrivateMessage({
@@ -366,7 +367,7 @@ export class ImGateway {
     const pendingQuestion = this.deps.store
       .pendingConfirmations(conversation.id)
       .find((confirmation) => confirmation.kind === "question");
-    if (pendingQuestion && attachments.length === 0) {
+    if (pendingQuestion && attachments.length === 0 && text) {
       this.deps.service.decideConfirmation(
         pendingQuestion.id,
         { approved: true, answers: { "0": text } },
@@ -381,7 +382,11 @@ export class ImGateway {
       return;
     }
 
-    const promptBase = text || `（用户发送了 ${attachments.length} 个附件：${attachmentNote || "附件"}，请查看处理）`;
+    const promptBase = text
+      ? text
+      : attachments.length
+        ? `（用户发送了 ${attachments.length} 个附件：${attachmentNote || "附件"}，请查看处理）`
+        : "（用户 @ 了你，未附带文字；请结合群聊近况与会话上下文回应）";
     const promptText =
       target.source === "feishu_group" ? prefixGroupMessage(promptBase, message.operatorOpenId) : promptBase;
     // 群聊背景：@触发时回补近期历史（含编辑后最新内容/启动前历史）并组装背景块
