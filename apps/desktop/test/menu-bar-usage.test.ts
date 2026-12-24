@@ -49,7 +49,15 @@ const electronState = vi.hoisted(() => {
   return { trays, menus, images, FakeTray };
 });
 
+vi.mock("node:child_process", () => ({
+  execFileSync: vi.fn((file: string) => {
+    if (file.endsWith("plutil")) return "com.github.Electron\n";
+    throw new Error("key missing");
+  }),
+}));
+
 vi.mock("electron", () => ({
+  systemPreferences: { setUserDefault: vi.fn() },
   Tray: electronState.FakeTray,
   nativeImage: {
     createEmpty: () => {
@@ -66,7 +74,12 @@ vi.mock("electron", () => ({
   },
 }));
 
-import { formatMenuBarTokens, MenuBarUsageController, tokensOfUsage } from "../src/main/menu-bar-usage.js";
+import {
+  ensureMenuBarPreferredPosition,
+  formatMenuBarTokens,
+  MenuBarUsageController,
+  tokensOfUsage,
+} from "../src/main/menu-bar-usage.js";
 
 function usage(input: number, output = 0, cacheRead = 0, cacheWrite = 0) {
   return Object.assign(emptyAgg(), { input, output, cacheRead, cacheWrite });
@@ -104,6 +117,46 @@ describe("菜单栏 token 紧凑格式化", () => {
     expect(formatMenuBarTokens(1_240_000)).toBe("1.2M");
     expect(formatMenuBarTokens(2_500_000_000)).toBe("2.5B");
     expect(tokensOfUsage(usage(10, 20, 30, 40))).toBe(100);
+  });
+});
+
+describe("菜单栏默认可见位置预置", () => {
+  const resourcesPath = "/Applications/Spcode.app/Contents/Resources";
+  const positionKey = "NSStatusItem Preferred Position 22413766-bd57-400e-89eb-6c68b53dfdf0";
+
+  it("位置键缺失时走进程内 setUserDefault 写可见区位置，不走外部 defaults write", () => {
+    const setUserDefault = vi.fn();
+    const exec = vi.fn((file: string, args: string[]) => {
+      if (file.endsWith("plutil")) return "com.spcode.app\n";
+      if (args[0] === "read") throw new Error("missing key");
+      return "";
+    });
+    ensureMenuBarPreferredPosition({ resourcesPath, exec, setUserDefault });
+    expect(exec.mock.calls[1]).toEqual(["/usr/bin/defaults", ["read", "com.spcode.app", positionKey]]);
+    expect(setUserDefault).toHaveBeenCalledWith(positionKey, 10);
+    expect(exec.mock.calls.every(([, args]) => (args as string[])[0] !== "write")).toBe(true);
+  });
+
+  it("已有位置键（如用户拖动后的自定义位置）时不覆盖", () => {
+    const setUserDefault = vi.fn();
+    const exec = vi.fn((file: string, args: string[]) => {
+      if (file.endsWith("plutil")) return "com.spcode.app\n";
+      if (args[0] === "read") return "320\n";
+      return "";
+    });
+    ensureMenuBarPreferredPosition({ resourcesPath, exec, setUserDefault });
+    expect(exec).toHaveBeenCalledTimes(2);
+    expect(setUserDefault).not.toHaveBeenCalled();
+  });
+
+  it("Info.plist 读取失败时不写位置也不抛错", () => {
+    const setUserDefault = vi.fn();
+    const exec = vi.fn(() => {
+      throw new Error("plutil failed");
+    });
+    expect(() => ensureMenuBarPreferredPosition({ resourcesPath, exec, setUserDefault })).not.toThrow();
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(setUserDefault).not.toHaveBeenCalled();
   });
 });
 

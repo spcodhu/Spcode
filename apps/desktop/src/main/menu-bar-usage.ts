@@ -4,15 +4,32 @@
  * - 原生下拉菜单：打开 Spcode / 查看用量（跳设置 → 用量页）；
  * - 仅 darwin 启用；账本落账后增量刷新，定时对账同时处理跨零点与外部写入。
  */
+import { execFileSync } from "node:child_process";
+import { dirname, join } from "node:path";
 import type { UsageAggregate, UsageRecord } from "@spcode/shared";
 import { i18n } from "@spcode/shared/i18n";
-import { Menu as ElectronMenu, type Menu, type MenuItemConstructorOptions, nativeImage, Tray } from "electron";
+import {
+  Menu as ElectronMenu,
+  type Menu,
+  type MenuItemConstructorOptions,
+  nativeImage,
+  systemPreferences,
+  Tray,
+} from "electron";
 import { MENU_BAR_ICON_1X, MENU_BAR_ICON_2X } from "./menu-bar-icon.js";
 import { UsageLedger } from "./usage-ledger.js";
 
 const REFRESH_INTERVAL_MS = 60_000;
-/** 固定 UUID：macOS 据此在重启之间保留菜单栏图标位置 */
-const TRAY_GUID = "7b6f3c10-2d84-4e91-9a5c-6e8f0d1a2b3c";
+/**
+ * 固定 UUID（autosaveName）：macOS 27 的 MenuBarAgent 会把溢出版本记录绑定到 autosaveName，
+ * 首版用过的 7b6f… 已被系统钉在溢出布局里，升级后换用新 UUID 并配合初始位置预置。
+ */
+const TRAY_GUID = "22413766-bd57-400e-89eb-6c68b53dfdf0";
+/**
+ * macOS 未存位置的新状态项默认排在最左侧（刘海/菜单标题附近），空间不足时第一个被收进 » 溢出按钮。
+ * Preferred Position 为距离右端的偏移：实测 0 落到溢出区，10 落到可见区最右端（紧贴系统控制区左侧）。
+ */
+const DEFAULT_PREFERRED_POSITION = 10;
 
 /** 用量聚合口径与设置页用量页一致：输入 + 输出 + 缓存读 + 缓存写 */
 export function tokensOfUsage(agg: Pick<UsageAggregate, "input" | "output" | "cacheRead" | "cacheWrite">): number {
@@ -49,6 +66,40 @@ export function createMenuBarTemplateImage() {
   return image;
 }
 
+/**
+ * 首次创建 Tray 前预置右侧可见区位置；已有位置记录（含用户 Cmd+拖动）不覆盖。
+ * 写入必须走进程内 systemPreferences.setUserDefault：子进程 defaults write 阻塞 RunLoop 时，
+ * NSUserDefaults 缓存通知来不及送达，随后立即 new Tray 会读到旧缓存。
+ */
+export function ensureMenuBarPreferredPosition(
+  options: {
+    resourcesPath?: string;
+    exec?: (file: string, args: string[]) => string;
+    setUserDefault?: (key: string, value: number) => void;
+  } = {},
+): void {
+  const exec =
+    options.exec ??
+    ((file: string, args: string[]) =>
+      execFileSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
+  const setDefault =
+    options.setUserDefault ?? ((key: string, value: number) => systemPreferences.setUserDefault(key, "float", value));
+  try {
+    const infoPlist = join(dirname(options.resourcesPath ?? process.resourcesPath), "Info.plist");
+    const domain = exec("/usr/bin/plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", infoPlist]).trim();
+    if (!domain) return;
+    const key = `NSStatusItem Preferred Position ${TRAY_GUID}`;
+    try {
+      exec("/usr/bin/defaults", ["read", domain, key]);
+      return;
+    } catch {
+      setDefault(key, DEFAULT_PREFERRED_POSITION);
+    }
+  } catch {
+    // 偏好读写失败不阻塞菜单栏创建
+  }
+}
+
 export class MenuBarUsageController {
   private tray: Tray | null = null;
   private menu: Menu | null = null;
@@ -68,6 +119,7 @@ export class MenuBarUsageController {
 
   start(): void {
     if (this.platform !== "darwin" || this.tray) return;
+    ensureMenuBarPreferredPosition();
     const tray = new Tray(createMenuBarTemplateImage(), TRAY_GUID);
     this.tray = tray;
     this.menu = this.buildMenu();
