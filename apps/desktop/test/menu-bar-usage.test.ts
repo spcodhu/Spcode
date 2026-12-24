@@ -189,7 +189,7 @@ describe("macOS 菜单栏用量控制器", () => {
     expect(electronState.images[0]!.addRepresentation).toHaveBeenCalledTimes(2);
     expect(electronState.trays).toHaveLength(1);
     const tray = electronState.trays[0]!;
-    expect(tray.title).toBe("1.2M");
+    expect(tray.title).toBe(" 1.2M");
     expect(tray.titleOptions).toEqual({ fontType: "monospacedDigit" });
     expect(tray.toolTip).toBe("今日已用 Token：1.2M");
 
@@ -227,23 +227,23 @@ describe("macOS 菜单栏用量控制器", () => {
     });
     c.start();
     const tray = electronState.trays[0]!;
-    expect(tray.title).toBe("5K");
+    expect(tray.title).toBe(" 5K");
 
     now += 10_000;
     c.noteUsage({ timestamp: now, ...usage(2_000) });
-    expect(tray.title).toBe("7K");
+    expect(tray.title).toBe(" 7K");
 
     // 跨零点后定时器触发对账：今日归零
     now = new Date(2026, 11, 25, 0, 0, 40).getTime();
     dayTotal = usage(0);
     vi.advanceTimersByTime(60_000);
-    expect(tray.title).toBe("0");
+    expect(tray.title).toBe(" 0");
 
     // 昨日时间戳的补记不混入今天（回源对账），今天的新记录正常累加
     c.noteUsage({ timestamp: base, ...usage(99_000) });
-    expect(tray.title).toBe("0");
+    expect(tray.title).toBe(" 0");
     c.noteUsage({ timestamp: now, ...usage(1_500) });
-    expect(tray.title).toBe("1.5K");
+    expect(tray.title).toBe(" 1.5K");
 
     setLocale("en");
     c.refreshLabels();
@@ -273,6 +273,6 @@ describe("macOS 菜单栏用量控制器", () => {
     const tray = electronState.trays[0] as unknown as Tray & { title: string };
     c.dispose();
     c.noteUsage({ timestamp: Date.now(), ...usage(100) });
-    expect(tray.title).toBe("100");
+    expect(tray.title).toBe(" 100");
   });
 });

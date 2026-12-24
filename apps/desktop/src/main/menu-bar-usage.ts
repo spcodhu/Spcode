@@ -190,7 +190,8 @@ export class MenuBarUsageController {
     if (!this.tray || this.tray.isDestroyed()) return;
     const text = formatMenuBarTokens(this.tokens);
     if (!force && text === this.renderedTitle) return;
-    this.tray.setTitle(text, { fontType: "monospacedDigit" });
+    // 一个前导空格拉开图标与数字间距（原生 image-title 默认约 4pt，加一个空格后约 7pt）
+    this.tray.setTitle(` ${text}`, { fontType: "monospacedDigit" });
     this.tray.setToolTip(i18n.t("main:menuBar.tooltip", { tokens: text }));
     this.renderedTitle = text;
   }
