@@ -984,6 +984,9 @@ export interface AutoLaunchStatus {
   error?: string;
 }
 
+/** 从主进程（菜单栏/通知等原生入口）请求渲染层打开的设置页 */
+export type SettingsNavigationTarget = "usage";
+
 export const IPC = {
   /** renderer -> main (invoke)，payload 为 HostCommand（id 由 main 补发也可） */
   hostCommand: "spcode:host-command",
@@ -1076,6 +1079,8 @@ export const IPC = {
   /** Windows 用户点窗口叉号：主进程请求确认，渲染层返回退出/最小化/取消 */
   windowCloseRequested: "spcode:window-close-requested",
   windowCloseResolve: "spcode:window-close-resolve",
+  /** main -> renderer：打开设置并定位到指定页（如菜单栏「查看用量」） */
+  openSettings: "spcode:open-settings",
   /** main -> renderer：更新状态机变化推送（UpdateState） */
   updateState: "spcode:update-state",
   /** renderer -> main (invoke)：更新状态查询 / 手动检查 / 手动下载 / 重启安装 / 忽略版本 */

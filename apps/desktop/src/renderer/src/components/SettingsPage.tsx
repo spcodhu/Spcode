@@ -28,7 +28,7 @@ import { Select } from "./ui/Select";
 import { SettingRow } from "./ui/SettingRow";
 import { Switch } from "./ui/Switch";
 
-type PageId =
+export type SettingsPageId =
   | "general"
   | "security"
   | "network"
@@ -45,7 +45,7 @@ type PageId =
 /** 导航分组：偏好类 / 集成与数据类，发丝 caption 分隔，避免一列到底 */
 const NAV_GROUPS: {
   caption?: "nav.groupIntegrations";
-  items: { id: PageId; label: `nav.${PageId}`; icon: string }[];
+  items: { id: SettingsPageId; label: `nav.${SettingsPageId}`; icon: string }[];
 }[] = [
   {
     items: [
@@ -70,9 +70,15 @@ const NAV_GROUPS: {
   },
 ];
 
-export function SettingsPage({ onClose }: { onClose: () => void }) {
+export function SettingsPage({
+  onClose,
+  initialPage = "general",
+}: {
+  onClose: () => void;
+  initialPage?: SettingsPageId;
+}) {
   const { t } = useTranslation("settings");
-  const [page, setPage] = useState<PageId>("general");
+  const [page, setPage] = useState<SettingsPageId>(initialPage);
 
   return (
     <Modal

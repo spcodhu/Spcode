@@ -1,4 +1,4 @@
-import type { WindowCloseAction } from "@spcode/shared";
+import type { SettingsNavigationTarget, WindowCloseAction } from "@spcode/shared";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChatView } from "./components/ChatView";
@@ -35,6 +35,8 @@ export default function App() {
   const setForkDialogFor = useStore((s) => s.setForkDialogFor);
   const workspaceImagePreview = useStore((s) => s.workspaceImagePreview);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTarget, setSettingsTarget] = useState<SettingsNavigationTarget | undefined>(undefined);
+  const [settingsInstance, setSettingsInstance] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [windowCloseOpen, setWindowCloseOpen] = useState(false);
@@ -69,6 +71,18 @@ export default function App() {
   }, []);
 
   useEffect(() => window.spcode.onWindowCloseRequested(() => setWindowCloseOpen(true)), []);
+
+  useEffect(
+    () =>
+      window.spcode.onOpenSettings((target) => {
+        setSearchOpen(false);
+        setScheduleOpen(false);
+        setSettingsTarget(target);
+        setSettingsInstance((n) => n + 1);
+        setSettingsOpen(true);
+      }),
+    [],
+  );
 
   // 灯箱展示的是打开时会话工作区的图；切换会话即关闭，避免上一会话的图留在新会话上
   // biome-ignore lint/correctness/useExhaustiveDependencies: activeSessionId 仅作会话切换信号，effect 体内不引用
@@ -118,7 +132,10 @@ export default function App() {
       <div className="flex h-full">
         <Sidebar
           width={layout.sidebar}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => {
+            setSettingsTarget(undefined);
+            setSettingsOpen(true);
+          }}
           onOpenSearch={() => setSearchOpen(true)}
           onOpenSchedule={() => setScheduleOpen(true)}
         />
@@ -154,7 +171,16 @@ export default function App() {
           onReset={() => setWidths((current) => ({ ...current, plan: DEFAULT_LAYOUT_WIDTHS.plan }))}
         />
         {forkDialogFor && <ForkDialog sourceId={forkDialogFor} onClose={() => setForkDialogFor(null)} />}
-        {settingsOpen && <SettingsPage onClose={() => setSettingsOpen(false)} />}
+        {settingsOpen && (
+          <SettingsPage
+            key={settingsInstance}
+            initialPage={settingsTarget}
+            onClose={() => {
+              setSettingsOpen(false);
+              setSettingsTarget(undefined);
+            }}
+          />
+        )}
         {searchOpen && <SearchPalette onClose={() => setSearchOpen(false)} />}
         {scheduleOpen && <SchedulePage onClose={() => setScheduleOpen(false)} />}
         {windowCloseOpen && <WindowCloseDialog onAction={resolveWindowClose} />}

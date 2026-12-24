@@ -28,6 +28,7 @@ import {
   type ScheduleTaskInput,
   SECRET_MASK,
   type SessionMode,
+  type SettingsNavigationTarget,
   type WebFetchConfig,
   type WindowChromeState,
   type WindowCloseAction,
@@ -44,6 +45,7 @@ import { AgentBridge } from "./agent-bridge.js";
 import { DraftsStore } from "./drafts-store.js";
 import { showImageContextMenu } from "./image-actions.js";
 import { LoginItemService } from "./login-item.js";
+import { MenuBarUsageController } from "./menu-bar-usage.js";
 import { Notifier } from "./notifier.js";
 import { isExistingPlanFile, readSessionPlan, resolveSessionPlanPath } from "./plan-file.js";
 import { applyNetworkProxy, registerNetworkProxyAuthentication } from "./proxy.js";
@@ -184,6 +186,8 @@ const notifier = new Notifier({
 });
 
 let mainWindow: BrowserWindow | null = null;
+let pendingSettingsNavigation: SettingsNavigationTarget | null = null;
+let menuBarUsage: MenuBarUsageController | null = null;
 /** 网页 Modal 位于原生 Windows 窗口按钮之下，需显式同步遮罩配色。 */
 let windowModalOpen = false;
 const windowCloseController = new WindowCloseController();
@@ -271,16 +275,45 @@ function createWindow(): void {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
   });
 
+  const win = mainWindow;
+  win.webContents.on("did-finish-load", () => {
+    if (mainWindow !== win || win.isDestroyed() || !pendingSettingsNavigation) return;
+    const target = pendingSettingsNavigation;
+    pendingSettingsNavigation = null;
+    win.webContents.send(IPC.openSettings, target);
+  });
+
   const unbind = bridge.bindWindow(mainWindow.webContents);
   mainWindow.on("closed", () => {
     unbind();
-    mainWindow = null;
+    if (mainWindow === win) {
+      mainWindow = null;
+      pendingSettingsNavigation = null;
+    }
   });
 
   if (process.env.ELECTRON_RENDERER_URL) {
     void mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);
   } else {
     void mainWindow.loadFile(join(__dirname, "../renderer/index.html"));
+  }
+}
+
+/** 唤出（或重建）主窗口；指定 target 时通知渲染层打开设置对应页 */
+function openMainWindow(target?: SettingsNavigationTarget): void {
+  if (target !== undefined) pendingSettingsNavigation = target;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (process.platform === "darwin") app.show();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  if (pendingSettingsNavigation && !mainWindow.webContents.isLoading()) {
+    const pending = pendingSettingsNavigation;
+    pendingSettingsNavigation = null;
+    mainWindow.webContents.send(IPC.openSettings, pending);
   }
 }
 
@@ -340,6 +373,7 @@ function watchSessionLifecycle(): void {
     // 用量落账并广播权威会话快照；渲染层不再从零自行累计历史
     if (event.type === "session.usage") {
       ledger.append(event.usage);
+      menuBarUsage?.noteUsage(event.usage);
       bridge.emitLocal({
         type: "session.usage.summary",
         sessionId: event.sessionId,
@@ -811,6 +845,7 @@ function registerIpc(): void {
       bridge.push({ type: "locale.set", payload: { locale: next.locale } });
       bridge.emitLocal({ type: "locale.changed", locale: next.locale });
       remote.setLocale(next.locale);
+      menuBarUsage?.refreshLabels();
     }
     // 蒸馏开关实时下发宿主（评审 P0-4：静默计费的开关必须即时生效）
     if ("memoryDistill" in patch) {
@@ -1004,13 +1039,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    } else {
-      // 评审 R3-C15：关窗状态下（macOS）双开第二实例要重建窗口，而不是静默无事发生
-      createWindow();
-    }
+    openMainWindow();
   });
 
   void app.whenReady().then(async () => {
@@ -1053,6 +1082,12 @@ if (!app.requestSingleInstanceLock()) {
     } catch (err) {
       console.error("[main] remote service startup failed", err);
     }
+    menuBarUsage = new MenuBarUsageController({
+      getTodayAggregate: () => ledger.aggregateRange("today").total,
+      openApp: () => openMainWindow(),
+      openUsage: () => openMainWindow("usage"),
+    });
+    menuBarUsage.start();
     createWindow();
     setupAutoUpdater({
       isEnabled: () => settings.get().autoUpdate,
@@ -1077,6 +1112,8 @@ app.on("window-all-closed", () => {
 
 app.on("before-quit", () => {
   windowCloseController.allowWithoutConfirmation();
+  menuBarUsage?.dispose();
+  menuBarUsage = null;
   runRetries.stop();
   void remote.stop();
   void bridge.dispose();

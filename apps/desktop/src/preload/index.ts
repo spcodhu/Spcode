@@ -27,6 +27,7 @@ import {
   type SessionRegistryEntry,
   type SessionSearchResultItem,
   type SessionUsageSnapshot,
+  type SettingsNavigationTarget,
   type UpdateState,
   type WebFetchConfig,
   type WindowChromeState,
@@ -35,6 +36,19 @@ import {
   type WorkspaceFileMenuResult,
 } from "@spcode/shared";
 import { contextBridge, ipcRenderer } from "electron";
+
+// 新建窗口时主进程可能在 React effect 订阅前就发出导航事件；preload 提前监听并暂存最后一次请求
+const openSettingsListeners = new Set<(target: SettingsNavigationTarget) => void>();
+let bufferedOpenSettings: SettingsNavigationTarget | null = null;
+ipcRenderer.on(IPC.openSettings, (_event, target: SettingsNavigationTarget) => {
+  if (target !== "usage") return;
+  if (openSettingsListeners.size === 0) {
+    bufferedOpenSettings = target;
+    return;
+  }
+  bufferedOpenSettings = null;
+  for (const cb of openSettingsListeners) cb(target);
+});
 
 export interface SpcodeApi {
   /** 发送带 id 的宿主命令并等待响应 */
@@ -98,6 +112,8 @@ export interface SpcodeApi {
   windowModalOverlaySet(open: boolean): Promise<void>;
   /** Windows 用户点窗口叉号后的关闭确认与选择 */
   onWindowCloseRequested(cb: () => void): () => void;
+  /** 订阅主进程请求打开设置指定页（如菜单栏「查看用量」），返回取消订阅函数 */
+  onOpenSettings(cb: (target: SettingsNavigationTarget) => void): () => void;
   windowCloseResolve(action: WindowCloseAction): Promise<void>;
   readPlanFile(path: string): Promise<string>;
   /** 右侧工作区面板预览：主进程按 sessionId 查注册表确定 cwd/scratch，渲染层不能指定目录 */
@@ -271,6 +287,15 @@ const api: SpcodeApi = {
     const listener = () => cb();
     ipcRenderer.on(IPC.windowCloseRequested, listener);
     return () => ipcRenderer.removeListener(IPC.windowCloseRequested, listener);
+  },
+  onOpenSettings(cb) {
+    openSettingsListeners.add(cb);
+    if (bufferedOpenSettings) {
+      const target = bufferedOpenSettings;
+      bufferedOpenSettings = null;
+      cb(target);
+    }
+    return () => openSettingsListeners.delete(cb);
   },
   windowCloseResolve(action) {
     return ipcRenderer.invoke(IPC.windowCloseResolve, action);
