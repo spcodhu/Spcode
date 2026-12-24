@@ -173,7 +173,7 @@ describe("macOS 菜单栏用量控制器", () => {
     c.dispose();
   });
 
-  it("显示模板图标与今日总量，菜单提供打开应用和查看用量两个动作", () => {
+  it("显示白底黑字非模板徽章图标与今日总量，菜单提供打开应用和查看用量两个动作", () => {
     const openApp = vi.fn();
     const openUsage = vi.fn();
     const c = new MenuBarUsageController({
@@ -185,7 +185,7 @@ describe("macOS 菜单栏用量控制器", () => {
     c.start();
 
     expect(electronState.images).toHaveLength(1);
-    expect(electronState.images[0]!.setTemplateImage).toHaveBeenCalledWith(true);
+    expect(electronState.images[0]!.setTemplateImage).toHaveBeenCalledWith(false);
     expect(electronState.images[0]!.addRepresentation).toHaveBeenCalledTimes(2);
     expect(electronState.trays).toHaveLength(1);
     const tray = electronState.trays[0]!;

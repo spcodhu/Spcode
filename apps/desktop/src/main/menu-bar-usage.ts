@@ -1,6 +1,6 @@
 /**
  * macOS 菜单栏（右上角状态栏）今日 Token 用量：
- * - Template Image 的 S_ 图标 + 今日累计 token（K/M/B 紧凑显示）；
+ * - 白底黑字圆角方块徽章（细边框 S_，非模板图不反色，兼容深浅主题）+ 今日累计 token（K/M/B）；
  * - 原生下拉菜单：打开 Spcode / 查看用量（跳设置 → 用量页）；
  * - 仅 darwin 启用；账本落账后增量刷新，定时对账同时处理跨零点与外部写入。
  */
@@ -58,11 +58,12 @@ export interface MenuBarUsageDeps {
   refreshIntervalMs?: number;
 }
 
-export function createMenuBarTemplateImage() {
+export function createMenuBarIconImage() {
   const image = nativeImage.createEmpty();
   image.addRepresentation({ scaleFactor: 1, dataURL: MENU_BAR_ICON_1X });
   image.addRepresentation({ scaleFactor: 2, dataURL: MENU_BAR_ICON_2X });
-  image.setTemplateImage(true);
+  // 固定白底黑字（参照拼音输入法徽标），不走模板自动反色，确保深色/浅色菜单栏下都是白方块黑 S_
+  image.setTemplateImage(false);
   return image;
 }
 
@@ -120,7 +121,7 @@ export class MenuBarUsageController {
   start(): void {
     if (this.platform !== "darwin" || this.tray) return;
     ensureMenuBarPreferredPosition();
-    const tray = new Tray(createMenuBarTemplateImage(), TRAY_GUID);
+    const tray = new Tray(createMenuBarIconImage(), TRAY_GUID);
     this.tray = tray;
     this.menu = this.buildMenu();
     // 显式处理左键与右键：点击图标或旁边的数字都弹出同一份菜单
