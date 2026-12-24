@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "status": "pass",
-  "reviewedCommit": "498b107fdd9749f1e7ce307c41cee96503afe51c",
-  "baseline": "v1.2.0",
-  "date": "2026-12-12",
+  "reviewedCommit": "f2e002fc39749582f4026835bb2a7ea32aa1fca6",
+  "baseline": "v1.2.1",
+  "date": "2026-12-24",
   "reviewer": "agent",
-  "report": "docs/code-review/R13-2026-12-12.md",
+  "report": "docs/code-review/R14-2026-12-24.md",
   "findings": {
     "p0": 0,
     "p1": 0,
@@ -13,5 +13,5 @@
   },
   "openP0Accepted": null,
   "openP1Accepted": null,
-  "note": ""
+  "note": "v1.2.2 发版前增量评审：P0=0 P1=0，2 条 P2 记录排期不拦发版；增量不含 apps/mobile"
 }
